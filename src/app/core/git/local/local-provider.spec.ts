@@ -499,6 +499,6 @@ describe('LocalGitProvider', () => {
   it('fails with guidance when the folder is not connected', async () => {
     await expect(
       provider.getMetadata({ provider: 'local', owner: 'local', repo: 'ghost' }),
-    ).rejects.toMatchObject({ kind: 'not-found' });
+    ).rejects.toMatchObject({ kind: 'disconnected' });
   });
 });

@@ -775,7 +775,13 @@ export class LoaderPage {
   protected openRecent(recent: RecentRepo): void {
     const provider = recent.provider ?? 'github';
     if (provider === 'local') {
-      void this.router.navigate(['/local', recent.repo]);
+      // Reconnect inside this click's user activation, then navigate: a
+      // stored handle usually re-grants without a prompt, so the repo opens
+      // directly instead of dead-ending at the reconnect error page.
+      void this.localRepos
+        .reconnect(recent.repo)
+        .catch(() => false)
+        .finally(() => void this.router.navigate(['/local', recent.repo]));
       return;
     }
     void this.router.navigate([routePrefix(provider), recent.owner, recent.repo], {

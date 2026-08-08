@@ -961,6 +961,8 @@ export class ViewerPage {
         return 'GitHub rate limit reached';
       case 'not-found':
         return 'Repository not found';
+      case 'disconnected':
+        return 'Folder needs reconnecting';
       case 'invalid-ref':
         return 'Ref not found';
       case 'empty-repo':
@@ -977,6 +979,16 @@ export class ViewerPage {
     // panel is open and reopen on it instead of resetting to Hotspots.
     effect(() => {
       if (this.insightsMode()) this.lastInsightsTab = this.insightsTab();
+    });
+
+    // A disconnected local folder shows the Reconnect button; read its stored
+    // handle back now so the click's user activation isn't spent on IndexedDB.
+    effect(() => {
+      const disconnected = this.store.error()?.kind === 'disconnected';
+      const repo = this.repo();
+      untracked(() => {
+        if (disconnected && this.provider() === 'local') void this.localRepos.preload(repo);
+      });
     });
     effect(() => {
       const provider = this.provider() || 'github';

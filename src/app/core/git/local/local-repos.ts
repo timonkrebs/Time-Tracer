@@ -41,7 +41,7 @@ export class LocalRepos {
     if (!fs) {
       throw new RepoProviderError(
         `The local folder "${name}" is not connected — its permission does not survive a reload. Use "Reconnect folder" or pick it again from the start page.`,
-        'not-found',
+        'disconnected',
       );
     }
     return fs;
@@ -78,12 +78,28 @@ export class LocalRepos {
     return handle.name;
   }
 
+  /** Handles already read back from IndexedDB, so `reconnect` from a user
+   * gesture doesn't spend its transient activation awaiting the database. */
+  private readonly handleCache = new Map<string, FileSystemDirectoryHandle | null>();
+
+  /**
+   * Reads the persisted handle into memory ahead of a `reconnect`, so the
+   * permission prompt lands within the triggering click's activation window.
+   * Resolves true when a handle exists.
+   */
+  async preload(name: string): Promise<boolean> {
+    const handle = await this.loadHandle(name);
+    this.handleCache.set(name, handle);
+    return handle !== null;
+  }
+
   /**
    * Restores a persisted handle after a reload and re-requests permission.
    * Must be called from a user gesture. Resolves true when reading works.
    */
   async reconnect(name: string): Promise<boolean> {
-    const handle = (await this.loadHandle(name)) as PermissionedHandle | null;
+    const handle = (this.handleCache.get(name) ??
+      (await this.loadHandle(name))) as PermissionedHandle | null;
     if (!handle) return false;
     const query = await handle.queryPermission?.({ mode: 'read' });
     if (query !== 'granted') {
