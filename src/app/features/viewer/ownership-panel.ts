@@ -520,16 +520,27 @@ export class OwnershipPanel {
 
 /** An author-share table (per file or folder) as CSV. */
 function ownersToCsv(summary: OwnershipSummary): string {
-  return toCsv(
-    ['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'],
-    summary.authors.map((a) => [a.name, a.lines, round(a.share, 4), a.lastAuthoredAt, a.lastSha]),
-  );
+  const rows: unknown[][] = summary.authors.map((a) => [
+    a.name,
+    a.lines,
+    round(a.share, 4),
+    a.lastAuthoredAt,
+    a.lastSha,
+  ]);
+  // Lines predating the loaded history would otherwise silently vanish — the
+  // shares above cover only attributed lines, so name the remainder.
+  if (summary.olderLines > 0) {
+    rows.push(['(unattributed: older than loaded history)', summary.olderLines, '', '', '']);
+  }
+  return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
 
 /** An author-share summary (per file or folder) as a JSON-friendly object. */
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
+    // Lines older than the loaded history pages — author shares exclude them.
+    olderLines: summary.olderLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,
     latest: summary.latest,

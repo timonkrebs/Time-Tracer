@@ -361,6 +361,21 @@ describe('InsightsView', () => {
     expect(text()).not.toContain('Analysis in progress');
   });
 
+  it('gates coupling exports on the focused walk, not the finished overview', async () => {
+    await setState(OVERVIEW); // the overview finished long ago
+    button('Coupling')!.click();
+    await setFocus({ ...FOCUSED, status: 'computing' });
+
+    // The screen shows the focused walk streaming in — the ready overview
+    // behind it must not unlock a stale export.
+    expect(button('CSV')!.disabled).toBe(true);
+    expect(text()).toContain('Analysis in progress');
+
+    await setFocus(FOCUSED);
+    expect(button('CSV')!.disabled).toBe(false);
+    expect(text()).not.toContain('Analysis in progress');
+  });
+
   it('shows hotspots (treemap + list) by default and opens a file on click', async () => {
     await setState(OVERVIEW);
     expect(fixture.nativeElement.querySelector('svg rect')).not.toBeNull();

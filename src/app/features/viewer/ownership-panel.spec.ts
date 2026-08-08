@@ -66,6 +66,40 @@ describe('OwnershipPanel', () => {
     expect(t).toContain('Bus factor 1'); // Ada owns 75%
   });
 
+  it('names the unattributed remainder in exports instead of reporting as complete', async () => {
+    // Capture the downloaded blobs instead of letting the <a download> fire.
+    const blobs: Blob[] = [];
+    const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = (blob) => {
+      blobs.push(blob as Blob);
+      return 'blob:test';
+    };
+    URL.revokeObjectURL = () => {};
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    try {
+      fixture.componentRef.setInput(
+        'fileSummary',
+        summarizeOwnership([line('Ada'), line('Ada'), 'older']),
+      );
+      await fixture.whenStable();
+
+      button('CSV')!.click();
+      button('JSON')!.click();
+      const [csv, json] = await Promise.all(blobs.map((b) => b.text()));
+
+      // Author shares cover only attributed lines; the older remainder must
+      // be visible in the export, not silently dropped.
+      expect(csv).toContain('(unattributed: older than loaded history),1');
+      expect(JSON.parse(json).olderLines).toBe(1);
+    } finally {
+      URL.createObjectURL = original.create;
+      URL.revokeObjectURL = original.revoke;
+      click.mockRestore();
+    }
+  });
+
   it('offers a folder scan and emits when triggered', async () => {
     const scan = button('Scan this folder');
     expect(scan).toBeTruthy();

@@ -3653,6 +3653,11 @@ export class InsightsView {
       const status = this.survival()?.status;
       return status === 'reading' || status === 'computing';
     }
+    // A focused Coupling walk replaces the overview on screen, so its
+    // progress — not the overview's — is what "running" means there.
+    if (this.tab() === 'coupling' && this.focus()) {
+      return this.focus()?.status === 'computing';
+    }
     return this.state()?.status === 'computing';
   });
 
@@ -3662,11 +3667,13 @@ export class InsightsView {
    */
   protected readonly exportsReady = computed(() => {
     if (this.tab() === 'age') return this.survival()?.status === 'ready';
+    if (this.tab() === 'coupling' && this.focus()) return this.focus()?.status === 'ready';
     return this.state()?.status === 'ready';
   });
 
   /** Whether the active data tab has rows worth exporting. */
   private readonly hasTabData = computed(() => {
+    if (this.tab() === 'coupling' && this.focus()) return this.focusRelated().length > 0;
     const s = this.state();
     if (!s) return false;
     switch (this.tab()) {
@@ -3713,8 +3720,9 @@ export class InsightsView {
     }
     const dataset = this.tabDataset();
     if (!dataset) return;
-    const modules = this.tab() === 'coupling' && this.granularity() === 'modules';
-    const name = `${slug}-${this.tab()}${modules ? '-modules' : ''}`;
+    const focused = this.tab() === 'coupling' && !!this.focus()?.focus;
+    const modules = this.tab() === 'coupling' && !focused && this.granularity() === 'modules';
+    const name = `${slug}-${this.tab()}${modules ? '-modules' : ''}${focused ? '-focused' : ''}`;
     if (format === 'csv') {
       downloadText(`${name}.csv`, CSV_MIME, toCsv(dataset.headers, dataset.rows));
     } else {
@@ -3751,6 +3759,28 @@ export class InsightsView {
 
   /** CSV header + rows and the JSON payload for the active data tab, or null. */
   private tabDataset(): { headers: string[]; rows: unknown[][]; json: unknown } | null {
+    if (this.tab() === 'coupling') {
+      const f = this.focus();
+      if (f?.focus) {
+        // Export what the focused screen shows — its partner files, not the
+        // overview pairs behind it. Uncapped: the file carries the full list.
+        const related = relatedFiles(f.result, f.focus, Infinity);
+        if (!related.length) return null;
+        return {
+          headers: ['file', 'coChanges', 'confidence'],
+          rows: related.map((r) => [r.path, r.support, round(r.confidence, 4)]),
+          json: {
+            focus: f.focus,
+            commitsUsed: f.result.commitsUsed,
+            related: related.map((r) => ({
+              file: r.path,
+              coChanges: r.support,
+              confidence: round(r.confidence, 4),
+            })),
+          },
+        };
+      }
+    }
     const s = this.state();
     if (!s) return null;
     switch (this.tab()) {
