@@ -142,7 +142,8 @@ const GAP_OLD_COMMIT = {
 // exercise pagination ("Load all") and blame re-attribution as older commits
 // arrive. Version at commit i has lines L0…L(30-i); each newer commit appends
 // one line, so line 1 (L0) is born in the oldest commit — beyond page one.
-const pagedSha = (i: number): string => `paged${String(i).padStart(35, '0')}`;
+// Hex-only (like real shas): the viewer drops `?at=` values that can't be one.
+const pagedSha = (i: number): string => `9a9ed${String(i).padStart(35, '0')}`;
 const PAGED_COMMITS = Array.from({ length: 31 }, (_, i) => ({
   sha: pagedSha(i),
   html_url: `https://github.com/acme/rocket/commit/${pagedSha(i)}`,
@@ -530,6 +531,31 @@ describe('ViewerPage (integration)', () => {
       await textOnScreen();
       expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
       expect(harness.routeNativeElement!.querySelector('app-file-tree')).not.toBeNull();
+    });
+  });
+
+  it('drops an at value that cannot name a commit and says so', async () => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${'0'.repeat(40)}`);
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain("isn't a valid commit id");
+      expect(text).toContain('Go!'); // the newest version renders, not a dead state
+      expect(text).not.toContain('Viewing at');
+    });
+  });
+
+  it('lets the Branch Explorer win when a deep link carries both panels', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling&graph=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-branch-explorer')).not.toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      const pressed = (label: string): string | null =>
+        harness
+          .routeNativeElement!.querySelector(`[aria-label="${label}"]`)!
+          .getAttribute('aria-pressed');
+      expect(pressed('Branch Explorer')).toBe('true');
+      expect(pressed('Repository insights')).toBe('false');
     });
   });
 

@@ -193,6 +193,7 @@ function traceFields(run: ChangeRun | undefined): {
           "
           (click)="blameToggle.emit()"
           aria-label="Toggle blame annotations"
+          [attr.aria-pressed]="blameActive()"
           title="Split view: the version before on the left, after on the right, both annotated (b)"
         >
           <svg

@@ -432,6 +432,14 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
             />
           } @else {
             <section class="flex min-w-0 flex-1 flex-col bg-zinc-950">
+              @if (atInvalid()) {
+                <p
+                  class="shrink-0 border-b border-amber-400/30 bg-amber-400/10 px-4 py-1.5 text-xs text-amber-300"
+                  role="status"
+                >
+                  The commit in this link isn't a valid commit id — showing the newest version.
+                </p>
+              }
               @if (store.selectedPath()) {
                 <div
                   class="flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-xs"
@@ -743,11 +751,31 @@ export class ViewerPage {
     return view ? view === 'diff' : this.viewPref() === 'diff';
   });
 
+  /**
+   * The `at` query param, accepted only when it can name a commit (7–64 hex
+   * chars, not the all-zero null sha). Anything else — a truncated link, a
+   * fabricated value — is dropped so the viewer shows the newest version with
+   * a notice instead of a navigable-looking dead state.
+   */
+  private readonly atParam = computed(() => {
+    const at = this.at() || null;
+    if (!at) return null;
+    return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at : null;
+  });
+
+  /** True when the URL carried an `at` value that cannot name a commit. */
+  protected readonly atInvalid = computed(() => !!(this.at() || null) && !this.atParam());
+
   /** Blame is available in both views: gutter in File, split in Changes. */
   protected readonly blameOn = computed(() => this.blame() !== '0');
 
-  /** The repository Insights view replaces the file browser when on. */
+  /**
+   * The repository Insights view replaces the file browser when on. The
+   * Branch Explorer wins when a deep link carries both params, so the two
+   * mutually exclusive toolbar toggles can never both read as pressed.
+   */
   protected readonly insightsMode = computed(() => {
+    if (this.graphMode()) return false;
     const raw = this.insights();
     return raw === '1' || (INSIGHTS_TABS as readonly string[]).includes(raw ?? '');
   });
@@ -907,6 +935,9 @@ export class ViewerPage {
 
   protected readonly newerDisabled = computed(() => {
     if (!this.store.viewAt()) return true; // already at the newest version
+    // A failed history load leaves nothing to step through — don't offer an
+    // enabled arrow next to an error body.
+    if (this.store.historyStatus() === 'error') return true;
     return this.historyReadyForPath() && this.anchorIndex() === -1;
   });
 
@@ -961,7 +992,7 @@ export class ViewerPage {
     effect(() => {
       const phase = this.store.phase();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       untracked(() => {
         if (phase !== 'ready') return;
         if (path) {
@@ -989,7 +1020,7 @@ export class ViewerPage {
       const phase = this.store.phase();
       const diff = this.diffMode();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       const base = this.base() || null;
       untracked(() => {
         // `base` only applies to the changes view; clear it otherwise.
@@ -1004,7 +1035,7 @@ export class ViewerPage {
       const blame = this.blameOn();
       const diff = this.diffMode();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       const selectedDiff = this.store.selectedDiff();
       // Depend on the loaded history: when more commits are paged in, lines
       // attributed to "older" (beyond the loaded pages) can finally be traced
@@ -1034,7 +1065,7 @@ export class ViewerPage {
       const open = this.ownersOpen();
       const phase = this.store.phase();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       void this.store.history();
       untracked(() => {
         if (open && phase === 'ready' && path) void this.store.loadBlame(path, at);

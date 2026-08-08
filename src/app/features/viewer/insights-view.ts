@@ -523,91 +523,21 @@ interface Quadrant {
     <div class="slim-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
       @if (state() || focus() || survival()) {
         <!-- Tabs are always available once anything has been analysed. -->
-        <div class="mb-3 flex items-center gap-3 text-xs">
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'hotspots'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('hotspots')"
-          >
-            Hotspots
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'coupling'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('coupling')"
-          >
-            Coupling
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'team'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('team')"
-          >
-            Team
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'knowledge'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('knowledge')"
-          >
-            Knowledge
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'busfactor'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('busfactor')"
-          >
-            Bus factor
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'wrapped'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('wrapped')"
-          >
-            Git Wrapped
-          </button>
-          @if (survivalAvailable()) {
+        <div class="mb-3 flex items-center gap-3 text-xs" role="tablist" aria-label="Insights tabs">
+          @for (t of visibleTabs(); track t.key) {
             <button
               type="button"
+              role="tab"
               class="border-b-2 pb-1 font-medium transition"
               [class]="
-                tab() === 'age'
+                tab() === t.key
                   ? 'border-indigo-400 text-zinc-100'
                   : 'border-transparent text-zinc-500 hover:text-zinc-300'
               "
-              (click)="tab.set('age')"
+              [attr.aria-selected]="tab() === t.key"
+              (click)="tab.set(t.key)"
             >
-              Age
+              {{ t.label }}
             </button>
           }
           <span class="flex-1"></span>
@@ -2598,6 +2528,20 @@ export class InsightsView {
   protected readonly benchmark = CODE_HALF_LIFE_BENCHMARK;
   /** Active tab — two-way bound so the host can persist it in the URL. */
   readonly tab = model<InsightsTab>('hotspots');
+
+  /** Tab strip entries; Age appears only where the survival walk is offered. */
+  protected readonly visibleTabs = computed<readonly { key: InsightsTab; label: string }[]>(() => {
+    const tabs: { key: InsightsTab; label: string }[] = [
+      { key: 'hotspots', label: 'Hotspots' },
+      { key: 'coupling', label: 'Coupling' },
+      { key: 'team', label: 'Team' },
+      { key: 'knowledge', label: 'Knowledge' },
+      { key: 'busfactor', label: 'Bus factor' },
+      { key: 'wrapped', label: 'Git Wrapped' },
+    ];
+    if (this.survivalAvailable()) tabs.push({ key: 'age', label: 'Age' });
+    return tabs;
+  });
   protected readonly floor = CLUSTER_SIZE_FLOOR;
   protected readonly ceil = CLUSTER_SIZE_CEIL;
   protected readonly minClusterSize = signal(DEFAULT_MIN_CLUSTER_FILES);

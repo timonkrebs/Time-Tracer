@@ -105,6 +105,7 @@ interface BlameWindow {
           "
           (click)="blameToggle.emit()"
           aria-label="Toggle blame annotations"
+          [attr.aria-pressed]="blameActive()"
           title="Annotate each line with the commit that introduced it (b)"
         >
           <svg
@@ -133,6 +134,7 @@ interface BlameWindow {
           "
           (click)="historyToggle.emit()"
           aria-label="Toggle history panel"
+          [attr.aria-pressed]="historyActive()"
           title="Show the commits that changed this file (h)"
         >
           <svg
