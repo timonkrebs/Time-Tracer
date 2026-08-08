@@ -39,6 +39,7 @@ import {
 import { HEAT_THRESHOLDS, Hotspot } from '../../core/util/hotspots';
 import { AuthorPresence, KnowledgeRisk, RISK_THRESHOLDS } from '../../core/util/knowledge';
 import { disambiguateLabels } from '../../core/util/path-label';
+import { plural, pluralNoun } from '../../core/util/plural';
 import { relativeTime } from '../../core/util/relative-time';
 import {
   CODE_HALF_LIFE_BENCHMARK,
@@ -590,26 +591,23 @@ interface Quadrant {
             @if (survival(); as sv) {
               <span class="text-zinc-600">
                 @if (sv.status === 'reading' || sv.status === 'computing') {
-                  {{ sv.scanned }}{{ sv.total ? '/' + sv.total : '' }} commits…
+                  {{ sv.scanned }}{{ sv.total ? '/' + sv.total : '' }}
+                  {{ pluralNoun(sv.total || sv.scanned, 'commit') }}…
                 } @else {
-                  {{ sv.total }} commits
+                  {{ plural(sv.total, 'commit') }}
                 }
               </span>
             }
           } @else if (state(); as s) {
             <span class="text-zinc-600">
               @if (s.status === 'computing') {
-                {{ s.scanned }}{{ s.target === Infinity ? '' : '/' + s.target }} commits…
+                {{ s.scanned }}{{ s.target === Infinity ? '' : '/' + s.target }}
+                {{ pluralNoun(s.target === Infinity ? s.scanned : s.target, 'commit') }}…
               } @else {
-                {{ s.result.commitsUsed }} commits
+                {{ plural(s.result.commitsUsed, 'commit') }}
               }
               @if (s.excludedFiles) {
-                <span
-                  class="text-zinc-700"
-                  [title]="
-                    s.excludedFiles +
-                    ' generated/vendored files (lockfiles, build output, minified assets) are excluded from these metrics'
-                  "
+                <span class="text-zinc-700" [title]="excludedFilesTitle(s.excludedFiles)"
                   >· {{ s.excludedFiles }} generated hidden</span
                 >
               }
@@ -673,7 +671,7 @@ interface Quadrant {
                     <g class="cursor-pointer" (click)="openFile.emit(tile.value.path)">
                       <title>
                         {{ tile.value.path }} — score {{ score(tile.value) }},
-                        {{ tile.value.metric.revisions }} changes
+                        {{ plural(tile.value.metric.revisions, 'change') }}
                       </title>
                       <rect
                         [attr.x]="tile.x"
@@ -822,14 +820,14 @@ interface Quadrant {
             </div>
             <p class="mb-3 text-xs text-zinc-500">
               @if (f.status === 'computing') {
-                Walking this file's history… {{ f.scanned }} commits
+                Walking this file's history… {{ plural(f.scanned, 'commit') }}
               } @else if (f.status === 'error') {
                 {{ f.message }}
               } @else if (f.message) {
                 {{ f.message }}
               } @else {
                 Only files that change with it, across all {{ f.result.commitsUsed }}
-                {{ f.result.commitsUsed === 1 ? 'commit' : 'commits' }} that touched it — click one
+                {{ pluralNoun(f.result.commitsUsed, 'commit') }} that touched it — click one
                 to filter by it.
               }
             </p>
@@ -1043,7 +1041,7 @@ interface Quadrant {
                           </span>
                           <span
                             class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
-                            title="Changed together in {{ pair.support }} commits — {{
+                            title="Changed together in {{ plural(pair.support, 'commit') }} — {{
                               pct(pair.degree)
                             }}% of the commits touching either"
                           >
@@ -1141,7 +1139,9 @@ interface Quadrant {
                             </g>
                           }
                         </svg>
-                        <p class="text-center text-[11px] text-zinc-600">{{ graph.files }} files</p>
+                        <p class="text-center text-[11px] text-zinc-600">
+                          {{ plural(graph.files, 'file') }}
+                        </p>
                       </div>
                     }
                   </div>
@@ -1179,8 +1179,8 @@ interface Quadrant {
                         class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
                         [title]="
                           'co-changed in ' +
-                          pair.support +
-                          ' commits · coupled ' +
+                          plural(pair.support, 'commit') +
+                          ' · coupled ' +
                           pct(pair.degree) +
                           '% of the time either file changes'
                         "
@@ -1230,7 +1230,9 @@ interface Quadrant {
                         <span
                           class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
                           [title]="
-                            'co-changed in ' + pair.support + ' commits, across distant folders'
+                            'co-changed in ' +
+                            plural(pair.support, 'commit') +
+                            ', across distant folders'
                           "
                         >
                           {{ pair.support }}× · {{ pct(pair.degree) }}%
@@ -1384,7 +1386,7 @@ interface Quadrant {
                       >{{ dev.name }}</span
                     >
                     <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                      {{ dev.commits }} commits · {{ dev.files }} files
+                      {{ plural(dev.commits, 'commit') }} · {{ plural(dev.files, 'file') }}
                     </span>
                     <button
                       type="button"
@@ -1886,14 +1888,17 @@ interface Quadrant {
                       {{ departedCount() === 1 ? 'contributor leaves' : 'contributors leave' }},
                       <span class="font-medium text-amber-300">{{ d.newlyOrphaned }}</span>
                       more {{ d.newlyOrphaned === 1 ? 'file' : 'files' }} would be orphaned —
-                      {{ d.orphanedAfter }}/{{ d.filesWithExperts }} owned files ({{
+                      {{ d.orphanedAfter }}/{{ d.filesWithExperts }} owned
+                      {{ pluralNoun(d.filesWithExperts, 'file') }} ({{
                         orphanPct(d.orphanedAfter, d.filesWithExperts)
                       }}%) left with no active expert.
                     </p>
                   } @else {
                     <p class="text-sm text-zinc-400">
-                      {{ d.alreadyOrphaned }}/{{ d.filesWithExperts }} owned files are already
-                      orphaned (no active expert). Pick contributors to see who else holds the keys.
+                      {{ d.alreadyOrphaned }}/{{ d.filesWithExperts }} owned
+                      {{ pluralNoun(d.filesWithExperts, 'file') }}
+                      {{ d.filesWithExperts === 1 ? 'is' : 'are' }} already orphaned (no active
+                      expert). Pick contributors to see who else holds the keys.
                     </p>
                   }
                   <svg
@@ -1975,14 +1980,14 @@ interface Quadrant {
                       }
                       <span
                         class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
-                        [title]="c.filesOwned + ' files owned (primary expert)'"
+                        [title]="plural(c.filesOwned, 'file') + ' owned (primary expert)'"
                       >
                         {{ c.filesOwned }} owned
                       </span>
                       <span
                         class="w-16 shrink-0 text-right text-[11px] tabular-nums"
                         [class]="c.busRisk > 0 ? 'text-amber-300' : 'text-zinc-600'"
-                        [title]="c.busRisk + ' files orphaned if they left'"
+                        [title]="plural(c.busRisk, 'file') + ' orphaned if they left'"
                       >
                         {{ c.busRisk }} at risk
                       </span>
@@ -2031,7 +2036,7 @@ interface Quadrant {
               <div class="mb-2 flex items-start justify-between gap-3">
                 @if (insights(); as ins) {
                   <p class="min-w-0 text-xs text-zinc-500">
-                    {{ punch().total }} commits · busiest
+                    {{ plural(punch().total, 'commit') }} · busiest
                     <span class="text-zinc-300"
                       >{{ weekdayLabel(ins.peakDay) }} {{ ins.peakHour }}:00</span
                     >
@@ -2112,8 +2117,7 @@ interface Quadrant {
                                 ' ' +
                                 punchView().colFull[$index] +
                                 ' — ' +
-                                count +
-                                ' commits'
+                                plural(count, 'commit')
                               "
                             ></div>
                           </td>
@@ -2121,7 +2125,7 @@ interface Quadrant {
                         <td class="pl-1">
                           <div
                             class="h-3 w-10 overflow-hidden rounded-sm bg-zinc-800"
-                            [title]="row.total + ' commits'"
+                            [title]="plural(row.total, 'commit')"
                           >
                             <div
                               class="h-full rounded-sm bg-indigo-400/70"
@@ -2137,7 +2141,7 @@ interface Quadrant {
                         <td class="align-bottom">
                           <div
                             class="flex h-6 items-end justify-center"
-                            [title]="total + ' commits'"
+                            [title]="plural(total, 'commit')"
                           >
                             <div
                               class="w-3 rounded-[1px] bg-indigo-400/70"
@@ -2253,10 +2257,11 @@ interface Quadrant {
             @if (report()?.trackedLines) {
               <p class="mb-2 text-xs text-zinc-500">
                 @if (sv.status === 'error') {
-                  Partial result — {{ report()!.aliveLines }} lines alive before the walk stopped.
+                  Partial result — {{ plural(report()!.aliveLines, 'line') }} alive before the walk
+                  stopped.
                 } @else {
-                  How long code lives — {{ report()!.aliveLines }} lines alive across
-                  {{ sv.total }} commits.
+                  How long code lives — {{ plural(report()!.aliveLines, 'line') }} alive across
+                  {{ plural(sv.total, 'commit') }}.
                 }
               </p>
 
@@ -2387,7 +2392,7 @@ interface Quadrant {
                       stroke="#18181b"
                       stroke-width="0.4"
                     >
-                      <title>{{ band.key }} — {{ band.current }} lines now</title>
+                      <title>{{ band.key }} — {{ plural(band.current, 'line') }} now</title>
                     </path>
                   }
                 </svg>
@@ -2420,7 +2425,7 @@ interface Quadrant {
                       [attr.fill]="seg.color"
                     >
                       <title>
-                        {{ seg.author }} — {{ seg.lines }} lines ({{ pct(seg.share) }}%)
+                        {{ seg.author }} — {{ plural(seg.lines, 'line') }} ({{ pct(seg.share) }}%)
                       </title>
                     </rect>
                   }
@@ -2543,6 +2548,8 @@ export class InsightsView {
   readonly openFile = output<string>();
 
   protected readonly Infinity = Number.POSITIVE_INFINITY;
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
   protected readonly treemapW = TREEMAP_W;
   protected readonly treemapH = TREEMAP_H;
   protected readonly clusterW = CLUSTER_W;
@@ -3205,8 +3212,6 @@ export class InsightsView {
         accent,
         bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%)`,
       });
-    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
-
     const times = s.commitTimes ?? [];
     if (times.length) {
       add(
@@ -3513,9 +3518,8 @@ export class InsightsView {
   }
 
   protected nodeTitle(node: TeamNode): string {
-    const mates =
-      node.collaborators === 1 ? '1 collaborator' : `${node.collaborators} collaborators`;
-    return `${node.name} — ${node.commits} commits, ${node.files} files, ${mates}`;
+    const mates = plural(node.collaborators, 'collaborator');
+    return `${node.name} — ${plural(node.commits, 'commit')}, ${plural(node.files, 'file')}, ${mates}`;
   }
 
   protected fillFor(id: string): string {
@@ -3656,6 +3660,12 @@ export class InsightsView {
     return Math.round(fraction * 100);
   }
 
+  protected excludedFilesTitle(count: number): string {
+    return `${plural(count, 'generated/vendored file')} (lockfiles, build output, minified assets) ${
+      count === 1 ? 'is' : 'are'
+    } excluded from these metrics`;
+  }
+
   // ───────────────────────────── Exports ─────────────────────────────
 
   /**
@@ -3742,7 +3752,7 @@ export class InsightsView {
         inner: svg.innerHTML,
       };
     });
-    const header = `${this.repoName()} · code survival (${this.survival()?.total ?? 0} commits)`;
+    const header = `${this.repoName()} · code survival (${plural(this.survival()?.total ?? 0, 'commit')})`;
     const { markup, width, height } = composeStackedSvg(fragments, { header });
     try {
       downloadBlob(`${slug}-code-survival.png`, await svgToPngBlob(markup, width, height, 2));

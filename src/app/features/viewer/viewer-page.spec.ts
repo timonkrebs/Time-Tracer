@@ -459,7 +459,7 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('acme/rocket');
       expect(text).toContain('README.md');
       expect(text).toContain('src');
-      expect(text).toContain('4 files · 1 folders');
+      expect(text).toContain('4 files · 1 folder');
     });
   });
 

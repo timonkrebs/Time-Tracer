@@ -28,6 +28,7 @@ import {
   compareCommits,
   layoutBranchGraph,
 } from '../../core/util/branch-graph';
+import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { CopyButton } from './copy-button';
 
@@ -182,7 +183,7 @@ interface SizeScale {
       <h2 class="text-sm font-semibold text-zinc-100">Branch Explorer</h2>
       @if (view(); as v) {
         <span class="text-xs text-zinc-500">
-          {{ v.commitCount }} commits · {{ v.laneCount }} {{ v.laneCount === 1 ? 'lane' : 'lanes' }}
+          {{ plural(v.commitCount, 'commit') }} · {{ plural(v.laneCount, 'lane') }}
         </span>
       }
       @if (message(); as note) {
@@ -832,6 +833,8 @@ interface SizeScale {
   `,
 })
 export class BranchExplorer {
+  protected readonly plural = plural;
+
   /** Graph state from the store; null until the first load kicks off. */
   readonly state = input<BranchGraphState | null>(null);
   /** Per-commit change sizes (the dot fill levels); null until requested. */
@@ -1375,7 +1378,7 @@ function pillView(
     width: Math.max(22, 12 + label.length * 6),
     color,
     count: node.count,
-    title: `${node.count} commits — click to expand`,
+    title: `${plural(node.count, 'commit')} — click to expand`,
   };
 }
 
@@ -1413,8 +1416,8 @@ function dotView(
     }
     title +=
       size.additions + size.deletions > 0
-        ? `\n+${size.additions} −${size.deletions} · ${size.files} files`
-        : `\n${size.files} ${size.files === 1 ? 'file' : 'files'}`;
+        ? `\n+${size.additions} −${size.deletions} · ${plural(size.files, 'file')}`
+        : `\n${plural(size.files, 'file')}`;
     if (node.isMerge) title += ' (whole merge)';
   }
 

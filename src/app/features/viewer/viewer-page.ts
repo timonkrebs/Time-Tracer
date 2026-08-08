@@ -22,6 +22,7 @@ import {
   RepoStore,
 } from '../../core/store/repo-store';
 import { LineRange, formatLineRange, parseLineRange } from '../../core/util/line-range';
+import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { ThemeToggle } from '../shared/theme-toggle';
 import { BranchExplorer } from './branch-explorer';
@@ -216,7 +217,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
 
         @if (store.phase() === 'ready') {
           <span class="hidden shrink-0 text-xs text-zinc-500 md:block">
-            {{ store.fileCount() }} files · {{ store.dirCount() }} folders
+            {{ plural(store.fileCount(), 'file') }} · {{ plural(store.dirCount(), 'folder') }}
           </span>
           @if (store.truncated()) {
             <span
@@ -680,6 +681,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
   `,
 })
 export class ViewerPage {
+  protected readonly plural = plural;
   protected readonly store = inject(RepoStore);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);

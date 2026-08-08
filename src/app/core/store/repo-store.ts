@@ -39,6 +39,7 @@ import {
   summarizeOwnership,
 } from '../util/ownership';
 import { applyPatch, parsePatch, patchStatsMatch } from '../util/patch';
+import { plural } from '../util/plural';
 import {
   CohortBucket,
   LineLifetime,
@@ -2409,7 +2410,7 @@ export class RepoStore {
         this.cacheCommits(batch);
         commits.push(...batch);
         total = commits.length;
-        publish('reading', `Reading history… ${commits.length} commits`);
+        publish('reading', `Reading history… ${plural(commits.length, 'commit')}`);
         if (batch.length < WALK_PAGE_SIZE) break;
       }
       if (commits.length === 0) {

@@ -4,6 +4,7 @@ import { FolderOwnershipState } from '../../core/store/repo-store';
 import { CSV_MIME, JSON_MIME, fileSlug, round, toCsv, toJson } from '../../core/util/data-export';
 import { downloadText } from '../../core/util/download';
 import { FileRisk, OwnershipSummary } from '../../core/util/ownership';
+import { plural, pluralNoun } from '../../core/util/plural';
 import { relativeTime, shortDate } from '../../core/util/relative-time';
 
 /** Top authors shown before collapsing the rest into a "+N more" line. */
@@ -60,7 +61,7 @@ const MAX_AUTHORS = 8;
                 ></div>
               </div>
               <span class="w-24 shrink-0 text-right text-[10px] text-zinc-600">
-                {{ author.lines }} {{ author.lines === 1 ? 'line' : 'lines' }}
+                {{ plural(author.lines, 'line') }}
               </span>
             </div>
           </li>
@@ -71,7 +72,8 @@ const MAX_AUTHORS = 8;
       }
       @if (summary().olderLines > 0 || summary().pendingLines > 0) {
         <p class="mt-2 text-[11px] text-zinc-600">
-          {{ summary().attributedLines }} of {{ summary().totalLines }} lines attributed
+          {{ summary().attributedLines }} of {{ summary().totalLines }}
+          {{ pluralNoun(summary().totalLines, 'line') }} attributed
           @if (summary().pendingLines > 0) {
             · {{ summary().pendingLines }} still computing
           }
@@ -86,6 +88,8 @@ const MAX_AUTHORS = 8;
 export class OwnershipSummaryView {
   readonly summary = input.required<OwnershipSummary>();
 
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
   protected readonly topAuthors = computed(() => this.summary().authors.slice(0, MAX_AUTHORS));
   protected readonly extraAuthors = computed(() =>
     Math.max(0, this.summary().authors.length - MAX_AUTHORS),
@@ -206,13 +210,13 @@ export class OwnershipSummaryView {
           @if (currentFolder(); as fo) {
             <p class="mt-1 mb-2 text-[11px] text-zinc-600">
               @if (fo.status === 'computing') {
-                Scanning {{ fo.filesScanned }}/{{ fo.filesTotal }} files…
+                Scanning {{ fo.filesScanned }}/{{ fo.filesTotal }}
+                {{ pluralNoun(fo.filesTotal, 'file') }}…
               } @else {
                 <span
                   class="cursor-help underline decoration-dotted underline-offset-2"
                   [title]="tooltip(fo.files)"
-                  >{{ fo.filesScanned }}
-                  {{ fo.filesScanned === 1 ? 'file' : 'files' }} scanned</span
+                  >{{ plural(fo.filesScanned, 'file') }} scanned</span
                 >{{ fo.capped ? ' · largest ' + fo.filesTotal + ' of ' + fo.matchedTotal : '' }}
               }
             </p>
@@ -280,7 +284,7 @@ export class OwnershipSummaryView {
                           @if (f.owner) {
                             {{ f.owner.name }}
                           } @else {
-                            {{ round(f.staleLines) }} lines
+                            {{ plural(round(f.staleLines), 'line') }}
                           }
                         </span>
                       </div>
@@ -325,7 +329,7 @@ export class OwnershipSummaryView {
                     class="rounded border border-indigo-400/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/20"
                     (click)="scanAll.emit()"
                   >
-                    Scan all {{ fo.matchedTotal }} files
+                    Scan all {{ plural(fo.matchedTotal, 'file') }}
                   </button>
                 }
                 <!-- A chart folded from cache has nothing to clear; only an
@@ -395,6 +399,9 @@ export class OwnershipPanel {
   /** Request an uncapped scan of every file under the folder. */
   readonly scanAll = output<void>();
   readonly clearFolder = output<void>();
+
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
 
   /** Authors vs. Risk view of the scanned folder. */
   protected readonly folderTab = signal<'authors' | 'risk'>('authors');
