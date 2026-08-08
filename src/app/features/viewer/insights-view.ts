@@ -2170,9 +2170,14 @@ interface Quadrant {
                         </div>
                         <button
                           type="button"
-                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-zinc-200 transition hover:bg-black/40"
+                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-zinc-200 transition hover:bg-black/40 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/20"
+                          [disabled]="!exportsReady()"
                           (click)="exportCard(card)"
-                          title="Download this card as a PNG"
+                          [title]="
+                            exportsReady()
+                              ? 'Download this card as a PNG'
+                              : 'Available once the analysis completes'
+                          "
                         >
                           PNG
                         </button>
@@ -3278,6 +3283,7 @@ export class InsightsView {
 
   /** Renders a card as a 1080² poster PNG and downloads it. */
   protected async exportCard(card: WrappedCard): Promise<void> {
+    if (!this.exportsReady()) return;
     try {
       const blob = await svgToPngBlob(wrappedPoster(card, this.repoName()), 1080, 1080, 1);
       downloadBlob(`${fileSlug(this.repoName())}-wrapped-${card.key}.png`, blob);
@@ -3295,11 +3301,15 @@ export class InsightsView {
     // Applying a file filter is a coupling action — show that tab. Keyed on
     // the focused *file*: the state object is republished on every streamed
     // progress update, and reacting to its identity would snap the user back
-    // to Coupling every few commits for the whole walk.
+    // to Coupling every few commits for the whole walk. The first run only
+    // records a focus cached from a previous open — reacting to it would
+    // override the tab a deep link just asked for.
     let lastFocus: string | undefined;
+    let firstRun = true;
     effect(() => {
       const file = this.focus()?.focus;
-      if (file && file !== lastFocus) this.tab.set('coupling');
+      if (!firstRun && file && file !== lastFocus) this.tab.set('coupling');
+      firstRun = false;
       lastFocus = file;
     });
     // The Age tab is local-only; if it's not offered (e.g. after opening a hosted
