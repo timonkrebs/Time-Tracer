@@ -218,6 +218,14 @@ interface SizeScale {
           tags capped
         </span>
       }
+      @if (sizes()?.capped) {
+        <span
+          class="rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300"
+          title="Sizing fetches one diff per commit and each run is capped, so some dots are still unfilled — run 'Size remaining commits' to continue."
+        >
+          sizes capped
+        </span>
+      }
       @if (sizesLegend(); as legend) {
         <span
           class="hidden text-[11px] text-zinc-600 lg:block"
@@ -278,11 +286,15 @@ interface SizeScale {
           #addButton
           type="button"
           class="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
-          [disabled]="loadingMore()"
+          [disabled]="loadingMore() || noneToAdd()"
           (click)="toggleAdd()"
           aria-haspopup="listbox"
           [attr.aria-expanded]="addOpen()"
-          title="Add more branches to the graph (one request per branch)"
+          [title]="
+            noneToAdd()
+              ? 'Every branch is already loaded.'
+              : 'Add more branches to the graph (one request per branch)'
+          "
         >
           + Add branch
         </button>
@@ -976,7 +988,8 @@ export class BranchExplorer {
     const state = this.sizes();
     if (state?.status === 'sizing') return `Sizing ${state.scanned}/${state.total}…`;
     if (!state) return 'Commit sizes';
-    return this.sizesPending() > 0 ? 'Size newer commits' : null;
+    // Sizing runs newest-first, so what's left unsized is the older commits.
+    return this.sizesPending() > 0 ? 'Size remaining commits' : null;
   });
 
   protected readonly errorMessage = computed(() => {
@@ -1178,6 +1191,18 @@ export class BranchExplorer {
   protected readonly comparePicking = computed(
     () => this.compareFrom() !== null && this.compareView() === null,
   );
+
+  /**
+   * A loaded, untruncated branch list with nothing left to add — the "+ Add
+   * branch" affordance disables rather than opening an inert search box.
+   * Unknown (false) before the list has loaded, since it loads lazily.
+   */
+  protected readonly noneToAdd = computed(() => {
+    const state = this.branches();
+    if (state?.status !== 'ready' || state.truncated) return false;
+    const loaded = this.readyState()?.heads ?? new Map<string, string>();
+    return state.names.every((name) => loaded.has(name));
+  });
 
   /** Branches not yet in the graph, filtered by the dropdown query. */
   protected readonly addableBranches = computed<readonly string[]>(() => {

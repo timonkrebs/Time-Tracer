@@ -29,46 +29,72 @@ import { BranchesState } from '../../core/store/repo-store';
     '(keydown.escape)': 'onEscape($event)',
   },
   template: `
-    <button
-      #toggleButton
-      type="button"
-      class="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
-      (click)="toggle()"
-      aria-haspopup="listbox"
-      [attr.aria-expanded]="open()"
-      [attr.aria-label]="'Switch branch — viewing ' + ref()"
-      title="Switch branch"
-    >
-      <svg
-        class="size-3"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
+    <!-- Once the list has loaded with nothing to switch to, the chip turns
+         into a static label instead of offering a one-item choice. -->
+    @if (singleBranch() && !open()) {
+      <span
+        class="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400"
+        title="The repository's only branch"
       >
-        <circle cx="6" cy="6" r="3" />
-        <circle cx="6" cy="18" r="3" />
-        <path d="M6 9v6m12-6a9 9 0 0 1-9 9" />
-        <circle cx="18" cy="6" r="3" />
-      </svg>
-      <span class="max-w-48 truncate">{{ ref() }}</span>
-      <svg
-        class="size-3 transition-transform"
-        [class.rotate-180]="open()"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
+        <svg
+          class="size-3"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M6 9v6m12-6a9 9 0 0 1-9 9" />
+          <circle cx="18" cy="6" r="3" />
+        </svg>
+        <span class="max-w-48 truncate">{{ ref() }}</span>
+      </span>
+    } @else {
+      <button
+        #toggleButton
+        type="button"
+        class="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
+        (click)="toggle()"
+        aria-haspopup="listbox"
+        [attr.aria-expanded]="open()"
+        [attr.aria-label]="'Switch branch — viewing ' + ref()"
+        title="Switch branch"
       >
-        <path d="m6 9 6 6 6-6" />
-      </svg>
-    </button>
+        <svg
+          class="size-3"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M6 9v6m12-6a9 9 0 0 1-9 9" />
+          <circle cx="18" cy="6" r="3" />
+        </svg>
+        <span class="max-w-48 truncate">{{ ref() }}</span>
+        <svg
+          class="size-3 transition-transform"
+          [class.rotate-180]="open()"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+    }
 
     @if (open()) {
       <div
@@ -210,7 +236,8 @@ export class BranchPicker {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly filterInput = viewChild<ElementRef<HTMLInputElement>>('filterInput');
   private readonly listEl = viewChild<ElementRef<HTMLUListElement>>('list');
-  private readonly toggleButton = viewChild.required<ElementRef<HTMLButtonElement>>('toggleButton');
+  /** Absent when the single-branch static label replaces the button. */
+  private readonly toggleButton = viewChild<ElementRef<HTMLButtonElement>>('toggleButton');
 
   /** Branches to show: filtered, with the default branch pinned first. */
   protected readonly branches = computed<readonly string[]>(() => {
@@ -233,6 +260,16 @@ export class BranchPicker {
   protected readonly total = computed(() => {
     const state = this.state();
     return state?.status === 'ready' ? state.names.length : 0;
+  });
+
+  /**
+   * A loaded, untruncated list with no alternative branch: nothing to switch
+   * to, so the switcher affordance is withdrawn. Unknown before the first
+   * open — the list loads lazily by design.
+   */
+  protected readonly singleBranch = computed(() => {
+    const state = this.state();
+    return state?.status === 'ready' && !state.truncated && state.names.length <= 1;
   });
 
   protected readonly errorMessage = computed(() => {
@@ -293,7 +330,7 @@ export class BranchPicker {
     if (!this.open()) return;
     event.preventDefault();
     this.open.set(false);
-    this.toggleButton().nativeElement.focus();
+    this.toggleButton()?.nativeElement.focus();
   }
 
   /** A click anywhere outside the picker dismisses the dropdown. */
