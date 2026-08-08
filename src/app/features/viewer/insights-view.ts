@@ -477,9 +477,12 @@ interface Quadrant {
         @for (format of exportFormats(); track format) {
           <button
             type="button"
-            class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
+            class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-zinc-700 disabled:hover:text-zinc-300"
+            [disabled]="!exportsReady()"
             (click)="exportCurrent(format)"
-            [title]="exportHint(format)"
+            [title]="
+              exportsReady() ? exportHint(format) : 'Available once the analysis completes'
+            "
           >
             {{ format.toUpperCase() }}
           </button>
@@ -621,6 +624,14 @@ interface Quadrant {
             role="status"
           >
             Stopped early — showing partial insights from the commits loaded so far. {{ note }}
+          </div>
+        }
+        @if (analysisRunning()) {
+          <div
+            class="mb-3 rounded-lg border border-indigo-400/40 bg-indigo-500/10 px-3 py-2 text-xs leading-5 text-indigo-300"
+            role="status"
+          >
+            Analysis in progress — the figures below are partial and update as commits stream in.
           </div>
         }
 
@@ -1998,7 +2009,7 @@ interface Quadrant {
               @if (busExtra() > 0) {
                 <p class="mt-1.5 text-[11px] text-zinc-600">+{{ busExtra() }} more contributors</p>
               }
-              @if (s.knowledge.partial) {
+              @if (s.knowledge.partial && s.status === 'ready') {
                 <p class="mt-2 text-[11px] text-zinc-600">
                   Capped walk — load all commits for a complete picture.
                 </p>
@@ -2155,7 +2166,7 @@ interface Quadrant {
                   </tbody>
                 </table>
               </div>
-              @if (s.knowledge.partial) {
+              @if (s.knowledge.partial && s.status === 'ready') {
                 <p class="mt-2 text-[11px] text-zinc-600">
                   Capped walk — load all commits for the full pattern.
                 </p>
@@ -3214,13 +3225,9 @@ export class InsightsView {
       });
     const times = s.commitTimes ?? [];
     if (times.length) {
-      add(
-        'commits',
-        'Commits',
-        String(times.length),
-        `analysed${s.knowledge.partial ? ' (capped)' : ''}`,
-        '#818cf8',
-      );
+      const scope =
+        s.status !== 'ready' ? ' (in progress)' : s.knowledge.partial ? ' (capped)' : '';
+      add('commits', 'Commits', String(times.length), `analysed${scope}`, '#818cf8');
     }
     // The contributor who removed the most lines across the analysed history
     // (knowledge.authors is sorted by knowledge, not by lines deleted). Shown
@@ -3678,6 +3685,24 @@ export class InsightsView {
     return this.hasTabData() ? ['csv', 'json'] : [];
   });
 
+  /** True while the active tab's walk is still streaming results. */
+  protected readonly analysisRunning = computed(() => {
+    if (this.tab() === 'age') {
+      const status = this.survival()?.status;
+      return status === 'reading' || status === 'computing';
+    }
+    return this.state()?.status === 'computing';
+  });
+
+  /**
+   * Exports unlock only once the walk completes — a mid-walk snapshot looks
+   * self-consistent but can differ enormously from the finished figures.
+   */
+  protected readonly exportsReady = computed(() => {
+    if (this.tab() === 'age') return this.survival()?.status === 'ready';
+    return this.state()?.status === 'ready';
+  });
+
   /** Whether the active data tab has rows worth exporting. */
   private readonly hasTabData = computed(() => {
     const s = this.state();
@@ -3711,6 +3736,7 @@ export class InsightsView {
 
   /** Saves the active tab's data in the chosen format. */
   protected exportCurrent(format: 'csv' | 'json' | 'png'): void {
+    if (!this.exportsReady()) return;
     const slug = fileSlug(this.repoName());
     if (this.tab() === 'age') {
       const report = this.report();

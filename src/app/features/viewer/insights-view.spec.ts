@@ -351,6 +351,16 @@ describe('InsightsView', () => {
     expect(text()).not.toContain('No file activity');
   });
 
+  it('disables exports and flags the figures while the walk is computing', async () => {
+    await setState({ ...OVERVIEW, status: 'computing' });
+    expect(button('CSV')!.disabled).toBe(true);
+    expect(text()).toContain('Analysis in progress');
+
+    await setState(OVERVIEW);
+    expect(button('CSV')!.disabled).toBe(false);
+    expect(text()).not.toContain('Analysis in progress');
+  });
+
   it('shows hotspots (treemap + list) by default and opens a file on click', async () => {
     await setState(OVERVIEW);
     expect(fixture.nativeElement.querySelector('svg rect')).not.toBeNull();

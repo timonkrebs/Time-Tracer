@@ -175,7 +175,9 @@ export class OwnershipSummaryView {
                 }
               }
             }
-            @if (s.authors.length) {
+            <!-- Export waits for the blame to finish: a mid-computation
+                 breakdown misattributes the lines still pending. -->
+            @if (s.authors.length && s.pendingLines === 0) {
               <div class="mt-2 flex items-center gap-1.5 text-[10px] text-zinc-600">
                 <span>Export</span>
                 <button
@@ -463,10 +465,14 @@ export class OwnershipPanel {
     this.folderRisk().reduce((max, file) => Math.max(max, file.riskScore), 0),
   );
 
-  /** Whether the active folder tab (authors/risk) has rows to export. */
+  /**
+   * Whether the active folder tab (authors/risk) has rows to export. Gated on
+   * the scan finishing — a mid-scan export looks complete but only covers the
+   * files attributed so far.
+   */
   protected readonly folderExportable = computed(() => {
     const folder = this.currentFolder();
-    if (!folder) return false;
+    if (!folder || folder.status !== 'ready') return false;
     return this.folderTab() === 'risk'
       ? this.folderRisk().length > 0
       : folder.summary.authors.length > 0;
