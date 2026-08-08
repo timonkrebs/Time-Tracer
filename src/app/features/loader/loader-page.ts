@@ -88,7 +88,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
             [disabled]="busy()"
             class="h-11 shrink-0 rounded-lg bg-indigo-500 px-5 text-sm font-medium text-white transition hover:bg-indigo-400 focus-visible:ring-2 focus-visible:ring-indigo-300 active:bg-indigo-600 disabled:cursor-wait disabled:opacity-60"
           >
-            {{ busy() ? 'Opening…' : 'Open' }}
+            {{ busyAction() === 'url' ? 'Opening…' : 'Open' }}
           </button>
         </form>
 
@@ -469,7 +469,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                 class="h-9 w-full rounded-lg bg-indigo-500 text-sm font-medium text-white transition hover:bg-indigo-400 focus-visible:ring-2 focus-visible:ring-indigo-300 active:bg-indigo-600 disabled:cursor-wait disabled:opacity-60"
                 (click)="openCustom()"
               >
-                {{ busy() ? 'Opening…' : 'Open instance repository' }}
+                {{ busyAction() === 'custom' ? 'Opening…' : 'Open instance repository' }}
               </button>
             </div>
           }
@@ -550,10 +550,25 @@ export class LoaderPage {
   protected readonly recents = inject(RecentRepos);
   protected readonly tokens = inject(AccessTokens);
 
+  constructor() {
+    // Read stored handles for local Recents up front: a Recent click then
+    // spends its user activation on the permission prompt, not on IndexedDB.
+    for (const recent of this.recents.entries()) {
+      if (recent.provider === 'local') void this.localRepos.preload(recent.repo);
+    }
+  }
+
   protected readonly examples = EXAMPLES;
   protected readonly query = signal('');
   protected readonly error = signal<string | null>(null);
-  protected readonly busy = signal(false);
+  /**
+   * The one open action in flight, or null. Controls disable while any action
+   * runs (parallel navigations make no sense), but each label only turns into
+   * "Opening…" for its own action — a folder pick must not relabel the URL
+   * button.
+   */
+  protected readonly busyAction = signal<'url' | 'custom' | 'local' | null>(null);
+  protected readonly busy = computed(() => this.busyAction() !== null);
   protected readonly canOpenLocal = supportsLocalRepos();
   // Local-folder support needs the File System Access API; where it is missing
   // (e.g. Firefox, Safari) the folder button is hidden, so the copy that
@@ -649,7 +664,7 @@ export class LoaderPage {
       );
       return;
     }
-    await this.navigateTo(provider, parsed);
+    await this.navigateTo(provider, parsed, 'url');
   }
 
   /** Opens a repository on a self-hosted / custom instance. */
@@ -680,7 +695,7 @@ export class LoaderPage {
       return;
     }
     this.customError.set(null);
-    await this.navigateTo(provider, parsed);
+    await this.navigateTo(provider, parsed, 'custom');
   }
 
   /**
@@ -688,7 +703,11 @@ export class LoaderPage {
    * the provider's real refs when it can) and navigates to the viewer, carrying
    * a custom instance `host` through the query string.
    */
-  private async navigateTo(provider: GitProvider, parsed: ParsedRepoUrl): Promise<void> {
+  private async navigateTo(
+    provider: GitProvider,
+    parsed: ParsedRepoUrl,
+    action: 'url' | 'custom',
+  ): Promise<void> {
     const host = parsed.host;
 
     // The URL parser splits `tree/<ref>/<path>` at the first segment, which is
@@ -696,7 +715,7 @@ export class LoaderPage {
     // re-split against the repo's actual refs; on failure keep the naive split.
     let { ref, path } = parsed;
     if (ref && path && provider.resolveRefPath && !COMMIT_SHA_PATTERN.test(ref)) {
-      this.busy.set(true);
+      this.busyAction.set(action);
       try {
         const resolved = await provider.resolveRefPath(
           {
@@ -711,7 +730,7 @@ export class LoaderPage {
       } catch {
         // Best-effort only — proceed with the naive split.
       } finally {
-        this.busy.set(false);
+        this.busyAction.set(null);
       }
     }
 
@@ -755,7 +774,7 @@ export class LoaderPage {
   /** Opens a local folder via the File System Access API. */
   protected async openLocal(): Promise<void> {
     if (this.busy()) return;
-    this.busy.set(true);
+    this.busyAction.set('local');
     this.error.set(null);
     try {
       const name = await this.localRepos.pick();
@@ -763,19 +782,29 @@ export class LoaderPage {
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : 'Could not open the folder.');
     } finally {
-      this.busy.set(false);
+      this.busyAction.set(null);
     }
   }
 
   protected openExample(example: string): void {
+    if (this.busy()) return;
     const [owner, repo] = example.split('/');
     void this.router.navigate(['/r', owner, repo]);
   }
 
   protected openRecent(recent: RecentRepo): void {
+    if (this.busy()) return;
     const provider = recent.provider ?? 'github';
     if (provider === 'local') {
-      void this.router.navigate(['/local', recent.repo]);
+      // Reconnect inside this click's user activation, then navigate: a
+      // stored handle usually re-grants without a prompt, so the repo opens
+      // directly instead of dead-ending at the reconnect error page.
+      this.busyAction.set('local');
+      void this.localRepos
+        .reconnect(recent.repo)
+        .catch(() => false)
+        .then(() => this.router.navigate(['/local', recent.repo]))
+        .finally(() => this.busyAction.set(null));
       return;
     }
     void this.router.navigate([routePrefix(provider), recent.owner, recent.repo], {

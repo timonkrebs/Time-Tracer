@@ -1,3 +1,4 @@
+import { CommitInfo } from '../../core/models';
 import { BlameOwner, BlameState } from '../../core/store/repo-store';
 import { relativeTime, shortDate, shortSha } from '../../core/util/relative-time';
 
@@ -34,6 +35,12 @@ const EMPTY_CELL: AnnotationCell = {
 };
 
 /**
+ * Tooltips repeat per line, so an unbounded commit body would be materialized
+ * once per annotated line — megabytes of DOM attributes for a verbose history.
+ */
+const TITLE_MESSAGE_LIMIT = 200;
+
+/**
  * Turns a blame state into per-line gutter cells (`count` of them): every
  * line shows `date author` for the commit that introduced it, age-coloured,
  * with continuation lines of a same-commit block slightly dimmed. Lines
@@ -67,6 +74,20 @@ export function buildAnnotationCells(
   }
   const colorFor = (time: number): string => colorByTime.get(time) ?? newest;
 
+  // One title string per commit, shared by every line it owns — not one copy
+  // per line, which balloons the heap on large files with verbose messages.
+  const titleBySha = new Map<string, string>();
+  const titleFor = (commit: CommitInfo): string => {
+    const cached = titleBySha.get(commit.sha);
+    if (cached !== undefined) return cached;
+    const message = commit.message.trim() || commit.summary;
+    const excerpt =
+      message.length > TITLE_MESSAGE_LIMIT ? `${message.slice(0, TITLE_MESSAGE_LIMIT)}…` : message;
+    const title = `${excerpt}\n\n${shortSha(commit.sha)} · ${commit.authorName} · ${shortDate(commit.authoredAt)} (${relativeTime(commit.authoredAt)})`;
+    titleBySha.set(commit.sha, title);
+    return title;
+  };
+
   return Array.from({ length: count }, (_, index) => {
     const owner = owners[index] ?? null;
     const previous = index > 0 ? (owners[index - 1] ?? null) : undefined;
@@ -91,13 +112,12 @@ export function buildAnnotationCells(
       };
     }
     const commit = owner.commit;
-    const message = commit.message.trim() || commit.summary;
     const color = colorFor(Date.parse(commit.authoredAt) || 0);
     return {
       sha: commit.sha,
       lineAtCommit: owner.line,
       label: `${shortDate(commit.authoredAt)} ${commit.authorName}`,
-      title: `${message}\n\n${shortSha(commit.sha)} · ${commit.authorName} · ${shortDate(commit.authoredAt)} (${relativeTime(commit.authoredAt)})`,
+      title: titleFor(commit),
       labelClass: blockStart ? color : `${color} opacity-60`,
       pending: false,
     };

@@ -22,6 +22,7 @@ import {
   RepoStore,
 } from '../../core/store/repo-store';
 import { LineRange, formatLineRange, parseLineRange } from '../../core/util/line-range';
+import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { ThemeToggle } from '../shared/theme-toggle';
 import { BranchExplorer } from './branch-explorer';
@@ -31,7 +32,7 @@ import { FileFinder } from './file-finder';
 import { FileHistory } from './file-history';
 import { FileTree } from './file-tree';
 import { FileView } from './file-view';
-import { InsightsView } from './insights-view';
+import { INSIGHTS_TABS, InsightsTab, InsightsView } from './insights-view';
 import { OwnershipPanel } from './ownership-panel';
 
 const TREE_WIDTH_KEY = 'time-tracer.tree-width';
@@ -216,7 +217,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
 
         @if (store.phase() === 'ready') {
           <span class="hidden shrink-0 text-xs text-zinc-500 md:block">
-            {{ store.fileCount() }} files · {{ store.dirCount() }} folders
+            {{ plural(store.fileCount(), 'file') }} · {{ plural(store.dirCount(), 'folder') }}
           </span>
           @if (store.truncated()) {
             <span
@@ -418,6 +419,8 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
               [commitCap]="commitCap"
               [repoName]="repoLabel()"
               [cohortBucket]="store.cohortBucket()"
+              [tab]="insightsTab()"
+              (tabChange)="onInsightsTabChange($event)"
               (analyze)="store.computeCoChange()"
               (loadAll)="store.computeCoChange({ all: true })"
               (computeSurvival)="store.computeSurvival()"
@@ -429,6 +432,14 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
             />
           } @else {
             <section class="flex min-w-0 flex-1 flex-col bg-zinc-950">
+              @if (atInvalid()) {
+                <p
+                  class="shrink-0 border-b border-amber-400/30 bg-amber-400/10 px-4 py-1.5 text-xs text-amber-300"
+                  role="status"
+                >
+                  The commit in this link isn't a valid commit id — showing the newest version.
+                </p>
+              }
               @if (store.selectedPath()) {
                 <div
                   class="flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-xs"
@@ -625,6 +636,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [folder]="folderOwnershipView()"
                   [folderCap]="folderCap"
                   [folderFileCount]="folderFileCount()"
+                  [historicalView]="!!store.viewAt()"
                   (closed)="toggleOwners()"
                   (scanFolder)="onScanFolder()"
                   (scanAll)="onScanAllFolder()"
@@ -680,6 +692,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
   `,
 })
 export class ViewerPage {
+  protected readonly plural = plural;
   protected readonly store = inject(RepoStore);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
@@ -705,7 +718,11 @@ export class ViewerPage {
   readonly line = input<string | undefined>();
   /** Predecessor path to diff the file against (a chosen rename candidate). */
   readonly base = input<string | undefined>();
-  /** `1` shows the repository Insights view instead of the file browser. */
+  /**
+   * Shows the repository Insights view instead of the file browser; the value
+   * names the active tab (`hotspots`, `coupling`, …). `1` is a legacy alias
+   * for `hotspots`; anything unrecognized keeps the view off.
+   */
   readonly insights = input<string | undefined>();
   /** `1` shows the Branch Explorer (the commit graph) instead of the file browser. */
   readonly graph = input<string | undefined>();
@@ -735,11 +752,46 @@ export class ViewerPage {
     return view ? view === 'diff' : this.viewPref() === 'diff';
   });
 
+  /**
+   * The `at` query param, accepted only when it can name a commit (7–64 hex
+   * chars, not the all-zero null sha). Anything else — a truncated link, a
+   * fabricated value — is dropped so the viewer shows the newest version with
+   * a notice instead of a navigable-looking dead state.
+   */
+  private readonly atParam = computed(() => {
+    const at = this.at() || null;
+    if (!at) return null;
+    // Lower-cased: shas key caches and history lookups, which store lowercase.
+    return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at.toLowerCase() : null;
+  });
+
+  /** True when the URL carried an `at` value that cannot name a commit. */
+  protected readonly atInvalid = computed(() => !!(this.at() || null) && !this.atParam());
+
   /** Blame is available in both views: gutter in File, split in Changes. */
   protected readonly blameOn = computed(() => this.blame() !== '0');
 
-  /** The repository Insights view replaces the file browser when on. */
-  protected readonly insightsMode = computed(() => this.insights() === '1');
+  /**
+   * The repository Insights view replaces the file browser when on. The
+   * Branch Explorer wins when a deep link carries both params, so the two
+   * mutually exclusive toolbar toggles can never both read as pressed.
+   */
+  protected readonly insightsMode = computed(() => {
+    if (this.graphMode()) return false;
+    const raw = this.insights();
+    return raw === '1' || (INSIGHTS_TABS as readonly string[]).includes(raw ?? '');
+  });
+
+  /** Tab named by the `insights` param; the legacy `1` maps to hotspots. */
+  protected readonly insightsTab = computed<InsightsTab>(() => {
+    const raw = this.insights();
+    return (INSIGHTS_TABS as readonly string[]).includes(raw ?? '')
+      ? (raw as InsightsTab)
+      : 'hotspots';
+  });
+
+  /** Last tab seen while the panel was open — restored on the next toggle. */
+  private lastInsightsTab: InsightsTab = 'hotspots';
 
   /** The Branch Explorer replaces the file browser when on (it wins over Insights). */
   protected readonly graphMode = computed(() => this.graph() === '1');
@@ -871,7 +923,27 @@ export class ViewerPage {
       this.store.historyPath() === this.store.selectedPath(),
   );
 
+  /**
+   * A failed history load keeps the commits already paged in: stepping among
+   * them still works, so the arrows only lock where the anchor is genuinely
+   * missing (e.g. the initial load itself failed and nothing is loaded).
+   */
+  private readonly historyErroredForPath = computed(
+    () =>
+      this.store.historyStatus() === 'error' &&
+      this.store.historyPath() === this.store.selectedPath(),
+  );
+
   protected readonly olderDisabled = computed(() => {
+    if (this.store.historyStatus() === 'error') {
+      if (!this.historyErroredForPath()) return true;
+      const history = this.store.history();
+      if (!this.store.viewAt()) return history.length === 0;
+      const idx = this.anchorIndex();
+      // Past the end of the loaded commits, older means re-fetching the page
+      // that just failed — locked; the history panel offers the retry.
+      return idx === -1 || idx + 1 >= history.length;
+    }
     if (!this.historyReadyForPath()) {
       // Unknown yet — stepping will load the history on demand.
       return !this.store.viewAt() ? false : true;
@@ -885,6 +957,9 @@ export class ViewerPage {
 
   protected readonly newerDisabled = computed(() => {
     if (!this.store.viewAt()) return true; // already at the newest version
+    if (this.store.historyStatus() === 'error') {
+      return !this.historyErroredForPath() || this.anchorIndex() === -1;
+    }
     return this.historyReadyForPath() && this.anchorIndex() === -1;
   });
 
@@ -908,6 +983,8 @@ export class ViewerPage {
         return 'GitHub rate limit reached';
       case 'not-found':
         return 'Repository not found';
+      case 'disconnected':
+        return 'Folder needs reconnecting';
       case 'invalid-ref':
         return 'Ref not found';
       case 'empty-repo':
@@ -920,6 +997,21 @@ export class ViewerPage {
   });
 
   constructor() {
+    // Closing Insights drops its query param, so remember the tab while the
+    // panel is open and reopen on it instead of resetting to Hotspots.
+    effect(() => {
+      if (this.insightsMode()) this.lastInsightsTab = this.insightsTab();
+    });
+
+    // A disconnected local folder shows the Reconnect button; read its stored
+    // handle back now so the click's user activation isn't spent on IndexedDB.
+    effect(() => {
+      const disconnected = this.store.error()?.kind === 'disconnected';
+      const repo = this.repo();
+      untracked(() => {
+        if (disconnected && this.provider() === 'local') void this.localRepos.preload(repo);
+      });
+    });
     effect(() => {
       const provider = this.provider() || 'github';
       const owner = this.owner();
@@ -934,7 +1026,7 @@ export class ViewerPage {
     effect(() => {
       const phase = this.store.phase();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       untracked(() => {
         if (phase !== 'ready') return;
         if (path) {
@@ -962,7 +1054,7 @@ export class ViewerPage {
       const phase = this.store.phase();
       const diff = this.diffMode();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       const base = this.base() || null;
       untracked(() => {
         // `base` only applies to the changes view; clear it otherwise.
@@ -977,7 +1069,7 @@ export class ViewerPage {
       const blame = this.blameOn();
       const diff = this.diffMode();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       const selectedDiff = this.store.selectedDiff();
       // Depend on the loaded history: when more commits are paged in, lines
       // attributed to "older" (beyond the loaded pages) can finally be traced
@@ -1007,7 +1099,7 @@ export class ViewerPage {
       const open = this.ownersOpen();
       const phase = this.store.phase();
       const path = this.path() || null;
-      const at = this.at() || null;
+      const at = this.atParam();
       void this.store.history();
       untracked(() => {
         if (open && phase === 'ready' && path) void this.store.loadBlame(path, at);
@@ -1153,12 +1245,22 @@ export class ViewerPage {
     this.finderOpen.set(true);
   }
 
-  /** Shows or hides the repository Insights view (deep-linked via `?insights=1`). */
+  /** Shows or hides the repository Insights view (deep-linked via `?insights=<tab>`). */
   protected toggleInsights(): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { insights: this.insightsMode() ? null : '1', graph: null },
+      queryParams: { insights: this.insightsMode() ? null : this.lastInsightsTab, graph: null },
       queryParamsHandling: 'merge',
+    });
+  }
+
+  /** A tab switch inside Insights lands in the URL so deep links carry it. */
+  protected onInsightsTabChange(tab: InsightsTab): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { insights: tab },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
     });
   }
 

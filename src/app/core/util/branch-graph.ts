@@ -174,12 +174,19 @@ export function layoutBranchGraph(
   // Every merge opens a lane for the side branch it merged, named from the
   // merge commit's own message where it records one — the only place git
   // still remembers a deleted branch's name. Newest first, so lanes read
-  // roughly in the order the work landed.
+  // roughly in the order the work landed. A recovered name that collides
+  // with a real ref or an earlier recovered lane is dropped (fork syncs and
+  // back-merges of `main` would otherwise draw a second `main` lane).
+  const usedNames = new Set<string>(heads.keys());
+  for (const lane of lanes) if (lane.label) usedNames.add(lane.label);
   for (const sha of order) {
     const commit = bySha.get(sha)!;
     for (const parent of commit.parentShas.slice(1)) {
       if (bySha.has(parent) && !laneOf.has(parent)) {
-        openLane(mergedBranchName(commit.summary), true, parent);
+        const recovered = mergedBranchName(commit.summary);
+        const label = recovered && !usedNames.has(recovered) ? recovered : null;
+        if (label) usedNames.add(label);
+        openLane(label, true, parent);
       }
     }
   }

@@ -266,4 +266,34 @@ describe('LoaderPage', () => {
     expect(localStorage.getItem('time-tracer.token.github')).toBeNull();
     expect(element.querySelector('[aria-label="Clear GitHub token"]')).toBeNull();
   });
+
+  it('keeps the URL button label while a folder pick is in flight', async () => {
+    const picker = window as unknown as { showDirectoryPicker?: () => Promise<unknown> };
+    let rejectPick!: (reason: unknown) => void;
+    picker.showDirectoryPicker = () => new Promise((_, reject) => (rejectPick = reject));
+    try {
+      const local = TestBed.createComponent(LoaderPage);
+      await local.whenStable();
+      const element = local.nativeElement as HTMLElement;
+      const folder = Array.from(element.querySelectorAll('button')).find((b) =>
+        (b.textContent ?? '').includes('local repository folder'),
+      )!;
+      const urlOpen = element.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+      folder.click();
+      await local.whenStable();
+      // Parallel opens stay blocked, but the URL button keeps its own label —
+      // the folder pick must not relabel it "Opening…".
+      expect(urlOpen.disabled).toBe(true);
+      expect(urlOpen.textContent).not.toContain('Opening…');
+
+      rejectPick({ name: 'AbortError' }); // the user closes the picker
+      await vi.waitFor(async () => {
+        await local.whenStable();
+        expect(urlOpen.disabled).toBe(false);
+      });
+    } finally {
+      delete picker.showDirectoryPicker;
+    }
+  });
 });

@@ -142,7 +142,8 @@ const GAP_OLD_COMMIT = {
 // exercise pagination ("Load all") and blame re-attribution as older commits
 // arrive. Version at commit i has lines L0…L(30-i); each newer commit appends
 // one line, so line 1 (L0) is born in the oldest commit — beyond page one.
-const pagedSha = (i: number): string => `paged${String(i).padStart(35, '0')}`;
+// Hex-only (like real shas): the viewer drops `?at=` values that can't be one.
+const pagedSha = (i: number): string => `9a9ed${String(i).padStart(35, '0')}`;
 const PAGED_COMMITS = Array.from({ length: 31 }, (_, i) => ({
   sha: pagedSha(i),
   html_url: `https://github.com/acme/rocket/commit/${pagedSha(i)}`,
@@ -459,7 +460,7 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('acme/rocket');
       expect(text).toContain('README.md');
       expect(text).toContain('src');
-      expect(text).toContain('4 files · 1 folders');
+      expect(text).toContain('4 files · 1 folder');
     });
   });
 
@@ -470,7 +471,9 @@ describe('ViewerPage (integration)', () => {
     });
 
     // Open the branch selector; the list loads lazily on first open.
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       const options = harness.routeNativeElement!.querySelectorAll('[role="option"]');
       expect(options.length).toBe(2);
@@ -495,7 +498,9 @@ describe('ViewerPage (integration)', () => {
     const branchCalls = (): number =>
       fetchMock.mock.calls.filter((call) => String(call[0]).includes('/branches')).length;
     expect(branchCalls()).toBe(1);
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       await textOnScreen();
       expect(harness.routeNativeElement!.querySelectorAll('[role="option"]').length).toBe(2);
@@ -509,6 +514,53 @@ describe('ViewerPage (integration)', () => {
       expect(await textOnScreen()).toContain('README.md');
     });
     expect(branchCalls()).toBe(1);
+  });
+
+  it('deep-links Insights with a named tab and keeps unknown values closed', async () => {
+    // A named tab (and the legacy `1`) opens the panel.
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+    await harness.navigateByUrl('/r/acme/rocket?insights=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+
+    // A value that names no tab stays on the file browser.
+    await harness.navigateByUrl('/r/acme/rocket?insights=bogus');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-file-tree')).not.toBeNull();
+    });
+  });
+
+  it('drops an at value that cannot name a commit and says so', async () => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${'0'.repeat(40)}`);
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain("isn't a valid commit id");
+      expect(text).toContain('Go!'); // the newest version renders, not a dead state
+      expect(text).not.toContain('Viewing at');
+    });
+  });
+
+  it('lets the Branch Explorer win when a deep link carries both panels', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling&graph=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-branch-explorer')).not.toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      const pressed = (label: string): string | null =>
+        harness
+          .routeNativeElement!.querySelector(`[aria-label="${label}"]`)!
+          .getAttribute('aria-pressed');
+      expect(pressed('Branch Explorer')).toBe('true');
+      expect(pressed('Repository insights')).toBe('false');
+    });
   });
 
   it('collapses and restores the file tree', async () => {

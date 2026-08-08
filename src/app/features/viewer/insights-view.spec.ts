@@ -351,6 +351,47 @@ describe('InsightsView', () => {
     expect(text()).not.toContain('No file activity');
   });
 
+  it('disables exports and flags the figures while the walk is computing', async () => {
+    await setState({ ...OVERVIEW, status: 'computing' });
+    expect(button('CSV')!.disabled).toBe(true);
+    expect(text()).toContain('Analysis in progress');
+
+    await setState(OVERVIEW);
+    expect(button('CSV')!.disabled).toBe(false);
+    expect(text()).not.toContain('Analysis in progress');
+  });
+
+  it('keeps a deep-linked tab when a cached focus is bound at creation', async () => {
+    // A focus left in the store from a previous open binds at creation; it
+    // must not override the tab the ?insights= deep link just asked for.
+    const local = TestBed.createComponent(InsightsView);
+    local.componentRef.setInput('tab', 'knowledge');
+    local.componentRef.setInput('focus', FOCUSED);
+    local.componentRef.setInput('state', OVERVIEW);
+    await local.whenStable();
+    expect(local.componentInstance.tab()).toBe('knowledge');
+
+    // A focus picked after creation is a real coupling action — switch.
+    local.componentRef.setInput('focus', { ...FOCUSED, focus: 'src/ui.ts' });
+    await local.whenStable();
+    expect(local.componentInstance.tab()).toBe('coupling');
+  });
+
+  it('gates coupling exports on the focused walk, not the finished overview', async () => {
+    await setState(OVERVIEW); // the overview finished long ago
+    button('Coupling')!.click();
+    await setFocus({ ...FOCUSED, status: 'computing' });
+
+    // The screen shows the focused walk streaming in — the ready overview
+    // behind it must not unlock a stale export.
+    expect(button('CSV')!.disabled).toBe(true);
+    expect(text()).toContain('Analysis in progress');
+
+    await setFocus(FOCUSED);
+    expect(button('CSV')!.disabled).toBe(false);
+    expect(text()).not.toContain('Analysis in progress');
+  });
+
   it('shows hotspots (treemap + list) by default and opens a file on click', async () => {
     await setState(OVERVIEW);
     expect(fixture.nativeElement.querySelector('svg rect')).not.toBeNull();
@@ -951,6 +992,18 @@ describe('InsightsView', () => {
       expect(text()).toContain('Busiest day');
       expect(text()).toContain('2024-01-03'); // the busiest day's date
       expect(button('PNG')).toBeDefined(); // each card exports a poster
+    });
+
+    it('disables the card posters while commits are still streaming in', async () => {
+      await setState({ ...PUNCH, status: 'computing' });
+      button('Git Wrapped')!.click();
+      await fixture.whenStable();
+      // The in-progress cards render, but sharing a partial poster waits.
+      expect(text()).toContain('(in progress)');
+      expect(button('PNG')!.disabled).toBe(true);
+
+      await setState(PUNCH);
+      expect(button('PNG')!.disabled).toBe(false);
     });
 
     it('features the top code eliminator (most lines deleted) instead of top contributor', async () => {
