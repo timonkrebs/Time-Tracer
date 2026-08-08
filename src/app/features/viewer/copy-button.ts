@@ -41,7 +41,6 @@ export class CopyButton {
     if (!(await copyText(this.value()))) return;
     this.copied.set(true);
     this.clear();
-    this.timer = setTimeout(() => this.copied.set(false), 1500);
   }
 
   private clear(): void {
