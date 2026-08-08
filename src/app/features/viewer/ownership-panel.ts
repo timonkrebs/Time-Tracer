@@ -209,6 +209,14 @@ export class OwnershipSummaryView {
           <h3 class="text-[11px] font-medium tracking-wide text-zinc-500 uppercase">
             Folder · {{ folderLabel() }}
           </h3>
+          @if (historicalView()) {
+            <p
+              class="mt-0.5 text-[10px] text-zinc-600"
+              title="Folder ownership always reads the branch tip; the file section above follows the commit you are viewing."
+            >
+              at branch tip — not the viewed commit
+            </p>
+          }
           @if (currentFolder(); as fo) {
             <p class="mt-1 mb-2 text-[11px] text-zinc-600">
               @if (fo.status === 'computing') {
@@ -395,6 +403,12 @@ export class OwnershipPanel {
   readonly folderCap = input<number>(30);
   /** Total files under the folder (so the prompt can offer an uncapped scan). */
   readonly folderFileCount = input<number>(0);
+  /**
+   * True while the viewer shows a historical revision. The file section above
+   * follows that commit, but the folder scan always reads the branch tip —
+   * flagged so the two aren't read as one point in time.
+   */
+  readonly historicalView = input(false);
 
   readonly closed = output<void>();
   readonly scanFolder = output<void>();

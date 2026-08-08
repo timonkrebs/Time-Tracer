@@ -471,7 +471,9 @@ describe('ViewerPage (integration)', () => {
     });
 
     // Open the branch selector; the list loads lazily on first open.
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       const options = harness.routeNativeElement!.querySelectorAll('[role="option"]');
       expect(options.length).toBe(2);
@@ -496,7 +498,9 @@ describe('ViewerPage (integration)', () => {
     const branchCalls = (): number =>
       fetchMock.mock.calls.filter((call) => String(call[0]).includes('/branches')).length;
     expect(branchCalls()).toBe(1);
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       await textOnScreen();
       expect(harness.routeNativeElement!.querySelectorAll('[role="option"]').length).toBe(2);

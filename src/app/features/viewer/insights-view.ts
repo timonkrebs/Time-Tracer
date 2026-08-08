@@ -501,9 +501,7 @@ interface Quadrant {
             class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-zinc-700 disabled:hover:text-zinc-300"
             [disabled]="!exportsReady()"
             (click)="exportCurrent(format)"
-            [title]="
-              exportsReady() ? exportHint(format) : 'Available once the analysis completes'
-            "
+            [title]="exportsReady() ? exportHint(format) : 'Available once the analysis completes'"
           >
             {{ format.toUpperCase() }}
           </button>
@@ -789,8 +787,8 @@ interface Quadrant {
                 {{ f.message }}
               } @else {
                 Only files that change with it, across all {{ f.result.commitsUsed }}
-                {{ pluralNoun(f.result.commitsUsed, 'commit') }} that touched it — click one
-                to filter by it.
+                {{ pluralNoun(f.result.commitsUsed, 'commit') }} that touched it — click one to
+                filter by it.
               }
             </p>
             @if (focusRelated().length) {

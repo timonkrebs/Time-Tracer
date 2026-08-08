@@ -636,6 +636,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [folder]="folderOwnershipView()"
                   [folderCap]="folderCap"
                   [folderFileCount]="folderFileCount()"
+                  [historicalView]="!!store.viewAt()"
                   (closed)="toggleOwners()"
                   (scanFolder)="onScanFolder()"
                   (scanAll)="onScanAllFolder()"
