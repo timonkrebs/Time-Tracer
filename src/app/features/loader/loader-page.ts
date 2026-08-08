@@ -550,6 +550,14 @@ export class LoaderPage {
   protected readonly recents = inject(RecentRepos);
   protected readonly tokens = inject(AccessTokens);
 
+  constructor() {
+    // Read stored handles for local Recents up front: a Recent click then
+    // spends its user activation on the permission prompt, not on IndexedDB.
+    for (const recent of this.recents.entries()) {
+      if (recent.provider === 'local') void this.localRepos.preload(recent.repo);
+    }
+  }
+
   protected readonly examples = EXAMPLES;
   protected readonly query = signal('');
   protected readonly error = signal<string | null>(null);
@@ -791,10 +799,12 @@ export class LoaderPage {
       // Reconnect inside this click's user activation, then navigate: a
       // stored handle usually re-grants without a prompt, so the repo opens
       // directly instead of dead-ending at the reconnect error page.
+      this.busyAction.set('local');
       void this.localRepos
         .reconnect(recent.repo)
         .catch(() => false)
-        .finally(() => void this.router.navigate(['/local', recent.repo]));
+        .then(() => this.router.navigate(['/local', recent.repo]))
+        .finally(() => this.busyAction.set(null));
       return;
     }
     void this.router.navigate([routePrefix(provider), recent.owner, recent.repo], {

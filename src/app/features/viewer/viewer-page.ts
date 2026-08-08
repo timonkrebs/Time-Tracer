@@ -761,7 +761,8 @@ export class ViewerPage {
   private readonly atParam = computed(() => {
     const at = this.at() || null;
     if (!at) return null;
-    return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at : null;
+    // Lower-cased: shas key caches and history lookups, which store lowercase.
+    return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at.toLowerCase() : null;
   });
 
   /** True when the URL carried an `at` value that cannot name a commit. */
@@ -922,7 +923,27 @@ export class ViewerPage {
       this.store.historyPath() === this.store.selectedPath(),
   );
 
+  /**
+   * A failed history load keeps the commits already paged in: stepping among
+   * them still works, so the arrows only lock where the anchor is genuinely
+   * missing (e.g. the initial load itself failed and nothing is loaded).
+   */
+  private readonly historyErroredForPath = computed(
+    () =>
+      this.store.historyStatus() === 'error' &&
+      this.store.historyPath() === this.store.selectedPath(),
+  );
+
   protected readonly olderDisabled = computed(() => {
+    if (this.store.historyStatus() === 'error') {
+      if (!this.historyErroredForPath()) return true;
+      const history = this.store.history();
+      if (!this.store.viewAt()) return history.length === 0;
+      const idx = this.anchorIndex();
+      // Past the end of the loaded commits, older means re-fetching the page
+      // that just failed — locked; the history panel offers the retry.
+      return idx === -1 || idx + 1 >= history.length;
+    }
     if (!this.historyReadyForPath()) {
       // Unknown yet — stepping will load the history on demand.
       return !this.store.viewAt() ? false : true;
@@ -936,9 +957,9 @@ export class ViewerPage {
 
   protected readonly newerDisabled = computed(() => {
     if (!this.store.viewAt()) return true; // already at the newest version
-    // A failed history load leaves nothing to step through — don't offer an
-    // enabled arrow next to an error body.
-    if (this.store.historyStatus() === 'error') return true;
+    if (this.store.historyStatus() === 'error') {
+      return !this.historyErroredForPath() || this.anchorIndex() === -1;
+    }
     return this.historyReadyForPath() && this.anchorIndex() === -1;
   });
 

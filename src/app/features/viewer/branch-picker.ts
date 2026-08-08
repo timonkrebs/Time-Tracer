@@ -265,11 +265,13 @@ export class BranchPicker {
   /**
    * A loaded, untruncated list with no alternative branch: nothing to switch
    * to, so the switcher affordance is withdrawn. Unknown before the first
-   * open — the list loads lazily by design.
+   * open — the list loads lazily by design. On a tag or detached commit the
+   * sole branch is still somewhere to go back to, so the switcher stays.
    */
   protected readonly singleBranch = computed(() => {
     const state = this.state();
-    return state?.status === 'ready' && !state.truncated && state.names.length <= 1;
+    if (state?.status !== 'ready' || state.truncated || state.names.length > 1) return false;
+    return state.names.length === 0 || state.names[0] === this.ref();
   });
 
   protected readonly errorMessage = computed(() => {

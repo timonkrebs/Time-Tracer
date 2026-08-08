@@ -148,4 +148,30 @@ describe('BranchPicker', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Only the first 2 branches are listed.');
   });
+
+  it('turns into a static label once the sole branch is the current ref', async () => {
+    fixture.componentRef.setInput('state', {
+      status: 'ready',
+      names: ['main'],
+      truncated: false,
+    } satisfies BranchesState);
+    await fixture.whenStable();
+
+    expect(fixture.nativeElement.querySelector('button')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('main');
+  });
+
+  it('keeps the switcher on a detached ref even with a single branch', async () => {
+    // After "Browse this commit" the sole branch is still somewhere to return to.
+    fixture.componentRef.setInput('ref', 'a1b2c3d');
+    fixture.componentRef.setInput('state', {
+      status: 'ready',
+      names: ['main'],
+      truncated: false,
+    } satisfies BranchesState);
+    await fixture.whenStable();
+
+    await open();
+    expect(rows().some((row) => row.textContent?.includes('main'))).toBe(true);
+  });
 });
