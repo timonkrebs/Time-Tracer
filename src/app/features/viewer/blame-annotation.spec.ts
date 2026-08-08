@@ -72,6 +72,23 @@ describe('buildAnnotationCells', () => {
     expect(cells[1].labelClass).toContain('opacity-60');
   });
 
+  it('caps verbose commit messages in the tooltip', () => {
+    const verbose = {
+      ...commit('c1', '2020-01-01T00:00:00Z'),
+      message: 'subject\n\n' + 'x'.repeat(5000),
+    };
+    const cells = buildAnnotationCells(ready([{ commit: verbose, line: 1 }]), 1);
+    expect(cells[0].title.length).toBeLessThan(300);
+    expect(cells[0].title).toContain('subject');
+    expect(cells[0].title).toContain('…');
+  });
+
+  it('shares one tooltip string across every line of a commit', () => {
+    const first = owner('c1', '2020-01-01T00:00:00Z');
+    const cells = buildAnnotationCells(ready([first, { commit: first.commit, line: 2 }]), 2);
+    expect(cells[1].title).toBe(cells[0].title);
+  });
+
   it('renders unattributed lines as pending while computing, blank when done', () => {
     const computing: BlameState = {
       status: 'computing',
