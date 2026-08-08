@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  model,
   output,
   signal,
   viewChild,
@@ -58,6 +59,26 @@ import {
   collaboratorsOf,
 } from '../../core/util/team-graph';
 import { TreemapTile, squarify } from '../../core/util/treemap';
+
+/** The Insights tabs; also the `?insights=` deep-link values. */
+export type InsightsTab =
+  | 'hotspots'
+  | 'coupling'
+  | 'team'
+  | 'knowledge'
+  | 'busfactor'
+  | 'wrapped'
+  | 'age';
+
+export const INSIGHTS_TABS: readonly InsightsTab[] = [
+  'hotspots',
+  'coupling',
+  'team',
+  'knowledge',
+  'busfactor',
+  'wrapped',
+  'age',
+];
 
 const MAX_PAIRS = 60;
 const MAX_RELATED = 100;
@@ -2575,9 +2596,8 @@ export class InsightsView {
   /** File selected in the Knowledge list/quadrant — cross-highlights both, or null. */
   protected readonly selectedRisk = signal<string | null>(null);
   protected readonly benchmark = CODE_HALF_LIFE_BENCHMARK;
-  protected readonly tab = signal<
-    'hotspots' | 'coupling' | 'team' | 'knowledge' | 'busfactor' | 'wrapped' | 'age'
-  >('hotspots');
+  /** Active tab — two-way bound so the host can persist it in the URL. */
+  readonly tab = model<InsightsTab>('hotspots');
   protected readonly floor = CLUSTER_SIZE_FLOOR;
   protected readonly ceil = CLUSTER_SIZE_CEIL;
   protected readonly minClusterSize = signal(DEFAULT_MIN_CLUSTER_FILES);

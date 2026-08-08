@@ -32,7 +32,7 @@ import { FileFinder } from './file-finder';
 import { FileHistory } from './file-history';
 import { FileTree } from './file-tree';
 import { FileView } from './file-view';
-import { InsightsView } from './insights-view';
+import { INSIGHTS_TABS, InsightsTab, InsightsView } from './insights-view';
 import { OwnershipPanel } from './ownership-panel';
 
 const TREE_WIDTH_KEY = 'time-tracer.tree-width';
@@ -419,6 +419,8 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
               [commitCap]="commitCap"
               [repoName]="repoLabel()"
               [cohortBucket]="store.cohortBucket()"
+              [tab]="insightsTab()"
+              (tabChange)="onInsightsTabChange($event)"
               (analyze)="store.computeCoChange()"
               (loadAll)="store.computeCoChange({ all: true })"
               (computeSurvival)="store.computeSurvival()"
@@ -707,7 +709,11 @@ export class ViewerPage {
   readonly line = input<string | undefined>();
   /** Predecessor path to diff the file against (a chosen rename candidate). */
   readonly base = input<string | undefined>();
-  /** `1` shows the repository Insights view instead of the file browser. */
+  /**
+   * Shows the repository Insights view instead of the file browser; the value
+   * names the active tab (`hotspots`, `coupling`, …). `1` is a legacy alias
+   * for `hotspots`; anything unrecognized keeps the view off.
+   */
   readonly insights = input<string | undefined>();
   /** `1` shows the Branch Explorer (the commit graph) instead of the file browser. */
   readonly graph = input<string | undefined>();
@@ -741,7 +747,21 @@ export class ViewerPage {
   protected readonly blameOn = computed(() => this.blame() !== '0');
 
   /** The repository Insights view replaces the file browser when on. */
-  protected readonly insightsMode = computed(() => this.insights() === '1');
+  protected readonly insightsMode = computed(() => {
+    const raw = this.insights();
+    return raw === '1' || (INSIGHTS_TABS as readonly string[]).includes(raw ?? '');
+  });
+
+  /** Tab named by the `insights` param; the legacy `1` maps to hotspots. */
+  protected readonly insightsTab = computed<InsightsTab>(() => {
+    const raw = this.insights();
+    return (INSIGHTS_TABS as readonly string[]).includes(raw ?? '')
+      ? (raw as InsightsTab)
+      : 'hotspots';
+  });
+
+  /** Last tab seen while the panel was open — restored on the next toggle. */
+  private lastInsightsTab: InsightsTab = 'hotspots';
 
   /** The Branch Explorer replaces the file browser when on (it wins over Insights). */
   protected readonly graphMode = computed(() => this.graph() === '1');
@@ -922,6 +942,11 @@ export class ViewerPage {
   });
 
   constructor() {
+    // Closing Insights drops its query param, so remember the tab while the
+    // panel is open and reopen on it instead of resetting to Hotspots.
+    effect(() => {
+      if (this.insightsMode()) this.lastInsightsTab = this.insightsTab();
+    });
     effect(() => {
       const provider = this.provider() || 'github';
       const owner = this.owner();
@@ -1155,12 +1180,22 @@ export class ViewerPage {
     this.finderOpen.set(true);
   }
 
-  /** Shows or hides the repository Insights view (deep-linked via `?insights=1`). */
+  /** Shows or hides the repository Insights view (deep-linked via `?insights=<tab>`). */
   protected toggleInsights(): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { insights: this.insightsMode() ? null : '1', graph: null },
+      queryParams: { insights: this.insightsMode() ? null : this.lastInsightsTab, graph: null },
       queryParamsHandling: 'merge',
+    });
+  }
+
+  /** A tab switch inside Insights lands in the URL so deep links carry it. */
+  protected onInsightsTabChange(tab: InsightsTab): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { insights: tab },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
     });
   }
 

@@ -511,6 +511,28 @@ describe('ViewerPage (integration)', () => {
     expect(branchCalls()).toBe(1);
   });
 
+  it('deep-links Insights with a named tab and keeps unknown values closed', async () => {
+    // A named tab (and the legacy `1`) opens the panel.
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+    await harness.navigateByUrl('/r/acme/rocket?insights=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+
+    // A value that names no tab stays on the file browser.
+    await harness.navigateByUrl('/r/acme/rocket?insights=bogus');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-file-tree')).not.toBeNull();
+    });
+  });
+
   it('collapses and restores the file tree', async () => {
     await harness.navigateByUrl('/r/acme/rocket');
     await vi.waitFor(async () => {
