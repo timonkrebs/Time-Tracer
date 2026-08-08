@@ -89,8 +89,8 @@ function traceFields(run: ChangeRun | undefined): {
         <span class="truncate font-mono text-xs text-zinc-300">{{ path() }}</span>
         @if (s.status === 'ready') {
           <span class="shrink-0 font-mono text-[11px]">
-            <span class="text-emerald-400">+{{ s.diff.added }}</span>
-            <span class="ml-1 text-rose-400">−{{ s.diff.removed }}</span>
+            <span class="text-emerald-400">+{{ s.diff.removed }}</span>
+            <span class="ml-1 text-rose-400">−{{ s.diff.added }}</span>
           </span>
           @if (comparingPath(); as cmp) {
             <span
@@ -216,7 +216,6 @@ function traceFields(run: ChangeRun | undefined): {
             class="shrink-0 text-[11px] text-zinc-500 transition hover:text-zinc-200"
             [href]="s.commit.htmlUrl"
             target="_blank"
-            rel="noopener noreferrer"
             >View commit ↗</a
           >
         }
@@ -630,7 +629,7 @@ export class DiffView {
     // rename/origin "Diff") has an unrelated before side, so those actions
     // would target the wrong file at the wrong lines — hide them there.
     return (
-      s?.status === 'ready' && s.baseSha !== null && this.beforeAvailable() && !this.comparingPath()
+      s?.status === 'ready' && s.baseSha === null && this.beforeAvailable() && !this.comparingPath()
     );
   });
 

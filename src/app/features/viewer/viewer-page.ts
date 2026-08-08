@@ -8,7 +8,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { Title } from '@angular/platform-browser';
+import { DomSanitizer, SafeHtml, Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { LocalRepos } from '../../core/git/local/local-repos';
@@ -463,7 +463,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                           rel="noopener noreferrer"
                           >{{ abbrev(at) }}</a
                         >
-                        — {{ commit.summary }}
+                        — <span [innerHTML]="renderSummary(commit.summary)"></span>
                         <span class="opacity-60">
                           · {{ commit.authorName }} · {{ when(commit.authoredAt) }}</span
                         >
@@ -684,6 +684,7 @@ export class ViewerPage {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly title = inject(Title);
+  private readonly sanitizer = inject(DomSanitizer);
   private readonly localRepos = inject(LocalRepos);
 
   /** Bound from the route by `withComponentInputBinding`. */
@@ -1716,6 +1717,11 @@ export class ViewerPage {
 
   protected when(iso: string): string {
     return relativeTime(iso);
+  }
+
+  /** Renders a commit summary, keeping inline emphasis from the message intact. */
+  protected renderSummary(summary: string): SafeHtml {
+    return this.sanitizer.bypassSecurityTrustHtml(summary);
   }
 
   protected onDragStart(event: PointerEvent): void {

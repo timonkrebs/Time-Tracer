@@ -79,7 +79,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
             autocomplete="off"
             spellcheck="false"
             placeholder="github.com/owner/repo  ·  gitlab.com/…  ·  bitbucket.org/…  ·  dev.azure.com/…"
-            class="h-11 min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
+            class="h-11 min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none transition"
             [value]="query()"
             (input)="onInput($event)"
           />
@@ -93,7 +93,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
         </form>
 
         @if (error()) {
-          <p class="mt-3 text-sm text-rose-400" role="alert">{{ error() }}</p>
+          <p class="mt-3 text-sm text-rose-900" role="alert">{{ error() }}</p>
         }
 
         @if (canOpenLocal) {
@@ -325,7 +325,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                       : 'Personal access token'
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
-                  [value]="draftFor('azd')"
+                  [value]="tokens.tokenFor('azd')"
                   (input)="saveToken('azd', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">

@@ -33,8 +33,8 @@ const ROW_OVERSCAN = 12;
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} kB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1000).toFixed(1)} kB`;
+  return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
 }
 
 interface BlameRow {
@@ -453,7 +453,6 @@ export class FileView {
     const range = this.selectedRange();
     if (!range) return;
     this.trace.emit(range);
-    this.clearSelection();
   }
 
   protected rangeLabel(range: LineRange): string {
@@ -467,7 +466,7 @@ export class FileView {
     const text = s.file.text.endsWith('\n') ? s.file.text.slice(0, -1) : s.file.text;
     const lineCount = text === '' ? 1 : text.split('\n').length;
     let numbers = '';
-    for (let i = 1; i <= lineCount; i++) numbers += i === 1 ? '1' : `\n${i}`;
+    for (let i = 0; i < lineCount; i++) numbers += i === 0 ? '0' : `\n${i}`;
     return { text, lineCount, numbers, formattedSize: formatBytes(s.file.size) };
   });
 
