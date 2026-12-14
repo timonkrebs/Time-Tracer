@@ -515,7 +515,7 @@ export class RepoStore {
   /** Blame states keyed by `<sha|tip>::<path>`. */
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
-  private readonly blameRuns = new Set<string>();
+  private readonly blameRuns = new Map<string, Promise<void>>();
   /** Loaded history per path, so re-selecting a file does not refetch. */
   private readonly historyCache = new Map<string, HistorySnapshot>();
   /** Full trees by commit sha, for rename-candidate searches. */
@@ -1096,29 +1096,32 @@ export class RepoStore {
    * loaded history pages are marked `'older'` and resolved incrementally
    * when more history is loaded.
    */
-  async loadBlame(path: string, at?: string | null): Promise<void> {
+  loadBlame(path: string, at?: string | null): Promise<void> {
     const atRef = at ?? null;
     const key = fileKey(path, atRef);
-    if (this.blameRuns.has(key)) return;
+    // A run already in flight is shared: a caller that reads the finished
+    // blame afterwards (the folder ownership scan) must wait for it rather
+    // than pick up the half-walked state.
+    const running = this.blameRuns.get(key);
+    if (running) return running;
 
     const existing = this._blames().get(key);
     if (existing) {
-      if (existing.status === 'unavailable') return;
-      if (existing.status === 'ready' && !existing.truncated) return;
+      if (existing.status === 'unavailable') return Promise.resolve();
+      if (existing.status === 'ready' && !existing.truncated) return Promise.resolve();
       if (
         existing.status === 'ready' &&
         existing.truncated &&
         !this.canExtendBlame(path, atRef, existing)
       ) {
-        return;
+        return Promise.resolve();
       }
       // error / interrupted-computing / extendable: recompute (caches make
       // already-walked steps free).
     }
-    if (!this._slug() || this._phase() !== 'ready') return;
+    if (!this._slug() || this._phase() !== 'ready') return Promise.resolve();
 
-    this.blameRuns.add(key);
-    try {
+    const run: Promise<void> = (async () => {
       // Re-walk until the blame has consumed all loaded history. More pages can
       // arrive while we compute (e.g. "Load all" paging in parallel); a
       // truncated result should pick them up instead of staying stale.
@@ -1130,9 +1133,12 @@ export class RepoStore {
         const after = this.historyCache.get(path)?.commits.length ?? 0;
         if (after <= before) break;
       }
-    } finally {
-      this.blameRuns.delete(key);
-    }
+    })().finally(() => {
+      // A repository reload clears the map; never drop a newer run's entry.
+      if (this.blameRuns.get(key) === run) this.blameRuns.delete(key);
+    });
+    this.blameRuns.set(key, run);
+    return run;
   }
 
   private canExtendBlame(path: string, at: string | null, state: BlameState): boolean {
@@ -2211,10 +2217,12 @@ export class RepoStore {
         const i = next++;
         if (i >= files.length) return;
         const entry = files[i];
+        // Waits for a blame of this file that is already running (e.g. the
+        // open file's own), so only finished attributions are aggregated.
         await this.loadBlame(entry.path, null);
         if (!live()) return;
         const blame = this._blames().get(fileKey(entry.path, null));
-        if (blame && (blame.status === 'ready' || blame.status === 'computing')) {
+        if (blame?.status === 'ready') {
           owners.push(...blame.lines);
           perFile.push({ path: entry.path, lines: blame.lines });
         }

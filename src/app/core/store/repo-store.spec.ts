@@ -1773,6 +1773,40 @@ describe('RepoStore', () => {
       expect(state?.summary.busFactor).toBe(1);
     });
 
+    it("waits for a file's blame that is already running instead of taking its partial state", async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      provider.fileResult = (entry) => {
+        const content = entry.path === 'README.md' ? 'A\nB\n' : 'x\n';
+        return Promise.resolve({
+          kind: 'text',
+          path: entry.path,
+          sha: entry.sha,
+          size: content.length,
+          text: content,
+        });
+      };
+      let releaseOlder!: () => void;
+      const olderReadme = new Promise<void>((resolve) => (releaseOlder = resolve));
+      provider.fileAtRefResult = async (path, ref) => {
+        if (path === 'README.md' && ref === 'c1') await olderReadme;
+        const content = path === 'README.md' ? (ref === 'c1' ? 'A\n' : 'A\nB\n') : 'x\n';
+        return { kind: 'text', path, sha: `blob-${ref}`, size: content.length, text: content };
+      };
+
+      // The open file's blame starts first and is still walking when the
+      // folder scan reaches the same file.
+      const ownBlame = store.loadBlame('README.md');
+      const scan = store.computeFolderOwnership('');
+      await new Promise((resolve) => setTimeout(resolve));
+      releaseOlder();
+      await Promise.all([ownBlame, scan]);
+
+      const state = store.folderOwnership();
+      expect(state?.status).toBe('ready');
+      // README's two lines and main.ts's one, every one attributed.
+      expect(state?.summary.attributedLines).toBe(3);
+    });
+
     it('scans every file uncapped when asked to load all', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
 
