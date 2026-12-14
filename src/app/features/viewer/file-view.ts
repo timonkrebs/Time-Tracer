@@ -168,7 +168,7 @@ interface BlameWindow {
             [href]="fileUrl"
             target="_blank"
             rel="noopener noreferrer"
-            >GitHub ↗</a
+            >{{ hostLabel() ?? 'Web' }} ↗</a
           >
         }
       </header>
@@ -300,7 +300,7 @@ interface BlameWindow {
                 [href]="fileUrl"
                 target="_blank"
                 rel="noopener noreferrer"
-                >Open it on GitHub instead</a
+                >Open it on {{ hostLabel() ?? 'the host' }} instead</a
               >
             }
           </div>
@@ -331,6 +331,8 @@ export class FileView {
 
   readonly state = input.required<FileState | null>();
   readonly links = input<RepoWebLinks | null>(null);
+  /** Name of the host the web links point to ("GitHub", "GitLab", …). */
+  readonly hostLabel = input<string | null>(null);
   /** Highlights the History button while the panel is open. */
   readonly historyActive = input(false);
   /** Renders per-line blame annotations in the gutter. */

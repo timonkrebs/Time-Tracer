@@ -607,6 +607,11 @@ export class RepoStore {
   readonly phase = this._phase.asReadonly();
   readonly error = this._error.asReadonly();
   readonly slug = this._slug.asReadonly();
+  /** Display name of the repository's host ("GitHub", "GitLab", …), for links and messages. */
+  readonly providerLabel = computed(() => {
+    const slug = this._slug();
+    return slug ? this.registry.byId(slug.provider).label : null;
+  });
   readonly metadata = this._metadata.asReadonly();
   /** Branch list for the selector; null until {@link loadBranches} runs. */
   readonly branches = this._branches.asReadonly();

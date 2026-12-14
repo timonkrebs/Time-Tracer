@@ -609,6 +609,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   class="min-h-0 flex-1"
                   [state]="store.selectedFile()"
                   [links]="selectedFileLinks()"
+                  [hostLabel]="store.providerLabel()"
                   [historyActive]="historyOpen()"
                   [blameActive]="blameOn()"
                   [blame]="store.selectedBlame()"
@@ -1002,7 +1003,7 @@ export class ViewerPage {
   protected readonly errorTitle = computed(() => {
     switch (this.store.error()?.kind) {
       case 'rate-limited':
-        return 'GitHub rate limit reached';
+        return `${this.store.providerLabel() ?? 'Host'} rate limit reached`;
       case 'not-found':
         return 'Repository not found';
       case 'disconnected':
