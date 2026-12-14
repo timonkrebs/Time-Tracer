@@ -2008,6 +2008,14 @@ interface Quadrant {
                     · <span class="text-zinc-300">{{ pct(ins.afterHoursShare) }}%</span> after hours
                     · <span class="text-zinc-300">{{ pct(ins.weekendShare) }}%</span> weekends ·
                     active {{ ins.firstActiveHour }}:00–{{ ins.lastActiveHour }}:00
+                    @if (punchInUtc()) {
+                      ·
+                      <span
+                        class="underline decoration-dotted"
+                        title="The host reports commit times in UTC without the authors' time zones, so hours, after-hours and weekend shares are in UTC rather than each author's local time."
+                        >hours in UTC</span
+                      >
+                    }
                   </p>
                 }
                 <div
@@ -3077,6 +3085,15 @@ export class InsightsView {
   protected readonly punchMonth = computed(() => monthWeekday(this.state()?.commitTimes ?? []));
   /** Work-rhythm headline (peak slot, off-hours/weekend share, active span). */
   protected readonly insights = computed(() => punchInsights(this.punch()));
+  /**
+   * Whether every walked commit time is written in UTC (`Z` or `+00:00`).
+   * Hosts such as GitHub drop the author's zone, so the card's hours are then
+   * UTC hours, not the authors' local working hours, and the header says so.
+   */
+  protected readonly punchInUtc = computed(() => {
+    const times = this.state()?.commitTimes ?? [];
+    return times.length > 0 && times.every((time) => /(?:Z|[+-]00:?00)$/i.test(time.trim()));
+  });
 
   /**
    * The punch card as a labelled grid with marginals — one shape for every

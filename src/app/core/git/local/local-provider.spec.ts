@@ -4,7 +4,7 @@ import git from 'isomorphic-git';
 import { RepoSlug } from '../../models';
 import { FsLike } from './fsa-fs';
 import { createMemFs } from './mem-fs';
-import { LocalGitProvider } from './local-provider';
+import { LocalGitProvider, authorTime } from './local-provider';
 import { LocalRepos } from './local-repos';
 
 const slug: RepoSlug = { provider: 'local', owner: 'local', repo: 'demo' };
@@ -388,7 +388,16 @@ describe('LocalGitProvider', () => {
     const commit = await provider.getCommit(slug, c2);
     expect(commit.parentShas).toEqual([c1]);
     expect(commit.authorName).toBe('Ada');
-    expect(commit.authoredAt).toBe(new Date(author.timestamp * 1000).toISOString());
+    expect(commit.authoredAt).toBe('2023-11-14T22:13:20+00:00');
+    expect(Date.parse(commit.authoredAt)).toBe(author.timestamp * 1000);
+  });
+
+  it("writes author times in the author's own offset, keeping the instant", () => {
+    // isomorphic-git reports +0200 as -120 (like Date#getTimezoneOffset).
+    expect(authorTime(1_700_000_000, -120)).toBe('2023-11-15T00:13:20+02:00');
+    expect(authorTime(1_700_000_000, 330)).toBe('2023-11-14T16:43:20-05:30');
+    expect(Date.parse(authorTime(1_700_000_000, -120))).toBe(1_700_000_000_000);
+    expect(Date.parse(authorTime(1_700_000_000, 330))).toBe(1_700_000_000_000);
   });
 
   it('diffs commit trees for touched files (rename = remove + add)', async () => {

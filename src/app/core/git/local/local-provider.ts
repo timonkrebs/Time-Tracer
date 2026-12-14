@@ -88,7 +88,7 @@ interface ReadCommitResult {
   commit: {
     message: string;
     parent: string[];
-    author: { name: string; email: string; timestamp: number };
+    author: { name: string; email: string; timestamp: number; timezoneOffset?: number };
   };
 }
 
@@ -720,8 +720,26 @@ function mapCommit(result: ReadCommitResult): CommitInfo {
     summary: message.split('\n', 1)[0],
     authorName: result.commit.author.name,
     authorEmail: result.commit.author.email || null,
-    authoredAt: new Date(result.commit.author.timestamp * 1000).toISOString(),
+    authoredAt: authorTime(result.commit.author.timestamp, result.commit.author.timezoneOffset),
     htmlUrl: '',
     parentShas: result.commit.parent,
   };
+}
+
+/**
+ * A git author time as ISO 8601 in the author's own UTC offset, e.g.
+ * `2026-07-01T17:30:00+02:00`, so the wall-clock analyses (punch card, work
+ * rhythm) see the hour the author worked rather than the UTC hour
+ * `toISOString()` would write. isomorphic-git reports the offset the way
+ * `Date#getTimezoneOffset` does: minutes from local time to UTC, so a
+ * `+0200` commit carries -120.
+ */
+export function authorTime(timestamp: number, timezoneOffset = 0): string {
+  if (!Number.isFinite(timestamp)) return '';
+  const offset = Number.isFinite(timezoneOffset) ? -timezoneOffset : 0;
+  const local = new Date((timestamp + offset * 60) * 1000).toISOString().slice(0, 19);
+  const abs = Math.abs(offset);
+  const hours = String(Math.floor(abs / 60)).padStart(2, '0');
+  const minutes = String(abs % 60).padStart(2, '0');
+  return `${local}${offset < 0 ? '-' : '+'}${hours}:${minutes}`;
 }
