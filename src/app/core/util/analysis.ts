@@ -46,14 +46,31 @@ export interface AggregateResult {
 const EMPTY_SIZES: ReadonlyMap<string, number> = new Map();
 const EMPTY_FORECAST: Forecast = { files: [], splitAt: 0, from: 0, to: 0 };
 
+/**
+ * The window's reference time: its newest commit. Recency (hotspot decay,
+ * "gone quiet" authors) is measured from the last activity of the walked
+ * ref, as the team graph and the survival walk already do, so a paused
+ * project or an old tag is not read as if everyone had left since.
+ * Undefined when no commit carries a date (the analyses then use now).
+ */
+export function windowNow(commits: readonly { readonly authoredAt: string }[]): number | undefined {
+  let newest = Number.NEGATIVE_INFINITY;
+  for (const commit of commits) {
+    const time = Date.parse(commit.authoredAt);
+    if (time > newest) newest = time;
+  }
+  return Number.isFinite(newest) ? newest : undefined;
+}
+
 /** Runs every repo-wide Insights analysis over one commit window. */
 export function aggregateInsights(input: AggregateInput): AggregateResult {
   const { commits, sizes, focus } = input;
+  const now = windowNow(commits);
   // Knowledge-loss risk only makes sense for files that still exist, so drop any
   // touched in history but since deleted from the current tree (absent from `sizes`).
   const knowledgeModel = focus
     ? computeKnowledgeRisk([], EMPTY_SIZES)
-    : computeKnowledgeRisk(commits, sizes, { partial: input.partial });
+    : computeKnowledgeRisk(commits, sizes, { partial: input.partial, now });
   const knowledge: KnowledgeModel = {
     ...knowledgeModel,
     files: knowledgeModel.files.filter((file) => sizes.has(file.path)),
@@ -62,7 +79,7 @@ export function aggregateInsights(input: AggregateInput): AggregateResult {
     result: computeCoChange(commits, { minSupport: input.minSupport }),
     // Hotspots, the team graph, knowledge and the forecast are repo-wide; a
     // single file's focused walk doesn't have them.
-    hotspots: focus ? [] : computeHotspots(commits, sizes),
+    hotspots: focus ? [] : computeHotspots(commits, sizes, { now }),
     teamGraph: focus ? EMPTY_TEAM_GRAPH : computeTeamGraph(commits),
     knowledge,
     forecast: focus ? EMPTY_FORECAST : computeForecast(commits),
