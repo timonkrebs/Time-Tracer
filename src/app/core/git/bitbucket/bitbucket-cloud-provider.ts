@@ -36,6 +36,27 @@ const MAX_TAG_PAGES = 3;
 
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 
+/**
+ * Fields requested from `/filehistory`. Without them Bitbucket returns each
+ * commit as a stub (`hash`, `links`, `type`), so the history would have no
+ * message, author, date or parents.
+ */
+const FILE_HISTORY_FIELDS = [
+  'next',
+  'values.path',
+  'values.commit.hash',
+  'values.commit.message',
+  'values.commit.date',
+  'values.commit.author.raw',
+  'values.commit.author.user.display_name',
+  'values.commit.author.user.nickname',
+  'values.commit.parents.hash',
+  'values.commit.links.html.href',
+].join(',');
+
+/** Remembered file-history cursor chains; the oldest is dropped beyond this. */
+const MAX_HISTORY_CURSOR_CHAINS = 200;
+
 interface BbPaged<T> {
   values?: T[];
   next?: string;
@@ -289,23 +310,81 @@ export class BitbucketCloudProvider implements GitProvider {
   ): Promise<CommitInfo[]> {
     const perPage = options.perPage ?? 30;
     const ref = options.ref ? await this.resolveSlashRef(slug, options.ref) : '';
-    const params = new URLSearchParams({ pagelen: String(perPage) });
-    if (options.page) params.set('page', String(options.page));
 
     // File history needs the dedicated endpoint; otherwise list the ref's commits.
-    const url = options.path
-      ? `${repoApi(slug)}/filehistory/${encodeURIComponent(ref)}/${options.path
-          .split('/')
-          .map(encodeURIComponent)
-          .join('/')}?${params}`
-      : `${repoApi(slug)}/commits/${encodeURIComponent(ref)}?${params}`;
+    if (options.path) {
+      return this.listFileHistory(slug, ref, options.path, perPage, options.page ?? 1);
+    }
 
-    const data = await this.getJson<BbPaged<BbCommit | { commit: BbCommit }>>(slug, url, {
+    const params = new URLSearchParams({ pagelen: String(perPage) });
+    if (options.page) params.set('page', String(options.page));
+    const data = await this.getJson<BbPaged<BbCommit>>(
+      slug,
+      `${repoApi(slug)}/commits/${encodeURIComponent(ref)}?${params}`,
+      { notFound: 'No commit history found for this ref or path.' },
+    );
+    return (data.values ?? []).map((value) => mapCommit(value, slug));
+  }
+
+  /**
+   * `next` links of each file-history listing, per first-page URL: index
+   * `i` holds the URL of page `i + 1`, `null` marks the end. The
+   * `/filehistory` endpoint pages with opaque cursors (`page=E8Ux`) and
+   * answers a numeric `page=2` with 400 "Invalid page", so page N is fetched
+   * through page N-1's cursor.
+   */
+  private readonly historyCursors = new Map<string, (string | null)[]>();
+
+  private async listFileHistory(
+    slug: RepoSlug,
+    ref: string,
+    path: string,
+    perPage: number,
+    page: number,
+  ): Promise<CommitInfo[]> {
+    // `renames=false` keeps the listing on this path, like the other
+    // providers; following renames is the store's own step (rename
+    // candidates), and the store reads every listed commit at this path.
+    const params = new URLSearchParams({
+      pagelen: String(perPage),
+      renames: 'false',
+      fields: FILE_HISTORY_FIELDS,
+    });
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+    const firstUrl = `${repoApi(slug)}/filehistory/${encodeURIComponent(ref)}/${encodedPath}?${params}`;
+
+    let cursors = this.historyCursors.get(firstUrl);
+    if (!cursors) {
+      cursors = [firstUrl];
+      this.historyCursors.set(firstUrl, cursors);
+      if (this.historyCursors.size > MAX_HISTORY_CURSOR_CHAINS) {
+        const oldest = this.historyCursors.keys().next().value;
+        if (oldest !== undefined) this.historyCursors.delete(oldest);
+      }
+    }
+
+    const target = Math.max(1, Math.floor(page));
+    // Walk forward from the last page with a known cursor; callers normally
+    // ask for pages in order, so this is usually a single request.
+    for (let known = cursors.length; known <= target; known++) {
+      const url = cursors[known - 1];
+      if (url === null) return [];
+      if (known === target) break;
+      const data = await this.fetchHistoryPage(slug, url);
+      cursors[known] = data.next ?? null;
+    }
+
+    const url = cursors[target - 1];
+    if (!url) return [];
+    const data = await this.fetchHistoryPage(slug, url);
+    cursors[target] = data.next ?? null;
+    return (data.values ?? []).map((value) => mapCommit(value.commit, slug));
+  }
+
+  private fetchHistoryPage(slug: RepoSlug, url: string): Promise<BbPaged<{ commit: BbCommit }>> {
+    return this.getJson<BbPaged<{ commit: BbCommit }>>(slug, url, {
       notFound: 'No commit history found for this ref or path.',
     });
-    return (data.values ?? []).map((value) =>
-      mapCommit('commit' in value ? value.commit : value, slug),
-    );
   }
 
   async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
