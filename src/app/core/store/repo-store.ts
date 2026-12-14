@@ -415,6 +415,8 @@ export interface CoChangeState {
   readonly commitTimes?: readonly string[];
   /** Distinct generated/vendored files held out of the metrics, if any. */
   readonly excludedFiles?: number;
+  /** Merge commits passed over by the walk (see {@link RepoStore.computeCoChange}), if any. */
+  readonly skippedMerges?: number;
   readonly message?: string;
   /**
    * Set when the walk was cut short (e.g. the provider blocked further API
@@ -2275,6 +2277,12 @@ export class RepoStore {
    * Repo-wide co-change: walks recent commits (up to
    * {@link CO_CHANGE_COMMIT_CAP}, or the whole history with `all`) and surfaces
    * hotspots plus the strongest coupling overall.
+   *
+   * Merge commits are passed over, like `git log --no-merges`: a merge's file
+   * list is its diff against the first parent, i.e. everything the merged
+   * branch changed, so counting it would count each of the branch's changes a
+   * second time and credit them to whoever merged. (Listings without parents,
+   * Azure DevOps, cannot tell merges apart.)
    */
   computeCoChange(options?: { all?: boolean }): Promise<void> {
     return this.walkCoChange({
@@ -2353,6 +2361,8 @@ export class RepoStore {
     };
     // Excluded paths seen so far (counted so the header can note them).
     const excluded = new Set<string>();
+    // Merge commits passed over so far (likewise noted in the header).
+    let skippedMerges = 0;
     // Set once the provider runs out of history, so a walk that ends exactly at
     // the cap is reported complete rather than partial.
     let exhausted = false;
@@ -2393,6 +2403,7 @@ export class RepoStore {
       forecast: options.focus ? undefined : agg.forecast,
       commitTimes: options.focus ? undefined : collected.map((commit) => commit.authoredAt),
       excludedFiles: excluded.size || undefined,
+      skippedMerges: skippedMerges || undefined,
       message,
     });
 
@@ -2439,18 +2450,31 @@ export class RepoStore {
         }
         this.cacheCommits(commits);
         const before = collected.length;
+        // The page's non-merge commits up to the remaining cap (merges are
+        // passed over; see computeCoChange). `wholePage` records whether the
+        // cap left part of the page unread.
+        const walked: CommitInfo[] = [];
+        let wholePage = true;
+        for (const commit of commits) {
+          if (walked.length >= options.cap - before) {
+            wholePage = false;
+            break;
+          }
+          if (commit.parentShas.length > 1) skippedMerges++;
+          else walked.push(commit);
+        }
         // Pipeline the per-commit changed-file fetches with bounded concurrency,
         // so the requests overlap instead of running strictly one at a time (the
         // dominant cost of this walk). Bounded by the remaining cap as well as the
         // window, so a partial last page never starts fetches it won't consume —
         // those would be wasted provider quota on hosted repos.
-        const pageMax = Math.min(commits.length, options.cap - before);
+        const pageMax = walked.length;
         const pending: (Promise<readonly CommitFileChange[]> | undefined)[] = new Array(pageMax);
         let started = 0;
         const fill = (limit: number): void => {
           const max = Math.min(pageMax, limit);
           while (started < max) {
-            const promise = this.commitFilesFor(slug, commits[started].sha);
+            const promise = this.commitFilesFor(slug, walked[started].sha);
             void promise.catch(() => {}); // handled; the in-order await still surfaces the error
             pending[started++] = promise;
           }
@@ -2461,7 +2485,7 @@ export class RepoStore {
           pending[i] = undefined;
           if (!live()) return;
           fill(i + 1 + CO_CHANGE_PREFETCH); // keep the request window full
-          const commit = commits[i];
+          const commit = walked[i];
           // Filter generated/vendored files here, once per commit — not in
           // `snapshot()`, which would redo it over the whole window per pump.
           // Deletions likewise count only surviving files, so lockfile/build-
@@ -2489,7 +2513,7 @@ export class RepoStore {
         // A short page is the end of history — but only when the cap didn't
         // stop us partway through it. If we broke at the cap mid-page, older
         // commits from this same page are still unread: the walk is partial.
-        if (collected.length - before === commits.length && commits.length < WALK_PAGE_SIZE) {
+        if (wholePage && commits.length < WALK_PAGE_SIZE) {
           exhausted = true;
           break;
         }

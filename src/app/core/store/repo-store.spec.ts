@@ -2255,6 +2255,29 @@ describe('RepoStore', () => {
       expect(state?.commits?.map((c) => c.sha)).toEqual(['c1', 'c2', 'c3']);
     });
 
+    it('passes over merge commits instead of counting the merged changes twice', async () => {
+      provider.listCommitsResult = () =>
+        Promise.resolve([commit('merge', ['c2', 'side']), commit('side', ['c2']), commit('c2')]);
+      const fetched: string[] = [];
+      provider.commitFilesResult = (sha) => {
+        fetched.push(sha);
+        // A merge's file list is the merged branch's diff against main.
+        return Promise.resolve([
+          { path: 'a.ts', status: 'modified' },
+          { path: 'b.ts', status: 'modified' },
+        ]);
+      };
+
+      await store.computeCoChange();
+
+      const state = store.coChange();
+      expect(state?.status).toBe('ready');
+      expect(fetched).not.toContain('merge');
+      expect(state?.result.commitsUsed).toBe(2);
+      expect(state?.hotspots.find((h) => h.path === 'a.ts')?.metric.revisions).toBe(2);
+      expect(state?.skippedMerges).toBe(1);
+    });
+
     it('excludes generated/vendored files from the metrics', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1'), commit('c2')]);
       provider.commitFilesResult = () =>

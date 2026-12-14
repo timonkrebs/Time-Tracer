@@ -563,6 +563,11 @@ interface Quadrant {
                   >· {{ s.excludedFiles }} generated hidden</span
                 >
               }
+              @if (s.skippedMerges) {
+                <span class="text-zinc-700" [title]="skippedMergesTitle(s.skippedMerges)"
+                  >· {{ plural(s.skippedMerges, 'merge') }} skipped</span
+                >
+              }
             </span>
           }
         </div>
@@ -3643,6 +3648,10 @@ export class InsightsView {
     return `${plural(count, 'generated/vendored file')} (lockfiles, build output, minified assets) ${
       count === 1 ? 'is' : 'are'
     } excluded from these metrics`;
+  }
+
+  protected skippedMergesTitle(count: number): string {
+    return `${plural(count, 'merge commit')} ${count === 1 ? 'is' : 'are'} left out, like git log --no-merges: a merge repeats every change of the branch it merges, which would count those changes twice and credit them to whoever merged`;
   }
 
   // ───────────────────────────── Exports ─────────────────────────────
