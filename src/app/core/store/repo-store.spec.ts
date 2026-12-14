@@ -1039,6 +1039,64 @@ describe('RepoStore', () => {
       // The walk stopped at the gap and never fetched the older c1.
       expect(provider.fileAtRefCalls).toEqual([{ path: 'README.md', ref: 'c2' }]);
     });
+
+    describe('with parallel branches', () => {
+      // Two pull requests branch off b0 and both edit the file: b1 inserts P1,
+      // b2 inserts P2. m1 merges b1 (the file is b1's, so the listing skips
+      // m1); m2 merges b2 and is listed because it differs from both parents.
+      // Date order interleaves the branches: [m2, b2, b1, b0].
+      const versions: Record<string, string> = {
+        b0: 'A\nB\nC\n',
+        b1: 'A\nP1\nB\nC\n',
+        b2: 'A\nB\nP2\nC\n',
+        m1: 'A\nP1\nB\nC\n',
+        m2: 'A\nP1\nB\nP2\nC\n',
+      };
+
+      beforeEach(() => {
+        provider.listCommitsResult = () =>
+          Promise.resolve([
+            commit('m2', ['m1', 'b2']),
+            commit('b2', ['b0']),
+            commit('b1', ['b0']),
+            commit('b0'),
+          ]);
+        provider.fileResult = (entry) => text(entry.path, entry.sha, versions['m2']);
+        provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, versions[ref]);
+      });
+
+      it('credits each line to its own branch, not to the merge or the other branch', async () => {
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        const blame = store.selectedBlame();
+        expect(blame?.status).toBe('ready');
+        expect(blame?.truncated).toBe(false);
+        // A, P1, B, P2, C — pairing m2 with b2 would have credited P1 to m2.
+        expect(ownerShas()).toEqual(['b0', 'b1', 'b0', 'b2', 'b0']);
+        expect(ownerLines()).toEqual([1, 2, 2, 3, 3]);
+      });
+
+      it('marks lines whose version lies beyond the loaded pages as older', async () => {
+        const pageOne = [
+          commit('m2', ['m1', 'b2']),
+          ...Array.from({ length: 29 }, (_, i) => commit(`x${i}`, ['b0'])),
+        ];
+        provider.listCommitsResult = () => Promise.resolve(pageOne);
+        provider.fileAtRefResult = (path, ref) =>
+          text(path, `blob-${ref}`, versions[ref] ?? 'unrelated\n');
+
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        const blame = store.selectedBlame();
+        expect(blame?.status).toBe('ready');
+        expect(blame?.truncated).toBe(true);
+        // Neither parent version (m1's = b1's, and b2's) belongs to a loaded
+        // commit yet, so every line waits for the next page.
+        expect(ownerShas()).toEqual(['older', 'older', 'older', 'older', 'older']);
+      });
+    });
   });
 
   describe('line trace (startLineTrace)', () => {
@@ -1312,6 +1370,50 @@ describe('RepoStore', () => {
       await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
 
       expect(store.lineTrace()).toBeNull();
+    });
+
+    describe('with parallel branches', () => {
+      // Same shape as the blame case: b1 and b2 branch off b0, m1 (unlisted)
+      // merges b1, m2 merges b2; the listing interleaves them by date.
+      const versions: Record<string, string> = {
+        b0: 'A\nB\nC\n',
+        b1: 'A\nP1\nB\nC\n',
+        b2: 'A\nB\nP2\nC\n',
+        m1: 'A\nP1\nB\nC\n',
+        m2: 'A\nP1\nB\nP2\nC\n',
+      };
+
+      beforeEach(() => {
+        provider.listCommitsResult = () =>
+          Promise.resolve([
+            commit('m2', ['m1', 'b2']),
+            commit('b2', ['b0']),
+            commit('b1', ['b0']),
+            commit('b0'),
+          ]);
+        provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, versions[ref]);
+      });
+
+      it('follows a line from the first-parent side back to its own commit', async () => {
+        await store.openFile('README.md', 'm2');
+        await store.startLineTrace('README.md', 'm2', { start: 2, end: 2 });
+
+        const state = store.lineTrace();
+        expect(state?.status).toBe('ready');
+        // Pairing m2 with b2 would have reported the merge as the origin.
+        expect(traceShas()).toEqual(['b1']);
+        expect(state?.origin).toEqual({ sha: 'b1', range: { start: 2, end: 2 } });
+      });
+
+      it('follows a line from the merged branch through the second parent', async () => {
+        await store.openFile('README.md', 'm2');
+        await store.startLineTrace('README.md', 'm2', { start: 4, end: 4 });
+
+        const state = store.lineTrace();
+        expect(state?.status).toBe('ready');
+        expect(traceShas()).toEqual(['b2']);
+        expect(state?.origin).toEqual({ sha: 'b2', range: { start: 3, end: 3 } });
+      });
     });
   });
 

@@ -1178,6 +1178,17 @@ export class RepoStore {
 
     const blamedLines = splitLines(v0.file.text);
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
+
+    const slug = this._slug();
+    if (slug && needsParentWalk(slug, history)) {
+      await this.runParentBlame(key, path, seq, historyState, anchor, at !== null, {
+        text: v0.file.text,
+        lines: blamedLines,
+        owners,
+      });
+      return;
+    }
+
     /** Position of each blamed line in the version currently examined; -1 = done. */
     const images = blamedLines.map((_, index) => index);
     let pending = blamedLines.length;
@@ -1249,33 +1260,19 @@ export class RepoStore {
       }
 
       const olderLines = splitLines(olderState.file.text);
-      const ops = diffLines(olderLines, newerLines);
-      const moved = movedLinePairs(ops);
-      const newToOld = new Map<number, number>();
-      const added = new Set<number>();
-      for (const op of ops) {
-        if (op.kind === 'equal') newToOld.set(op.newLine - 1, op.oldLine - 1);
-        else if (op.kind === 'add') {
-          const oldLine = moved.get(op.newLine);
-          if (oldLine !== undefined) newToOld.set(op.newLine - 1, oldLine - 1);
-          else added.add(op.newLine - 1);
-        }
-      }
+      const newToOld = lineOrigins(olderLines, newerLines);
 
       for (let j = 0; j < blamedLines.length; j++) {
         const position = images[j];
         if (position < 0) continue;
-        if (added.has(position)) {
+        const origin = newToOld.get(position);
+        if (origin === undefined) {
+          // Added by `newer` (a moved line maps to its old position instead).
           owners[j] = { commit: newer, line: position + 1 };
           images[j] = -1;
           pending--;
         } else {
-          images[j] = newToOld.get(position) ?? -1;
-          if (images[j] === -1) {
-            // Defensive: a non-added line must map; attribute here if not.
-            owners[j] = { commit: newer, line: position + 1 };
-            pending--;
-          }
+          images[j] = origin;
         }
       }
 
@@ -1285,6 +1282,189 @@ export class RepoStore {
     }
 
     publish('ready', false);
+  }
+
+  /**
+   * Blame for a history that holds parallel lines of development (see
+   * {@link needsParentWalk}). Each listed commit hands the lines it has to
+   * explain to its real parents, and a line belongs to the commit only when
+   * no parent has it — git's own blame rule. Pairing neighbours of the
+   * date-ordered listing instead would credit one branch's lines to a commit
+   * of the other branch, or to the merge that joined them.
+   *
+   * The lines handed to a parent wait in a lineage until the walk reaches
+   * the listed commit holding that version: the parent itself when it is
+   * listed, else (the parent left the file unchanged, so the listing skipped
+   * it) the next listed commit with the identical file content. Reading a
+   * parent the listing skipped costs one extra request, which is why
+   * histories without merges keep the cheaper pairwise walk.
+   */
+  private async runParentBlame(
+    key: string,
+    path: string,
+    seq: number,
+    historyState: { readonly commits: readonly CommitInfo[]; readonly hasMore: boolean },
+    anchor: number,
+    anchored: boolean,
+    blamed: { text: string; lines: readonly string[]; owners: BlameOwner[] },
+  ): Promise<void> {
+    interface Lineage {
+      /** Listed commit holding this version; null when it is found by content. */
+      sha: string | null;
+      text: string;
+      lines: readonly string[];
+      /** Blamed line index → 0-based position of that line in this version. */
+      pending: Map<number, number>;
+      /** Commit that handed the lines down, with their positions in its version. */
+      child: { commit: CommitInfo; positions: Map<number, number> } | null;
+    }
+
+    const history = historyState.commits;
+    const { owners } = blamed;
+    const listed = new Set(history.map((c) => c.sha));
+    let processed = 0;
+    const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
+      this.setBlameState(key, { status, lines: [...owners], truncated, processed });
+    const fail = (message: string): void =>
+      this.setBlameState(key, { status: 'error', lines: [], truncated: false, processed, message });
+
+    let lineages: Lineage[] = [
+      {
+        // A pinned version is that commit's own; the tip is matched by content
+        // (with --full-history listings the newest entry can be a side
+        // branch's commit whose edit the tip does not carry).
+        sha: anchored ? history[anchor].sha : null,
+        text: blamed.text,
+        lines: blamed.lines,
+        pending: new Map(blamed.lines.map((_, j) => [j, j])),
+        child: null,
+      },
+    ];
+    const handDown = (next: Lineage): void => {
+      const same = lineages.find((l) => l.sha === next.sha && l.text === next.text);
+      if (!same) {
+        lineages.push(next);
+        return;
+      }
+      for (const [j, position] of next.pending) same.pending.set(j, position);
+      if (same.child && next.child) {
+        for (const [j, position] of next.child.positions) same.child.positions.set(j, position);
+      }
+    };
+
+    publish('computing', false);
+    for (let i = anchor; i < history.length && lineages.length > 0; i++) {
+      if ((i - anchor) % WALK_YIELD_EVERY === WALK_YIELD_EVERY - 1) {
+        await yieldToBrowser();
+        if (seq !== this.loadSeq) return;
+      }
+      const commit = history[i];
+      processed = i - anchor;
+
+      // The commit's version: known when a lineage waits for it by sha, read
+      // only when some lineage waits to be matched by content.
+      let text = lineages.find((l) => l.sha === commit.sha)?.text ?? null;
+      if (text === null && lineages.some((l) => l.sha === null)) {
+        const version = await this.versionText(path, commit.sha);
+        if (seq !== this.loadSeq) return;
+        if (version.kind === 'error') {
+          fail(version.message);
+          return;
+        }
+        if (version.kind === 'text') text = version.text;
+      }
+      if (text === null) continue;
+      const matched = lineages.filter(
+        (l) => l.sha === commit.sha || (l.sha === null && l.text === text),
+      );
+      if (matched.length === 0) continue;
+      lineages = lineages.filter((l) => !matched.includes(l));
+
+      const lines = matched[0].lines;
+      const pending = new Map<number, number>();
+      for (const lineage of matched) {
+        for (const [j, position] of lineage.pending) pending.set(j, position);
+      }
+
+      const parents: { sha: string; text: string; lines: readonly string[] }[] = [];
+      for (const parentSha of commit.parentShas) {
+        const version = await this.versionText(path, parentSha);
+        if (seq !== this.loadSeq) return;
+        if (version.kind === 'error') {
+          fail(version.message);
+          return;
+        }
+        // An absent or binary parent version has none of these text lines.
+        if (version.kind === 'text') {
+          parents.push({ sha: parentSha, text: version.text, lines: splitLines(version.text) });
+        }
+      }
+      const origins = parents.map((parent) => lineOrigins(parent.lines, lines));
+      const handed = parents.map(() => new Map<number, number>());
+      for (const [j, position] of pending) {
+        const k = origins.findIndex((origin) => origin.has(position));
+        if (k === -1) owners[j] = { commit, line: position + 1 };
+        else handed[k].set(j, origins[k].get(position)!);
+      }
+      parents.forEach((parent, k) => {
+        if (handed[k].size === 0) return;
+        handDown({
+          sha: listed.has(parent.sha) ? parent.sha : null,
+          text: parent.text,
+          lines: parent.lines,
+          pending: handed[k],
+          child: {
+            commit,
+            positions: new Map([...handed[k].keys()].map((j) => [j, pending.get(j)!])),
+          },
+        });
+      });
+      publish('computing', false);
+    }
+
+    processed = history.length - anchor;
+    if (lineages.length > 0 && historyState.hasMore) {
+      // The lines continue past the loaded history pages.
+      for (const lineage of lineages) for (const j of lineage.pending.keys()) owners[j] = 'older';
+      publish('ready', true);
+      return;
+    }
+    // Complete history, yet some version matched no listed commit (a skewed
+    // commit date can list a parent before its child): the commit that handed
+    // the lines down is the closest known owner.
+    for (const lineage of lineages) {
+      for (const [j, position] of lineage.pending) {
+        owners[j] = lineage.child
+          ? { commit: lineage.child.commit, line: (lineage.child.positions.get(j) ?? 0) + 1 }
+          : { commit: history[anchor], line: position + 1 };
+      }
+    }
+    publish('ready', false);
+  }
+
+  /**
+   * `path` at `ref` for the history walks: its text, `absent` when the file
+   * does not exist there, `binary` for a non-text version, or an error.
+   */
+  private async versionText(
+    path: string,
+    ref: string,
+  ): Promise<
+    | { kind: 'text'; text: string }
+    | { kind: 'absent' | 'binary' }
+    | { kind: 'error'; message: string }
+  > {
+    const state = await this.ensureFile(path, ref);
+    if (state.status === 'ready') {
+      return state.file.kind === 'text'
+        ? { kind: 'text', text: state.file.text }
+        : { kind: 'binary' };
+    }
+    if (state.status === 'error' && state.kind === 'not-found') return { kind: 'absent' };
+    return {
+      kind: 'error',
+      message: state.status === 'error' ? state.message : 'A previous version could not be loaded.',
+    };
   }
 
   /**
@@ -2859,6 +3039,12 @@ export class RepoStore {
     const live = (): boolean =>
       seq === this.loadSeq && run === this.traceRun && this._lineTrace() !== null;
 
+    const slug = this._slug();
+    if (slug && needsParentWalk(slug, this._history())) {
+      await this.walkParentTrace(run, path, index, range);
+      return;
+    }
+
     const state = this._lineTrace()!;
     const commits = [...state.commits];
     const hits = [...state.hits];
@@ -2966,6 +3152,137 @@ export class RepoStore {
       }
       r = mapped;
       newerLines = olderLines;
+      publish({ status: 'computing' });
+    }
+  }
+
+  /**
+   * {@link walkLineTrace} for a history with parallel lines of development
+   * (see {@link needsParentWalk}): each commit's range is compared with its
+   * real parents. A commit is a hit when the range differs from every parent;
+   * the walk follows a parent where the range is unchanged when there is one
+   * (that side carries the lines as they are), else the first parent the
+   * range maps into. The followed version is located like the blame lineages
+   * of {@link runParentBlame}: by sha when the parent is listed, else as the
+   * next listed commit with the identical file content.
+   */
+  private async walkParentTrace(
+    run: number,
+    path: string,
+    index: number,
+    range: LineRange,
+  ): Promise<void> {
+    const seq = this.loadSeq;
+    const live = (): boolean =>
+      seq === this.loadSeq && run === this.traceRun && this._lineTrace() !== null;
+
+    const state = this._lineTrace()!;
+    const commits = [...state.commits];
+    const hits = [...state.hits];
+    let scanned = state.scanned;
+    const publish = (patch: Partial<LineTraceState>): void =>
+      this._lineTrace.set({
+        ...this._lineTrace()!,
+        commits: [...commits],
+        hits: [...hits],
+        scanned,
+        ...patch,
+      });
+    const finish = (origin: LineTraceState['origin']): void => {
+      this.traceResume = null;
+      publish({ status: 'ready', truncated: false, origin });
+    };
+    const recordHit = (commit: CommitInfo, hitRange: LineRange): void => {
+      commits.push(commit);
+      hits.push({ commit, path, range: hitRange });
+    };
+    const versionError = (message: string): void => publish({ status: 'error', message });
+
+    let i = index;
+    let r = range;
+    let text: string | null = null;
+    for (let step = 0; ; step++) {
+      if (step % WALK_YIELD_EVERY === WALK_YIELD_EVERY - 1) {
+        await yieldToBrowser();
+        if (!live()) return;
+      }
+      const history = this._history();
+      const commit = history[i];
+      if (text === null) {
+        const version = await this.versionText(path, commit.sha);
+        if (!live()) return;
+        if (version.kind === 'error') return versionError(version.message);
+        if (version.kind !== 'text') {
+          return versionError(
+            version.kind === 'absent'
+              ? 'The file content could not be loaded.'
+              : 'Tracing is only available for text files.',
+          );
+        }
+        text = version.text;
+      }
+      const lines = splitLines(text);
+
+      let follow: { sha: string; text: string; range: LineRange } | null = null;
+      let changed = true;
+      for (const parentSha of commit.parentShas) {
+        const version = await this.versionText(path, parentSha);
+        if (!live()) return;
+        if (version.kind === 'error') return versionError(version.message);
+        if (version.kind !== 'text') continue;
+        const ops = diffLines(splitLines(version.text), lines);
+        const mapped = followRange(ops, r);
+        if (!mapped) continue;
+        const candidate = { sha: parentSha, text: version.text, range: mapped };
+        if (!changeRegions(ops).some((region) => regionTouchesRange(region, r))) {
+          follow = candidate;
+          changed = false;
+          break;
+        }
+        follow ??= candidate;
+      }
+
+      if (!follow) {
+        // No parent has the lines (or this is the root): they start here.
+        recordHit(commit, r);
+        scanned++;
+        finish({ sha: commit.sha, range: r });
+        return;
+      }
+
+      const followed = follow;
+      let next = history.findIndex((c, k) => k > i && c.sha === followed.sha);
+      if (next === -1) {
+        for (let k = i + 1; k < history.length; k++) {
+          const version = await this.versionText(path, history[k].sha);
+          if (!live()) return;
+          if (version.kind === 'error') return versionError(version.message);
+          if (version.kind === 'text' && version.text === followed.text) {
+            next = k;
+            break;
+          }
+        }
+      }
+      if (next === -1) {
+        if (this._historyHasMore()) {
+          // Resume re-examines this commit once more history is loaded.
+          this.traceResume = { index: i, range: r };
+          publish({ status: 'ready', truncated: true });
+          return;
+        }
+        // Complete history, yet no listed commit holds the followed version
+        // (a skewed date can list a parent before its child): end here.
+        recordHit(commit, r);
+        scanned++;
+        finish({ sha: commit.sha, range: r });
+        return;
+      }
+
+      if (changed) recordHit(commit, r);
+      scanned++;
+      i = next;
+      r = followed.range;
+      text = followed.text;
       publish({ status: 'computing' });
     }
   }
@@ -3503,6 +3820,39 @@ export class RepoStore {
     next.set(path, state);
     this._renames.set(next);
   }
+}
+
+/**
+ * Whether the blame and trace walks must follow each commit's real parents
+ * instead of pairing neighbouring entries of a path's history. Provider
+ * listings simplify history like `git log -- <path>`: parallel branches that
+ * both touched the path only survive there behind a listed merge, and
+ * without one the listing is a single chain. The local provider lists with
+ * `--full-history`, where a side branch can show up without its merge, and
+ * its extra parent reads cost no API budget. Listings without parents (Azure
+ * DevOps) cannot be followed and keep the pairwise walk.
+ */
+function needsParentWalk(slug: RepoSlug, history: readonly CommitInfo[]): boolean {
+  return slug.provider === 'local' || history.some((commit) => commit.parentShas.length > 1);
+}
+
+/**
+ * For each 0-based line of `newer` that `older` already has — unchanged, or
+ * moved as a whole — its 0-based position in `older`. Lines missing from the
+ * map were added by the step from `older` to `newer`.
+ */
+function lineOrigins(older: readonly string[], newer: readonly string[]): Map<number, number> {
+  const ops = diffLines(older, newer);
+  const moved = movedLinePairs(ops);
+  const origins = new Map<number, number>();
+  for (const op of ops) {
+    if (op.kind === 'equal') origins.set(op.newLine - 1, op.oldLine - 1);
+    else if (op.kind === 'add') {
+      const oldLine = moved.get(op.newLine);
+      if (oldLine !== undefined) origins.set(op.newLine - 1, oldLine - 1);
+    }
+  }
+  return origins;
 }
 
 function sharedPrefixLength(a: readonly string[], b: readonly string[]): number {
