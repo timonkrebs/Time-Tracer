@@ -1219,6 +1219,13 @@ export class ViewerPage {
     if (event.defaultPrevented || this.finderOpen() || isEditableTarget(event.target)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
 
+    // The commit-stepping and panel keys act on the file view, which Insights
+    // and the Branch Explorer replace: there they would change the hidden file
+    // (and ←/→ would steal the graph's keyboard scrolling). Only the tree and
+    // Branch Explorer toggles stay global.
+    const fileViewShown = !this.graphMode() && !this.insightsMode();
+    if (!fileViewShown && !['t', 'T', 'g', 'G'].includes(event.key)) return;
+
     switch (event.key) {
       case 'ArrowLeft':
         event.preventDefault();

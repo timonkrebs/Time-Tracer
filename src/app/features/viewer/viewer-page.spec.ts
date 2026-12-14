@@ -1030,6 +1030,30 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(() => expect(router.url).not.toContain('at='));
   });
 
+  it('keeps the file-view shortcuts away from the hidden file in Insights and the Branch Explorer', async () => {
+    for (const panel of ['insights=hotspots', 'graph=1']) {
+      await harness.navigateByUrl(`/r/acme/rocket?path=README.md&${panel}`);
+      await textOnScreen();
+
+      const arrow = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(arrow);
+      press('b');
+      press('h');
+      await textOnScreen();
+
+      // No commit stepped behind the panel, blame and history untouched, and
+      // the arrow key left free for the panel's own scrolling.
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(router.url).not.toContain('at=');
+      expect(router.url).not.toContain('blame=0');
+      expect(harness.routeNativeElement!.querySelector('app-file-history')).toBeNull();
+    }
+  });
+
   it('does not fire shortcuts while the finder overlay is open', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
     await vi.waitFor(async () => {
