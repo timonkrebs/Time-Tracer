@@ -9,6 +9,7 @@ import { GithubProvider } from '../../core/git/github/github-provider';
 import { LocalGitProvider } from '../../core/git/local/local-provider';
 import { LocalRepos } from '../../core/git/local/local-repos';
 import { createMemFs } from '../../core/git/local/mem-fs';
+import { routes as appRoutes } from '../../app.routes';
 import { ViewerPage } from './viewer-page';
 
 const NEW_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -462,6 +463,30 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('src');
       expect(text).toContain('4 files · 1 folder');
     });
+  });
+
+  it('names the browser tab after the open file and repository', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('README.md · acme/rocket · Time Tracer');
+    });
+
+    // A query-param navigation keeps the tab named (no static route title).
+    await harness.navigateByUrl('/r/acme/rocket?path=src/engine.ts');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('engine.ts · acme/rocket · Time Tracer');
+    });
+
+    await harness.navigateByUrl('/r/acme/rocket?insights=hotspots');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('Insights · acme/rocket · Time Tracer');
+    });
+  });
+
+  it('leaves the viewer routes without a static title the router would re-apply', () => {
+    const viewerRoutes = appRoutes.filter((route) => route.path && route.path !== '**');
+    expect(viewerRoutes.length).toBeGreaterThan(0);
+    for (const route of viewerRoutes) expect(route.title).toBeUndefined();
   });
 
   it('switches branches through the header selector', async () => {

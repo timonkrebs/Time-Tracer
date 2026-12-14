@@ -801,6 +801,28 @@ export class ViewerPage {
     () => this.store.metadata()?.fullName ?? `${this.owner()}/${this.repo()}`,
   );
 
+  /** Browser tab title: what is shown, then the repository. */
+  protected readonly pageTitle = computed(() => {
+    // Until the metadata arrives, name the repository as the URL does.
+    const repo =
+      this.store.metadata()?.fullName ??
+      (this.provider() === 'local' ? this.repo() : `${this.owner()}/${this.repo()}`);
+    const parts: string[] = [];
+    if (this.graphMode()) parts.push('Branches');
+    else if (this.insightsMode()) parts.push('Insights');
+    else {
+      const path = this.store.selectedPath();
+      if (path) {
+        const at = this.atParam();
+        const name = path.slice(path.lastIndexOf('/') + 1);
+        parts.push(at ? `${name} @ ${at.slice(0, 7)}` : name);
+      }
+    }
+    if (repo) parts.push(repo);
+    parts.push('Time Tracer');
+    return parts.join(' · ');
+  });
+
   /** Parent folder of the selected file ('' for the repository root). */
   protected readonly selectedFolder = computed(() => {
     const path = this.store.selectedPath() ?? '';
@@ -1087,9 +1109,11 @@ export class ViewerPage {
       });
     });
 
+    // The viewer routes carry no static title (the router would re-apply it on
+    // every query-param navigation), so this effect owns the tab title:
+    // repository, plus the open file and pinned commit or the active panel.
     effect(() => {
-      const fullName = this.store.metadata()?.fullName;
-      if (fullName) this.title.setTitle(`${fullName} · Time Tracer`);
+      this.title.setTitle(this.pageTitle());
     });
 
     // The Owners panel folds blame, so make sure blame is computed for the
