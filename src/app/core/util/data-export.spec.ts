@@ -14,6 +14,19 @@ describe('csvCell', () => {
     expect(csvCell(NaN)).toBe('');
   });
 
+  it('keeps text that a spreadsheet would run as a formula inert', () => {
+    expect(csvCell('=HYPERLINK("https://evil.example","x")')).toBe(
+      `"'=HYPERLINK(""https://evil.example"",""x"")"`,
+    );
+    expect(csvCell('+1+1')).toBe("'+1+1");
+    expect(csvCell('-2+3')).toBe("'-2+3");
+    expect(csvCell('@SUM(A1)')).toBe("'@SUM(A1)");
+    expect(csvCell('\tcmd')).toBe("'\tcmd");
+    // Numbers are data, not text: a negative count stays a number.
+    expect(csvCell(-3)).toBe('-3');
+    expect(csvCell('src/a=b.ts')).toBe('src/a=b.ts');
+  });
+
   it('quotes and escapes commas, quotes and newlines', () => {
     expect(csvCell('a,b')).toBe('"a,b"');
     expect(csvCell('has "q"')).toBe('"has ""q"""');
