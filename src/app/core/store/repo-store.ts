@@ -3472,11 +3472,15 @@ export class RepoStore {
     }
     const history = this._history();
     const endCommit = history[history.length - 1];
-    const parentSha = endCommit.parentShas[0] ?? null;
 
     const seq = this.loadSeq;
     this.setRenameState(path, { status: 'loading' });
     try {
+      // History listings can omit parents (Azure DevOps commit lists), so an
+      // empty list there is not proof of a root commit: resolve the full
+      // commit, which re-fetches only when the listed parents are missing.
+      const parentSha = (await this.resolveCommit(slug, endCommit.sha)).parentShas[0] ?? null;
+      if (seq !== this.loadSeq) return;
       if (!parentSha) {
         this.setRenameState(path, {
           status: 'unavailable',

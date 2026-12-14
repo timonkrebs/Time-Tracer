@@ -1654,6 +1654,21 @@ describe('RepoStore', () => {
       expect(store.selectedRenames()).toMatchObject({ status: 'unavailable' });
     });
 
+    it('resolves parents the history listing omitted before calling it a root commit', async () => {
+      // Azure DevOps commit lists carry no parents; the full commit does.
+      provider.listCommitsResult = () => Promise.resolve([commit('create', [])]);
+      provider.commitResult = (sha) => Promise.resolve(commit(sha, ['parent']));
+      await store.loadRepo(slug, undefined, { force: true });
+      await store.openFile('README.md');
+      await store.loadHistory('README.md');
+
+      await store.loadRenameCandidates('README.md');
+
+      const state = store.selectedRenames();
+      expect(provider.getCommitCalls).toContain('create');
+      expect(state).toMatchObject({ status: 'ready', parentSha: 'parent' });
+    });
+
     it('does nothing while the history is incomplete', async () => {
       const fullPage = Array.from({ length: 30 }, (_, i) => commit(`c${i}`, [`c${i + 1}`]));
       provider.listCommitsResult = () => Promise.resolve(fullPage);
