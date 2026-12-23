@@ -1624,10 +1624,8 @@ interface Quadrant {
                           [attr.cy]="p.cy"
                           [attr.r]="p.r"
                           [attr.fill]="p.fill"
-                          fill-opacity="0.7"
                           stroke="var(--color-zinc-900)"
                           stroke-width="2"
-                          class="transition-opacity hover:opacity-100"
                         />
                       </g>
                     }
