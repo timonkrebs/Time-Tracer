@@ -30,6 +30,7 @@ import {
   surprisingCouplings,
 } from '../../core/util/co-change';
 import { ForceEdge, Point, forceLayout } from '../../core/util/force-layout';
+import { ScopePart, describeScope, scopeName, scopeSlug } from '../../core/util/history-label';
 import {
   PunchCard,
   monthWeekday,
@@ -47,6 +48,7 @@ import {
   CohortBucket,
   DAYS_PER_YEAR,
   SurvivalReport,
+  foldTail,
   survivalAt,
 } from '../../core/util/survival';
 import {
@@ -90,6 +92,8 @@ const MAX_RISK = 45;
 const MAX_HOLDERS = 10;
 /** Contributors listed in the bus-factor leaderboard before "+N more". */
 const MAX_CONTRIBUTORS = 40;
+/** Authors told apart in the "% of surviving code" bar; the rest are "Others". */
+const MAX_CODE_AUTHORS = 8;
 /** Risk-quadrant hover tooltip box, in treemap viewBox units. */
 const QUAD_TIP_W = 640;
 const QUAD_TIP_H = 150;
@@ -244,11 +248,16 @@ interface WrappedCard {
   /** The headline value (a name, count, date, …). */
   readonly value: string;
   readonly caption: string;
+  /** The part of the history it is about, for the exported poster. */
+  readonly scope: string;
   /** Accent colour (hex) for the title and card tint. */
   readonly accent: string;
   /** CSS background for the in-app card. */
   readonly bg: string;
 }
+
+/** Longest part of a path that goes into the name of an exported file. */
+const MAX_FILE_NAME_PATH = 100;
 
 const POSTER_FONT = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
 
@@ -258,6 +267,14 @@ function escapeXml(value: string): string {
     (char) =>
       ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char] ?? char,
   );
+}
+
+/** A share as a percentage. Next to nothing reads `<1%`, all but everything `>99%`. */
+function percent(share: number): string {
+  const rounded = Math.round(share * 100);
+  if (rounded === 0 && share > 0) return '<1%';
+  if (rounded === 100 && share < 1 - 1e-9) return '>99%'; // sums of shares are not exact
+  return `${rounded}%`;
 }
 
 function ellipsize(value: string, max: number): string {
@@ -284,7 +301,8 @@ function wrappedPoster(card: WrappedCard, repo: string): string {
     `<text x="96" y="556" font-size="40" fill="#a1a1aa">${escapeXml(ellipsize(card.caption, 40))}</text>` +
     `<text x="96" y="${size - 84}" font-size="30" font-weight="600" fill="#e4e4e7">` +
     `${escapeXml(ellipsize(repo, 36))}</text>` +
-    `<text x="96" y="${size - 40}" font-size="26" fill="#71717a">Time Tracer · Git Wrapped</text>` +
+    `<text x="96" y="${size - 40}" font-size="26" fill="#71717a">` +
+    `Time Tracer · Git Wrapped · ${escapeXml(card.scope)}</text>` +
     `</svg>`
   );
 }
@@ -307,7 +325,7 @@ function survivalJson(report: SurvivalReport, bucket: CohortBucket) {
       counts: Object.fromEntries(report.cohorts.counts),
     },
     authors: report.authors.map((author) => ({
-      author: author.author,
+      author: author.name,
       lines: author.lines,
       share: round(author.share, 4),
     })),
@@ -521,58 +539,61 @@ interface Quadrant {
     <div class="slim-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
       @if (state() || focus() || survival()) {
         <!-- Tabs are always available once anything has been analysed. -->
-        <div class="mb-3 flex items-center gap-3 text-xs" role="tablist" aria-label="Insights tabs">
-          @for (t of visibleTabs(); track t.key) {
-            <button
-              type="button"
-              role="tab"
-              class="border-b-2 pb-1 font-medium transition"
-              [class]="
-                tab() === t.key
-                  ? 'border-indigo-400 text-zinc-100'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-300'
-              "
-              [attr.aria-selected]="tab() === t.key"
-              (click)="tab.set(t.key)"
-            >
-              {{ t.label }}
-            </button>
-          }
-          <span class="flex-1"></span>
-          @if (tab() === 'age') {
-            @if (survival(); as sv) {
-              <span class="text-zinc-600">
-                @if (sv.status === 'reading' || sv.status === 'computing') {
-                  {{ sv.scanned }}{{ sv.total ? '/' + sv.total : '' }}
-                  {{ pluralNoun(sv.total || sv.scanned, 'commit') }}…
-                } @else {
-                  {{ plural(sv.total, 'commit') }}
-                }
-              </span>
+        <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-1"
+            role="tablist"
+            aria-label="Insights tabs"
+          >
+            @for (t of visibleTabs(); track t.key) {
+              <button
+                type="button"
+                role="tab"
+                class="whitespace-nowrap border-b-2 pb-1 font-medium transition"
+                [class]="
+                  tab() === t.key
+                    ? 'border-indigo-400 text-zinc-100'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                "
+                [attr.aria-selected]="tab() === t.key"
+                (click)="tab.set(t.key)"
+              >
+                {{ t.label }}
+              </button>
             }
-          } @else if (state(); as s) {
-            <span class="text-zinc-600">
-              @if (s.status === 'computing') {
-                {{ s.scanned }}{{ s.target === Infinity ? '' : '/' + s.target }}
-                {{ pluralNoun(s.target === Infinity ? s.scanned : s.target, 'commit') }}…
-              } @else {
-                {{ plural(s.result.commitsUsed, 'commit') }}
-              }
-              @if (s.excludedFiles) {
-                <span class="text-zinc-700" [title]="excludedFilesTitle(s.excludedFiles)"
-                  >· {{ s.excludedFiles }} generated hidden</span
-                >
-              }
-              @if (s.skippedMerges) {
-                <span class="text-zinc-700" [title]="skippedMergesTitle(s.skippedMerges)"
-                  >· {{ plural(s.skippedMerges, 'merge') }} skipped</span
-                >
+          </div>
+          <!-- Goes to a line of its own where the panel is too narrow for both. -->
+          <div class="ml-auto flex items-center gap-3">
+            <span class="text-right text-zinc-600" role="group" aria-label="Commits analysed">
+              @for (part of scopeParts(); track $index) {
+                @if (!$first) {
+                  ·
+                }
+                @if (part.title; as title) {
+                  <span
+                    class="whitespace-nowrap underline decoration-dotted underline-offset-2"
+                    [title]="title"
+                    >{{ part.text }}</span
+                  >
+                } @else {
+                  <span class="whitespace-nowrap">{{ part.text }}</span>
+                }
               }
             </span>
-          }
+            @if (canLoadAll()) {
+              <button
+                type="button"
+                class="shrink-0 text-zinc-400 underline-offset-2 transition hover:text-zinc-200 hover:underline"
+                title="Analyze the whole history instead"
+                (click)="loadAll.emit()"
+              >
+                Load all
+              </button>
+            }
+          </div>
         </div>
 
-        @if (state()?.incomplete; as note) {
+        @if (shown()?.incomplete; as note) {
           <div
             class="mb-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs leading-5 text-amber-300"
             role="status"
@@ -766,12 +787,12 @@ interface Quadrant {
             <div class="mb-3 flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate text-sm text-zinc-200">
                 Coupling for
-                <span class="font-mono" [title]="f.focus">{{ label(f.focus ?? '') }}</span>
+                <span class="font-mono" [title]="focusPath()">{{ label(focusPath()) }}</span>
               </span>
               <button
                 type="button"
                 class="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
-                (click)="openFile.emit(f.focus ?? '')"
+                (click)="openFile.emit(focusPath())"
               >
                 Open file
               </button>
@@ -785,15 +806,16 @@ interface Quadrant {
             </div>
             <p class="mb-3 text-xs text-zinc-500">
               @if (f.status === 'computing') {
-                Walking this file's history… {{ plural(f.scanned, 'commit') }}
+                Walking this file's history… {{ plural(f.history.scope.commits, 'commit') }}
               } @else if (f.status === 'error') {
                 {{ f.message }}
               } @else if (f.message) {
                 {{ f.message }}
               } @else {
-                Only files that change with it, across all {{ f.result.commitsUsed }}
-                {{ pluralNoun(f.result.commitsUsed, 'commit') }} that touched it — click one to
-                filter by it.
+                Only files that change with it, across
+                {{ f.history.scope.complete ? 'all' : 'the last' }}
+                {{ plural(f.history.scope.commits, 'commit') }} that touched it, also under earlier
+                names — click one to filter by it.
               }
             </p>
             @if (focusRelated().length) {
@@ -810,7 +832,16 @@ interface Quadrant {
                     >
                       {{ label(rel.path) }}
                     </button>
-                    <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+                    <span
+                      class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
+                      [title]="
+                        'Changed together in ' +
+                        plural(rel.support, 'commit') +
+                        ' of the ' +
+                        f.history.scope.counted +
+                        ' that count'
+                      "
+                    >
                       {{ rel.support }}× · {{ pct(rel.confidence) }}%
                     </span>
                   </li>
@@ -818,7 +849,7 @@ interface Quadrant {
               </ul>
             } @else if (f.status === 'ready') {
               <p class="text-sm text-zinc-500">
-                {{ label(f.focus ?? '') }} hasn't changed alongside other files in its history.
+                {{ label(focusPath()) }} hasn't changed alongside other files in its history.
               </p>
             }
           } @else if (state(); as s) {
@@ -826,7 +857,7 @@ interface Quadrant {
               <p class="text-sm text-rose-400">{{ s.message }}</p>
             } @else if (s.message) {
               <p class="text-sm text-zinc-500">{{ s.message }}</p>
-            } @else if (s.result.commitsUsed) {
+            } @else if (s.history.scope.counted) {
               <!--
                 Gated on commits analysed (not file pairs): module coupling can
                 exist even when no file pair clears minSupport, so the toggle
@@ -1248,15 +1279,24 @@ interface Quadrant {
               <div
                 class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-600"
               >
-                <span class="tabular-nums">{{ graph().developers.length }} developers</span>
+                <span class="tabular-nums">{{
+                  plural(graph().developers.length, 'developer')
+                }}</span>
                 <span>·</span>
-                <span class="tabular-nums">{{ graph().collaborations.length }} ties</span>
+                <span class="tabular-nums">{{ plural(graph().collaborations.length, 'tie') }}</span>
                 @if (graph().silos.length) {
                   <span>·</span>
                   <span class="tabular-nums">{{ graph().silos.length }} working solo</span>
                 }
                 @if (moreDevelopers() > 0) {
                   <span class="text-zinc-700">· showing the {{ maxDevelopers }} most active</span>
+                }
+                @if (s.history.scope.byBots; as bots) {
+                  <span
+                    class="text-zinc-700"
+                    title="Automated accounts are not listed as people. Their commits still count as changes in Hotspots and Coupling."
+                    >· {{ plural(bots, 'bot commit') }} not shown</span
+                  >
                 }
                 @if (graph().collaborations.length) {
                   <span
@@ -1510,8 +1550,8 @@ interface Quadrant {
               </div>
               @if (riskList().length) {
                 <p class="mb-2 text-xs leading-5 text-zinc-400">
-                  <span class="font-medium text-zinc-200">{{ departedKnowledgePct() }}%</span> of
-                  authored knowledge has gone quiet.
+                  <span class="font-medium text-zinc-200">{{ quietKnowledge() }}</span> of authored
+                  knowledge is held by people who have gone quiet.
                   @if (busFactorOne() > 0) {
                     <span class="text-zinc-500"
                       >{{ busFactorOne() }}
@@ -1738,7 +1778,7 @@ interface Quadrant {
                     Knowledge holders
                   </p>
                   <ul class="space-y-1.5">
-                    @for (a of knowledgeHolders(); track a.name) {
+                    @for (a of knowledgeHolders(); track a.id) {
                       <li>
                         <div class="flex items-baseline gap-2 text-xs">
                           <span class="min-w-0 flex-1 truncate text-zinc-200" [title]="a.name">{{
@@ -1749,14 +1789,14 @@ interface Quadrant {
                               >gone {{ when(a.lastActiveAt) }}</span
                             >
                           }
-                          <span class="shrink-0 tabular-nums text-zinc-500"
-                            >{{ holderShare(a) }}%</span
-                          >
+                          <span class="shrink-0 tabular-nums text-zinc-500">{{
+                            percent(holderShare(a))
+                          }}</span>
                         </div>
                         <div class="mt-0.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
                           <div
                             class="h-full rounded-full"
-                            [style.width.%]="holderShare(a)"
+                            [style.width.%]="holderShare(a) * 100"
                             [style.background]="holderFill(a)"
                           ></div>
                         </div>
@@ -1794,22 +1834,16 @@ interface Quadrant {
                   Example: someone who wrote 70% of a file and left ~4 months ago, with the other
                   30% fresh, reads ≈ 35% orphaned.
                 </p>
-                @if (s.knowledge.partial) {
-                  <p class="mt-2 text-[11px] text-zinc-600">
-                    From the analysed commits only — Load all commits for a complete turnover
-                    picture.
-                  </p>
+                @if (partialNote(); as note) {
+                  <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
                 }
               } @else if (s.status === 'ready') {
                 @if (anyRisk()) {
                   <p class="text-sm text-zinc-500">No files within the selected size range.</p>
                 } @else {
                   <p class="text-sm text-zinc-500">No authored activity in the analysed commits.</p>
-                  @if (s.knowledge.partial) {
-                    <p class="mt-2 text-[11px] text-zinc-600">
-                      From the analysed commits only — Load all commits for a complete turnover
-                      picture.
-                    </p>
+                  @if (partialNote(); as note) {
+                    <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
                   }
                 }
               } @else {
@@ -1914,17 +1948,17 @@ interface Quadrant {
                 </div>
               }
               <ul class="space-y-1">
-                @for (c of busListed(); track c.name) {
+                @for (c of busListed(); track c.id) {
                   <li>
                     <button
                       type="button"
                       class="flex w-full items-center gap-2 rounded px-2 py-1 text-left transition"
                       [class]="
-                        isDeparted(c.name)
+                        isDeparted(c.id)
                           ? 'bg-amber-500/15 ring-1 ring-amber-400/40'
                           : 'hover:bg-white/[0.03]'
                       "
-                      (click)="toggleDeparted(c.name)"
+                      (click)="toggleDeparted(c.id)"
                       [title]="'Toggle ' + c.name + ' as departed'"
                     >
                       <span
@@ -1935,7 +1969,7 @@ interface Quadrant {
                       <span class="min-w-0 flex-1 truncate text-sm text-zinc-200">{{
                         c.name
                       }}</span>
-                      @if (aliveByAuthor().get(c.name); as lines) {
+                      @if (aliveByAuthor().get(c.id); as lines) {
                         <span
                           class="shrink-0 text-[11px] text-zinc-600 tabular-nums"
                           title="lines alive today"
@@ -1963,10 +1997,8 @@ interface Quadrant {
               @if (busExtra() > 0) {
                 <p class="mt-1.5 text-[11px] text-zinc-600">+{{ busExtra() }} more contributors</p>
               }
-              @if (s.knowledge.partial && s.status === 'ready') {
-                <p class="mt-2 text-[11px] text-zinc-600">
-                  Capped walk — load all commits for a complete picture.
-                </p>
+              @if (partialNote(); as note) {
+                <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
               }
             } @else if (s.status === 'ready') {
               <p class="text-sm text-zinc-500">No contributor data in the analysed commits.</p>
@@ -2128,10 +2160,8 @@ interface Quadrant {
                   </tbody>
                 </table>
               </div>
-              @if (s.knowledge.partial && s.status === 'ready') {
-                <p class="mt-2 text-[11px] text-zinc-600">
-                  Capped walk — load all commits for the full pattern.
-                </p>
+              @if (partialNote(); as note) {
+                <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
               }
               @if (wrappedCards().length) {
                 <div class="mt-5 border-t border-zinc-800/70 pt-4">
@@ -2238,8 +2268,8 @@ interface Quadrant {
                   Partial result — {{ plural(report()!.aliveLines, 'line') }} alive before the walk
                   stopped.
                 } @else {
-                  How long code lives — {{ plural(report()!.aliveLines, 'line') }} alive across
-                  {{ plural(sv.total, 'commit') }}.
+                  How long code lives — {{ plural(report()!.aliveLines, 'line') }} alive across the
+                  whole history of {{ plural(sv.read, 'commit') }}.
                 }
               </p>
 
@@ -2394,7 +2424,7 @@ interface Quadrant {
                   preserveAspectRatio="none"
                   data-chart-title="% of surviving code by author"
                 >
-                  @for (seg of c.segments; track seg.author) {
+                  @for (seg of c.segments; track $index) {
                     <rect
                       [attr.x]="seg.x"
                       y="0"
@@ -2403,13 +2433,15 @@ interface Quadrant {
                       [attr.fill]="seg.color"
                     >
                       <title>
-                        {{ seg.author }} — {{ plural(seg.lines, 'line') }} ({{ pct(seg.share) }}%)
+                        {{ seg.author }} — {{ plural(seg.lines, 'line') }} ({{
+                          percent(seg.share)
+                        }})
                       </title>
                     </rect>
                   }
                 </svg>
                 <ul class="mt-1.5 space-y-0.5">
-                  @for (seg of c.segments; track seg.author) {
+                  @for (seg of c.segments; track $index) {
                     <li class="flex items-center gap-2 text-xs">
                       <span
                         class="size-2 shrink-0 rounded-sm"
@@ -2417,7 +2449,7 @@ interface Quadrant {
                       ></span>
                       <span class="min-w-0 flex-1 truncate text-zinc-300">{{ seg.author }}</span>
                       <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                        {{ seg.lines }} · {{ pct(seg.share) }}%
+                        {{ seg.lines }} · {{ percent(seg.share) }}
                       </span>
                     </li>
                   }
@@ -2451,9 +2483,13 @@ interface Quadrant {
         <div class="mx-auto max-w-md py-10 text-center">
           <h3 class="text-sm font-medium text-zinc-200">Find files that change together</h3>
           <p class="mt-2 text-xs leading-5 text-zinc-500">
-            Analyze the last {{ commitCap() }} commits for **hotspots** (files churning the most,
-            recently) and **change coupling** (files that change together) — or load the whole
-            history. One request per commit, so on the anonymous API budget add a token first.
+            Analyze up to the last {{ commitCap() }} commits, merges not counted, for
+            <span class="text-zinc-300">hotspots</span> (files churning the most, recently) and
+            <span class="text-zinc-300">change coupling</span> (files that change together) — or
+            load the whole history.
+            @if (!survivalAvailable()) {
+              One request per commit, so on the anonymous API budget add a token first.
+            }
           </p>
           <div class="mt-4 flex flex-wrap justify-center gap-2">
             <button
@@ -2525,9 +2561,9 @@ export class InsightsView {
   /** Leave Insights and open a file. */
   readonly openFile = output<string>();
 
-  protected readonly Infinity = Number.POSITIVE_INFINITY;
   protected readonly plural = plural;
   protected readonly pluralNoun = pluralNoun;
+  protected readonly percent = percent;
   protected readonly treemapW = TREEMAP_W;
   protected readonly treemapH = TREEMAP_H;
   protected readonly clusterW = CLUSTER_W;
@@ -2558,6 +2594,43 @@ export class InsightsView {
     if (this.survivalAvailable()) tabs.push({ key: 'age', label: 'Age' });
     return tabs;
   });
+  /** The file the coupling is filtered by, '' without a filter. */
+  protected readonly focusPath = computed(() => this.focus()?.history.scope.focus ?? '');
+  /**
+   * The walk behind the figures on screen: the file filter's own in Coupling,
+   * else the overview. Null in the Age tab, which has a walk of a kind of its own.
+   */
+  protected readonly shown = computed<CoChangeState | null>(() => {
+    if (this.tab() === 'age') return null;
+    return (this.tab() === 'coupling' && this.focus()) || this.state();
+  });
+  /** What the figures on screen are based on, as stated in the header. */
+  protected readonly scopeParts = computed<readonly ScopePart[]>(() => {
+    if (this.tab() === 'age') return this.survivalScope();
+    const shown = this.shown();
+    return shown ? describeScope(shown.history.scope, shown.status === 'computing') : [];
+  });
+  /** Whether the overview stopped at its commit limit, so there is more to read. */
+  protected readonly canLoadAll = computed(() => {
+    const s = this.state();
+    return (
+      !!s &&
+      s === this.shown() &&
+      s.status === 'ready' &&
+      !s.incomplete &&
+      this.partialNote() !== ''
+    );
+  });
+  /** Says that the overview does not cover the whole history, '' when it does. */
+  protected readonly partialNote = computed(() => {
+    const s = this.state();
+    if (!s || s.status !== 'ready' || s.history.scope.complete) return '';
+    const base = `Based on the ${scopeName(s.history.scope)}`;
+    return s.incomplete
+      ? `${base}, up to where the analysis stopped.`
+      : `${base} — load all commits for the complete picture.`;
+  });
+
   protected readonly floor = CLUSTER_SIZE_FLOOR;
   protected readonly ceil = CLUSTER_SIZE_CEIL;
   protected readonly minClusterSize = signal(DEFAULT_MIN_CLUSTER_FILES);
@@ -2579,21 +2652,18 @@ export class InsightsView {
     };
   });
 
-  /** Largest analysed file size (bytes) — the top of the size-filter slider. */
-  protected readonly sizeCeil = computed(() => {
-    const s = this.state();
-    let max = 0;
-    for (const hot of s?.hotspots ?? []) max = Math.max(max, hot.size);
-    for (const risk of s?.knowledge.files ?? []) max = Math.max(max, risk.size);
-    return max;
-  });
+  /**
+   * Largest analysed file size (bytes) — the top of the size-filter slider. The
+   * hotspots are all files that changed, those of the Knowledge tab included.
+   */
+  protected readonly sizeCeil = computed(() =>
+    (this.state()?.hotspots ?? []).reduce((max, hot) => Math.max(max, hot.size), 0),
+  );
 
-  /** Only worth offering the size filter when there is a spread to filter. */
-  protected readonly canFilterBySize = computed(() => {
-    const s = this.state();
-    const files = (s?.hotspots.length ?? 0) + (s?.knowledge.files.length ?? 0);
-    return files > 1 && this.sizeCeil() > 0;
-  });
+  /** Only worth offering the size filter when there is more than one file to filter. */
+  protected readonly canFilterBySize = computed(
+    () => (this.state()?.hotspots.length ?? 0) > 1 && this.sizeCeil() > 0,
+  );
 
   /**
    * Selected upper size bound, in bytes. The slider position maps on a log2
@@ -2618,8 +2688,13 @@ export class InsightsView {
   );
   protected readonly focusRelated = computed(() => {
     const f = this.focus();
-    return f?.focus ? relatedFiles(f.result, f.focus, MAX_RELATED) : [];
+    return f ? relatedFiles(f.result, this.focusPath(), MAX_RELATED) : [];
   });
+
+  /** The commits behind the overview, for what is computed here on top of it. */
+  private readonly commits = computed(() => this.state()?.history.commits ?? []);
+  /** When they were authored (ISO), for the punch card and the Wrapped cards. */
+  private readonly commitTimes = computed(() => this.commits().map((commit) => commit.authoredAt));
 
   /** Coupling granularity: individual files vs. rolled-up folder modules. */
   protected readonly granularity = signal<'files' | 'modules'>('files');
@@ -2627,10 +2702,10 @@ export class InsightsView {
    * Folder grouping depth, picked automatically per repository: deep enough
    * that no single folder swallows the tree (`src/app/…`), no knob to tune.
    */
-  private readonly moduleDepth = computed(() => autoModuleDepth(this.state()?.commits ?? []));
+  private readonly moduleDepth = computed(() => autoModuleDepth(this.commits()));
   /** Coupling rolled up to folder modules at the automatic depth. */
   private readonly moduleResult = computed(() =>
-    computeModuleCoChange(this.state()?.commits ?? [], {
+    computeModuleCoChange(this.commits(), {
       depth: this.moduleDepth(),
       minSupport: MODULE_MIN_SUPPORT,
     }),
@@ -2646,7 +2721,7 @@ export class InsightsView {
    * big "Load all" walk never materializes the full file-pair list here.
    */
   private readonly moduleDrivers = computed(() =>
-    modulePairDrivers(this.state()?.commits ?? [], this.moduleDepth()),
+    modulePairDrivers(this.commits(), this.moduleDepth()),
   );
   /** Module clusters drawn as graphs — the architecture entanglement, visualised. */
   private readonly moduleClusters = computed(() =>
@@ -2692,7 +2767,7 @@ export class InsightsView {
   protected readonly list = computed(() => this.hotspots());
   /** Files whose churn is accelerating — the tech-debt forecast (top risers). */
   protected readonly forecast = computed(() =>
-    (this.state()?.forecast?.files ?? []).slice(0, MAX_FORECAST),
+    (this.state()?.forecast.files ?? []).slice(0, MAX_FORECAST),
   );
   protected readonly tiles = computed<TreemapTile<Hotspot>[]>(() =>
     squarify(
@@ -2754,17 +2829,17 @@ export class InsightsView {
   protected readonly totalKnowledge = computed(
     () => (this.state()?.knowledge.authors ?? []).reduce((sum, a) => sum + a.knowledge, 0) || 1,
   );
-  /** Share of authored knowledge held by contributors who've gone quiet, 0–100. */
-  protected readonly departedKnowledgePct = computed(() => {
-    const authors = this.state()?.knowledge.authors ?? [];
-    let total = 0;
-    let gone = 0;
-    for (const a of authors) {
-      total += a.knowledge;
-      gone += a.knowledge * a.departed;
-    }
-    return total > 0 ? Math.round((gone / total) * 100) : 0;
-  });
+  /**
+   * Share of the authored knowledge whose holders have gone quiet: the combined
+   * share of those the list below marks as gone.
+   */
+  protected readonly quietKnowledge = computed(() =>
+    percent(
+      (this.state()?.knowledge.authors ?? [])
+        .filter((author) => !author.active)
+        .reduce((sum, author) => sum + this.holderShare(author), 0),
+    ),
+  );
   /** Files only one contributor knows — a single point of failure. */
   protected readonly busFactorOne = computed(
     () => (this.state()?.knowledge.files ?? []).filter((f) => f.busFactor === 1).length,
@@ -2780,8 +2855,7 @@ export class InsightsView {
   /** Display labels for every file shown, full-path when basenames collide. */
   private readonly labels = computed(() => {
     const paths = new Set<string>();
-    const focus = this.focus()?.focus;
-    if (focus) paths.add(focus);
+    if (this.focusPath()) paths.add(this.focusPath());
     for (const rel of this.focusRelated()) paths.add(rel.path);
     for (const pair of this.pairs()) {
       paths.add(pair.a);
@@ -2877,6 +2951,27 @@ export class InsightsView {
 
   // ── Age tab ──────────────────────────────────────────────────────────────
   protected readonly report = computed(() => this.survival()?.report ?? null);
+
+  /** What the Age tab is based on; see {@link scopeParts}. */
+  private readonly survivalScope = computed<readonly ScopePart[]>(() => {
+    const walk = this.survival();
+    if (!walk) return [];
+    const { status, scanned, total, read } = walk;
+    if (status === 'reading') return [{ text: `reading ${plural(read, 'commit')}…` }];
+    if (status === 'computing') {
+      return [{ text: `${scanned}/${total} ${pluralNoun(total, 'commit')}…` }];
+    }
+    const parts: ScopePart[] = [
+      { text: `${status === 'ready' ? 'whole history · ' : ''}${plural(read, 'commit')}` },
+    ];
+    if (total < read) {
+      parts.push({
+        text: `${total} on the mainline`,
+        title: `Code age is replayed along the mainline, the first parent of every merge. The other ${plural(read - total, 'commit')} were made on branches and take effect in one step, with the merge that brought them in.`,
+      });
+    }
+    return parts;
+  });
 
   /** The Kaplan–Meier survival curve as SVG geometry, or null when there's nothing to plot. */
   protected readonly survivalChart = computed(() => {
@@ -2985,10 +3080,10 @@ export class InsightsView {
     const report = this.report();
     if (!report || report.aliveLines === 0) return null;
     let offset = 0;
-    const segments = report.authors.map((author, i) => {
+    const segments = foldTail(report.authors, MAX_CODE_AUTHORS).map((author, i) => {
       const width = author.share * 100;
       const segment = {
-        author: author.author,
+        author: author.name,
         color: this.authorFill(i),
         x: offset,
         width,
@@ -3039,18 +3134,18 @@ export class InsightsView {
     Math.max(0, this.busBoard().length - MAX_CONTRIBUTORS),
   );
 
-  /** Contributors toggled as "departed" for the what-if simulation. */
+  /** Ids of the contributors toggled as "departed" for the what-if simulation. */
   private readonly departed = signal<ReadonlySet<string>>(new Set());
   protected departedCount(): number {
     return this.departed().size;
   }
-  protected isDeparted(name: string): boolean {
-    return this.departed().has(name);
+  protected isDeparted(id: string): boolean {
+    return this.departed().has(id);
   }
-  protected toggleDeparted(name: string): void {
+  protected toggleDeparted(id: string): void {
     const next = new Set(this.departed());
-    if (next.has(name)) next.delete(name);
-    else next.add(name);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
     this.departed.set(next);
   }
   protected clearDeparted(): void {
@@ -3066,23 +3161,19 @@ export class InsightsView {
     (this.departure()?.newlyOrphanedPaths ?? []).slice(0, 12),
   );
 
-  /** Lines alive today by author — populated only when a survival report exists. */
-  protected readonly aliveByAuthor = computed(() => {
-    const map = new Map<string, number>();
-    for (const author of this.survival()?.report?.authors ?? []) {
-      map.set(author.author, author.lines);
-    }
-    return map;
-  });
+  /** Lines alive today by author id — populated only when a survival report exists. */
+  protected readonly aliveByAuthor = computed(
+    () => new Map(this.report()?.authors.map(({ id, lines }) => [id, lines])),
+  );
 
   /** Commit punch card from the walked commit timestamps. */
-  protected readonly punch = computed<PunchCard>(() => punchCard(this.state()?.commitTimes ?? []));
+  protected readonly punch = computed<PunchCard>(() => punchCard(this.commitTimes()));
   /** Which axes the punch card shows: weekday × hour, month × weekday, or year × weekday. */
   protected readonly punchMode = signal<'hour' | 'month' | 'year'>('hour');
   /** The coarser year × month histogram, for the toggle's "year" mode. */
-  protected readonly punchYear = computed(() => yearMonth(this.state()?.commitTimes ?? []));
+  protected readonly punchYear = computed(() => yearMonth(this.commitTimes()));
   /** The seasonal month × weekday histogram, for the toggle's "month" mode. */
-  protected readonly punchMonth = computed(() => monthWeekday(this.state()?.commitTimes ?? []));
+  protected readonly punchMonth = computed(() => monthWeekday(this.commitTimes()));
   /** Work-rhythm headline (peak slot, off-hours/weekend share, active span). */
   protected readonly insights = computed(() => punchInsights(this.punch()));
   /**
@@ -3091,7 +3182,7 @@ export class InsightsView {
    * UTC hours, not the authors' local working hours, and the header says so.
    */
   protected readonly punchInUtc = computed(() => {
-    const times = this.state()?.commitTimes ?? [];
+    const times = this.commitTimes();
     return times.length > 0 && times.every((time) => /(?:Z|[+-]00:?00)$/i.test(time.trim()));
   });
 
@@ -3203,20 +3294,35 @@ export class InsightsView {
     const s = this.state();
     if (!s) return [];
     const cards: WrappedCard[] = [];
-    const add = (key: string, title: string, value: string, caption: string, accent: string) =>
+    const add = (
+      key: string,
+      title: string,
+      value: string,
+      caption: string,
+      accent: string,
+      scope = scopeName(s.history.scope),
+    ) =>
       cards.push({
         key,
         title,
         value,
         caption,
+        scope,
         accent,
         bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%)`,
       });
-    const times = s.commitTimes ?? [];
+    const times = this.commitTimes();
     if (times.length) {
-      const scope =
-        s.status !== 'ready' ? ' (in progress)' : s.knowledge.partial ? ' (capped)' : '';
-      add('commits', 'Commits', String(times.length), `analysed${scope}`, '#818cf8');
+      const { complete, limit } = s.history.scope;
+      const caption =
+        s.status !== 'ready'
+          ? 'read so far'
+          : complete
+            ? 'in the whole history'
+            : s.incomplete || limit === null
+              ? 'read before the analysis stopped'
+              : 'the most recent ones';
+      add('commits', 'Commits', String(times.length), caption, '#818cf8');
     }
     // The contributor who removed the most lines across the analysed history
     // (knowledge.authors is sorted by knowledge, not by lines deleted). Shown
@@ -3260,9 +3366,9 @@ export class InsightsView {
     if (hottest) {
       add(
         'hottest',
-        'Most-churned file',
+        'Hottest file',
         this.label(hottest.path),
-        plural(hottest.metric.revisions, 'change'),
+        `${plural(hottest.metric.revisions, 'change')}, the recent ones weigh most`,
         '#fb923c',
       );
     }
@@ -3290,6 +3396,7 @@ export class InsightsView {
           oldestAlive,
           `${plural(report.aliveLines, 'line')} still live`,
           '#a78bfa',
+          'whole history', // the Age walk always reads all of it
         );
       }
     }
@@ -3308,7 +3415,8 @@ export class InsightsView {
     if (!this.exportsReady()) return;
     try {
       const blob = await svgToPngBlob(wrappedPoster(card, this.repoName()), 1080, 1080, 1);
-      downloadBlob(`${fileSlug(this.repoName())}-wrapped-${card.key}.png`, blob);
+      const name = [this.repoName(), 'wrapped', card.key, card.scope].map(fileSlug).join('-');
+      downloadBlob(`${name}.png`, blob);
     } catch {
       // Rasterization unsupported in this browser — nothing to download.
     }
@@ -3326,10 +3434,10 @@ export class InsightsView {
     // to Coupling every few commits for the whole walk. The first run only
     // records a focus cached from a previous open — reacting to it would
     // override the tab a deep link just asked for.
-    let lastFocus: string | undefined;
+    let lastFocus = '';
     let firstRun = true;
     effect(() => {
-      const file = this.focus()?.focus;
+      const file = this.focusPath();
       if (!firstRun && file && file !== lastFocus) this.tab.set('coupling');
       firstRun = false;
       lastFocus = file;
@@ -3538,10 +3646,7 @@ export class InsightsView {
    * collaboration never reads as a flat `0%`), or `0%` only when truly nil.
    */
   protected tieLabel(mate: Collaborator): string {
-    const strength = blendStrength(mate.strength, mate.temporalStrength, this.temporalWeight());
-    const pct = Math.round(strength * 100);
-    if (pct > 0) return `${pct}%`;
-    return strength > 0 ? '<1%' : '0%';
+    return percent(blendStrength(mate.strength, mate.temporalStrength, this.temporalWeight()));
   }
 
   /** Selects a developer, or clears the selection when they are clicked again. */
@@ -3581,9 +3686,9 @@ export class InsightsView {
     return heatColor(author.departed, RISK_THRESHOLDS);
   }
 
-  /** A holder's share of the repo's authored knowledge, 0–100. */
+  /** A holder's share of the repo's authored knowledge, 0..1. */
   protected holderShare(author: AuthorPresence): number {
-    return Math.round((author.knowledge / this.totalKnowledge()) * 100);
+    return author.knowledge / this.totalKnowledge();
   }
 
   /**
@@ -3661,16 +3766,6 @@ export class InsightsView {
     return Math.round(fraction * 100);
   }
 
-  protected excludedFilesTitle(count: number): string {
-    return `${plural(count, 'generated/vendored file')} (lockfiles, build output, minified assets) ${
-      count === 1 ? 'is' : 'are'
-    } excluded from these metrics`;
-  }
-
-  protected skippedMergesTitle(count: number): string {
-    return `${plural(count, 'merge commit')} ${count === 1 ? 'is' : 'are'} left out, like git log --no-merges: a merge repeats every change of the branch it merges, which would count those changes twice and credit them to whoever merged`;
-  }
-
   // ───────────────────────────── Exports ─────────────────────────────
 
   /**
@@ -3689,12 +3784,7 @@ export class InsightsView {
       const status = this.survival()?.status;
       return status === 'reading' || status === 'computing';
     }
-    // A focused Coupling walk replaces the overview on screen, so its
-    // progress — not the overview's — is what "running" means there.
-    if (this.tab() === 'coupling' && this.focus()) {
-      return this.focus()?.status === 'computing';
-    }
-    return this.state()?.status === 'computing';
+    return this.shown()?.status === 'computing';
   });
 
   /**
@@ -3703,8 +3793,7 @@ export class InsightsView {
    */
   protected readonly exportsReady = computed(() => {
     if (this.tab() === 'age') return this.survival()?.status === 'ready';
-    if (this.tab() === 'coupling' && this.focus()) return this.focus()?.status === 'ready';
-    return this.state()?.status === 'ready';
+    return this.shown()?.status === 'ready';
   });
 
   /** Whether the active data tab has rows worth exporting. */
@@ -3728,46 +3817,59 @@ export class InsightsView {
       case 'busfactor':
         return s.knowledge.authors.length > 0;
       case 'wrapped':
-        return (s.commitTimes?.length ?? 0) > 0;
+        return this.punch().total > 0;
       default:
         return false;
     }
   });
 
   protected exportHint(format: 'csv' | 'json' | 'png'): string {
-    const what = this.tab() === 'age' ? 'survival report' : `${this.tab()} table`;
-    return `Download the ${what} as ${format.toUpperCase()}`;
+    const shown = this.shown();
+    const what = shown ? `${this.tab()} table` : 'survival report';
+    const scope = shown ? scopeName(shown.history.scope) : 'whole history';
+    return `Download the ${what} as ${format.toUpperCase()} (${scope})`;
   }
 
   /** Saves the active tab's data in the chosen format. */
   protected exportCurrent(format: 'csv' | 'json' | 'png'): void {
     if (!this.exportsReady()) return;
-    const slug = fileSlug(this.repoName());
+    const repo = fileSlug(this.repoName());
     if (this.tab() === 'age') {
       const report = this.report();
-      if (!report) return;
+      const walk = this.survival();
+      if (!report || !walk) return;
+      const name = `${repo}-code-survival-whole-history`;
       if (format === 'png') {
-        void this.exportSurvivalPng(slug);
+        void this.exportSurvivalPng(name);
       } else {
-        const json = toJson(survivalJson(report, this.cohortBucket()));
-        downloadText(`${slug}-code-survival.json`, JSON_MIME, json);
+        const scope = { commits: walk.read, mainlineCommits: walk.total, complete: true };
+        const json = toJson({ scope, ...survivalJson(report, this.cohortBucket()) });
+        downloadText(`${name}.json`, JSON_MIME, json);
       }
       return;
     }
     const dataset = this.tabDataset();
-    if (!dataset) return;
-    const focused = this.tab() === 'coupling' && !!this.focus()?.focus;
-    const modules = this.tab() === 'coupling' && !focused && this.granularity() === 'modules';
-    const name = `${slug}-${this.tab()}${modules ? '-modules' : ''}${focused ? '-focused' : ''}`;
+    const shown = this.shown();
+    if (!dataset || !shown) return;
+    const { scope } = shown.history;
+    // The file name states what the figures cover: a CSV has no room for it.
+    const modules = this.tab() === 'coupling' && !scope.focus && this.granularity() === 'modules';
+    const name = [
+      repo,
+      this.tab(),
+      ...(modules ? ['modules'] : []),
+      ...(scope.focus ? [fileSlug(scope.focus.slice(-MAX_FILE_NAME_PATH))] : []),
+      scopeSlug(scope),
+    ].join('-');
     if (format === 'csv') {
       downloadText(`${name}.csv`, CSV_MIME, toCsv(dataset.headers, dataset.rows));
     } else {
-      downloadText(`${name}.json`, JSON_MIME, toJson(dataset.json));
+      downloadText(`${name}.json`, JSON_MIME, toJson({ scope, ...dataset.json }));
     }
   }
 
   /** Rasterizes the Age tab's three SVG charts into one PNG and downloads it. */
-  private async exportSurvivalPng(slug: string): Promise<void> {
+  private async exportSurvivalPng(name: string): Promise<void> {
     const svgs = Array.from(
       this.host.nativeElement.querySelectorAll<SVGSVGElement>('svg[data-chart-title]'),
     );
@@ -3784,30 +3886,31 @@ export class InsightsView {
         inner: svg.innerHTML,
       };
     });
-    const header = `${this.repoName()} · code survival (${plural(this.survival()?.total ?? 0, 'commit')})`;
+    const scope = this.survivalScope()
+      .map(({ text }) => text)
+      .join(' · ');
+    const header = `${this.repoName()} · code survival · ${scope}`;
     const { markup, width, height } = composeStackedSvg(fragments, { header });
     try {
-      downloadBlob(`${slug}-code-survival.png`, await svgToPngBlob(markup, width, height, 2));
+      downloadBlob(`${name}.png`, await svgToPngBlob(markup, width, height, 2));
     } catch {
       // Rasterization unsupported in this browser — nothing to download.
     }
   }
 
   /** CSV header + rows and the JSON payload for the active data tab, or null. */
-  private tabDataset(): { headers: string[]; rows: unknown[][]; json: unknown } | null {
+  private tabDataset(): { headers: string[]; rows: unknown[][]; json: object } | null {
     if (this.tab() === 'coupling') {
       const f = this.focus();
-      if (f?.focus) {
+      if (f) {
         // Export what the focused screen shows — its partner files, not the
         // overview pairs behind it. Uncapped: the file carries the full list.
-        const related = relatedFiles(f.result, f.focus, Infinity);
+        const related = relatedFiles(f.result, this.focusPath(), Infinity);
         if (!related.length) return null;
         return {
           headers: ['file', 'coChanges', 'confidence'],
           rows: related.map((r) => [r.path, r.support, round(r.confidence, 4)]),
           json: {
-            focus: f.focus,
-            commitsUsed: f.result.commitsUsed,
             related: related.map((r) => ({
               file: r.path,
               coChanges: r.support,
@@ -3842,7 +3945,6 @@ export class InsightsView {
             h.size,
           ]),
           json: {
-            commitsUsed: s.result.commitsUsed,
             hotspots: s.hotspots.map((h) => ({
               path: h.path,
               score: round(h.metric.score),
@@ -3865,7 +3967,6 @@ export class InsightsView {
             headers: ['moduleA', 'moduleB', 'coChanges', 'degree'],
             rows: modules.pairs.map((p) => [p.a, p.b, p.support, round(p.degree, 4)]),
             json: {
-              commitsUsed: modules.commitsUsed,
               modulePairs: modules.pairs.map((p) => ({
                 moduleA: p.a,
                 moduleB: p.b,
@@ -3881,7 +3982,6 @@ export class InsightsView {
           headers: ['fileA', 'fileB', 'coChanges', 'degree'],
           rows: pairs.map((p) => [p.a, p.b, p.support, round(p.degree, 4)]),
           json: {
-            commitsUsed: s.result.commitsUsed,
             pairs: pairs.map((p) => ({
               fileA: p.a,
               fileB: p.b,
@@ -3947,7 +4047,6 @@ export class InsightsView {
             f.busFactor,
           ]),
           json: {
-            commitsUsed: k.commitsUsed,
             authors: k.authors.map((a) => ({
               name: a.name,
               commits: a.commits,

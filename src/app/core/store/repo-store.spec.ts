@@ -14,6 +14,7 @@ import {
   RepoTree,
   TreeEntry,
 } from '../models';
+import { relatedFiles } from '../util/co-change';
 import { RepoStore } from './repo-store';
 
 const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
@@ -47,7 +48,7 @@ function deferred<T>() {
 }
 
 class FakeProvider implements GitProvider {
-  readonly id = 'github';
+  id = 'github';
   readonly label = 'Fake';
 
   metadataCalls = 0;
@@ -2274,6 +2275,29 @@ describe('RepoStore', () => {
       await store.loadRepo(slug);
     });
 
+    /** Serves `all` in provider-realistic pages honoring the requested perPage/page. */
+    const pagedCommits = (all: readonly CommitInfo[]) => () => {
+      const { perPage = 30, page = 1 } = provider.listCommitsCalls.at(-1)!;
+      return Promise.resolve(all.slice((page - 1) * perPage, page * perPage));
+    };
+
+    /** Answers a listing by the path and ref asked for (`path@ref`, `@ref` without a path). */
+    const historyOf = (listings: Record<string, readonly CommitInfo[]>) => () => {
+      const { path = '', ref, page = 1 } = provider.listCommitsCalls.at(-1)!;
+      return Promise.resolve(page > 1 ? [] : [...(listings[`${path}@${ref}`] ?? [])]);
+    };
+
+    /** Serves each commit's changed files; a move is written `old > new`. */
+    const changing = (files: Record<string, readonly string[]>) => (sha: string) =>
+      Promise.resolve(
+        (files[sha] ?? []).map((text): CommitFileChange => {
+          const [from, to] = text.split(' > ');
+          return to
+            ? { path: to, previousPath: from, status: 'renamed' }
+            : { path: from, status: 'modified' };
+        }),
+      );
+
     it('walks recent commits and couples files that change together', async () => {
       provider.listCommitsResult = () =>
         Promise.resolve([commit('c1'), commit('c2'), commit('c3')]);
@@ -2294,14 +2318,19 @@ describe('RepoStore', () => {
 
       const state = store.coChange();
       expect(state?.status).toBe('ready');
-      expect(state?.result.commitsUsed).toBe(3);
+      expect(state?.history.scope).toMatchObject({
+        limit: 75,
+        complete: true,
+        commits: 3,
+        counted: 3,
+      });
       // a.ts↔b.ts in c1 & c2 (support 2); a.ts↔c.ts only once (dropped).
       expect(state?.result.pairs.map((p) => `${p.a}-${p.b}`)).toEqual(['a.ts-b.ts']);
       // The same walk ranks hotspots: a.ts changed in all 3 commits.
       expect(state?.hotspots[0]?.path).toBe('a.ts');
       expect(state?.hotspots[0]?.metric.revisions).toBe(3);
-      // The raw commit file-sets ride along, for the client-side module roll-up.
-      expect(state?.commits?.map((c) => c.sha)).toEqual(['c1', 'c2', 'c3']);
+      // The commits themselves ride along, for what the view computes on top.
+      expect(state?.history.commits.map((c) => c.sha)).toEqual(['c1', 'c2', 'c3']);
     });
 
     it('passes over merge commits instead of counting the merged changes twice', async () => {
@@ -2312,8 +2341,8 @@ describe('RepoStore', () => {
         fetched.push(sha);
         // A merge's file list is the merged branch's diff against main.
         return Promise.resolve([
-          { path: 'a.ts', status: 'modified' },
-          { path: 'b.ts', status: 'modified' },
+          { path: 'README.md', status: 'modified' },
+          { path: 'src/deep/main.ts', status: 'modified' },
         ]);
       };
 
@@ -2322,9 +2351,28 @@ describe('RepoStore', () => {
       const state = store.coChange();
       expect(state?.status).toBe('ready');
       expect(fetched).not.toContain('merge');
-      expect(state?.result.commitsUsed).toBe(2);
-      expect(state?.hotspots.find((h) => h.path === 'a.ts')?.metric.revisions).toBe(2);
-      expect(state?.skippedMerges).toBe(1);
+      expect(state?.hotspots.map((h) => [h.path, h.metric.revisions])).toEqual([
+        ['README.md', 2],
+        ['src/deep/main.ts', 2],
+      ]);
+      expect(state?.history.scope).toMatchObject({ commits: 2, mergesSkipped: 1 });
+    });
+
+    it('counts the merges among the commits it read, not those beyond the cap', async () => {
+      // Every other commit is a merge: 75 others are read from 149 listed commits.
+      provider.listCommitsResult = pagedCommits(
+        Array.from({ length: 400 }, (_, i) =>
+          i % 2 ? commit(`m${i}`, [`c${i + 1}`, 'side']) : commit(`c${i}`, [`m${i + 1}`]),
+        ),
+      );
+
+      await store.computeCoChange();
+
+      expect(store.coChange()?.history.scope).toMatchObject({
+        commits: 75,
+        mergesSkipped: 74,
+        complete: false,
+      });
     });
 
     it('excludes generated/vendored files from the metrics', async () => {
@@ -2344,7 +2392,7 @@ describe('RepoStore', () => {
       expect(state?.hotspots.map((h) => h.path)).toEqual(['src/deep/main.ts']);
       expect(state?.knowledge.files.map((f) => f.path)).toEqual(['src/deep/main.ts']);
       // …and the two generated files are reported as held out.
-      expect(state?.excludedFiles).toBe(2);
+      expect(state?.history.scope.generatedFiles).toBe(2);
     });
 
     it('excludes generated/vendored files from the deletion tally', async () => {
@@ -2380,8 +2428,8 @@ describe('RepoStore', () => {
       // A blocking error is avoided: the partial results are published instead.
       expect(state?.status).toBe('ready');
       expect(state?.incomplete).toContain('rate limit');
-      expect(state?.result.commitsUsed).toBe(2); // the two commits that loaded
-      expect(state?.knowledge.partial).toBe(true); // flagged as missing history
+      // The two commits that loaded, flagged as not being everything.
+      expect(state?.history.scope).toMatchObject({ commits: 2, complete: false });
     });
 
     it('still surfaces a blocking error when nothing was gathered before the block', async () => {
@@ -2395,12 +2443,6 @@ describe('RepoStore', () => {
       expect(state?.status).toBe('error');
       expect(state?.incomplete).toBeUndefined();
     });
-
-    /** Serves `all` in provider-realistic pages honoring the requested perPage/page. */
-    const pagedCommits = (all: readonly CommitInfo[]) => () => {
-      const { perPage = 30, page = 1 } = provider.listCommitsCalls.at(-1)!;
-      return Promise.resolve(all.slice((page - 1) * perPage, page * perPage));
-    };
 
     it('reports a walk complete when history is exhausted exactly at the cap', async () => {
       // 75 commits (= CO_CHANGE_COMMIT_CAP) in total: the walk's final page
@@ -2416,8 +2458,7 @@ describe('RepoStore', () => {
 
       const state = store.coChange();
       expect(state?.status).toBe('ready');
-      expect(state?.scanned).toBe(75);
-      expect(state?.knowledge.partial).toBe(false);
+      expect(state?.history.scope).toMatchObject({ commits: 75, complete: true });
     });
 
     it('stays partial when the cap stops partway through a short final page', async () => {
@@ -2434,8 +2475,7 @@ describe('RepoStore', () => {
 
       const state = store.coChange();
       expect(state?.status).toBe('ready');
-      expect(state?.scanned).toBe(75);
-      expect(state?.knowledge.partial).toBe(true);
+      expect(state?.history.scope).toMatchObject({ commits: 75, complete: false });
     });
 
     it('reports a walk partial when it stops at the cap with history remaining', async () => {
@@ -2451,8 +2491,7 @@ describe('RepoStore', () => {
 
       const state = store.coChange();
       expect(state?.status).toBe('ready');
-      expect(state?.scanned).toBe(75);
-      expect(state?.knowledge.partial).toBe(true);
+      expect(state?.history.scope).toMatchObject({ commits: 75, complete: false });
     });
 
     it('drops files deleted from the current tree from the knowledge risk', async () => {
@@ -2491,6 +2530,7 @@ describe('RepoStore', () => {
 
       const walk = store.computeCoChange();
       expect(store.coChange()?.status).toBe('computing');
+      await vi.waitFor(() => expect(provider.listCommitsCalls).toHaveLength(1));
 
       store.clearCoChange();
       pending.resolve([commit('c1')]);
@@ -2504,6 +2544,7 @@ describe('RepoStore', () => {
       provider.listCommitsResult = () => pending.promise;
 
       const walk = store.computeCoChange();
+      await vi.waitFor(() => expect(provider.listCommitsCalls).toHaveLength(1));
       store.clearCoChange();
       pending.reject(new RepoProviderError('boom', 'network'));
       await walk;
@@ -2517,8 +2558,7 @@ describe('RepoStore', () => {
 
       await store.computeCoChange({ all: true });
 
-      // No commit cap: the walk targets the whole history (infinite).
-      expect(store.coChange()?.target).toBe(Number.POSITIVE_INFINITY);
+      expect(store.coChange()?.history.scope).toMatchObject({ limit: null, complete: true });
       expect(store.coChange()?.status).toBe('ready');
     });
 
@@ -2541,7 +2581,7 @@ describe('RepoStore', () => {
 
       // The file filter publishes to its own signal, not the repo-wide overview.
       const state = store.coupleFocus();
-      expect(state?.focus).toBe('README.md');
+      expect(state?.history.scope.focus).toBe('README.md');
       expect(state?.status).toBe('ready');
       // minSupport 1 in focus mode, so even the single co-change is kept.
       const partners = state!.result.pairs
@@ -2564,13 +2604,253 @@ describe('RepoStore', () => {
 
       await store.computeCoChangeFor('README.md');
       // The filter is set; the repo-wide overview survives alongside it.
-      expect(store.coupleFocus()?.focus).toBe('README.md');
+      expect(store.coupleFocus()?.history.scope.focus).toBe('README.md');
       expect(store.coChange()?.status).toBe('ready');
 
       store.clearCoupleFocus();
       // Only the filter is dropped — the overview is still there.
       expect(store.coupleFocus()).toBeNull();
       expect(store.coChange()?.status).toBe('ready');
+    });
+
+    describe('renamed files', () => {
+      it('counts the changes from before a rename for the file of today', async () => {
+        provider.listCommitsResult = () =>
+          Promise.resolve([commit('c3', ['c2']), commit('c2', ['c1']), commit('c1')]);
+        provider.commitFilesResult = changing({
+          c3: ['src/deep/main.ts', 'README.md'],
+          c2: ['src/main.ts > src/deep/main.ts'],
+          c1: ['src/main.ts', 'README.md'],
+        });
+
+        await store.computeCoChange();
+
+        const { hotspots, result, knowledge } = store.coChange()!;
+        expect(hotspots.map((h) => [h.path, h.metric.revisions])).toEqual([
+          ['src/deep/main.ts', 3],
+          ['README.md', 2],
+        ]);
+        expect(result.pairs).toMatchObject([{ a: 'README.md', b: 'src/deep/main.ts', support: 2 }]);
+        // Its earlier authorship is not dropped as that of a deleted file.
+        expect(knowledge.files.map((f) => f.path)).toContain('src/deep/main.ts');
+      });
+
+      it('follows the file it is about to where it was before', async () => {
+        provider.listCommitsResult = historyOf({
+          // git lists a path's own history only, so it ends at the rename.
+          'src/deep/main.ts@main': [commit('c4', ['c3']), commit('c3', ['c2'])],
+          'src/main.ts@c2': [commit('c2', ['c1']), commit('c1')],
+        });
+        provider.commitFilesResult = changing({
+          c4: ['src/deep/main.ts', 'README.md'],
+          c3: ['src/main.ts > src/deep/main.ts'],
+          c2: ['src/main.ts', 'README.md'],
+          c1: ['src/main.ts', 'README.md'],
+        });
+
+        await store.computeCoChangeFor('src/deep/main.ts');
+
+        const { history, result } = store.coupleFocus()!;
+        expect(history.commits.map((c) => c.sha)).toEqual(['c4', 'c3', 'c2', 'c1']);
+        expect(history.scope).toMatchObject({ commits: 4, complete: true });
+        expect(relatedFiles(result, 'src/deep/main.ts')).toEqual([
+          { path: 'README.md', support: 3, confidence: 3 / 4 },
+        ]);
+      });
+
+      it('does not take up a listing again where a rename has cut it short', async () => {
+        // Another file had the path before: what it did is not this file's history.
+        provider.listCommitsResult = historyOf({
+          'src/deep/main.ts@main': [
+            commit('c3', ['c2']),
+            commit('merge', ['c2', 'side']),
+            commit('c0'),
+          ],
+          'src/main.ts@c2': [commit('c2', ['c0'])],
+        });
+        provider.commitFilesResult = changing({
+          c3: ['src/main.ts > src/deep/main.ts'],
+          c2: ['src/main.ts'],
+          c0: ['src/deep/main.ts'],
+        });
+
+        await store.computeCoChangeFor('src/deep/main.ts');
+
+        const { commits, scope } = store.coupleFocus()!.history;
+        expect(commits.map((c) => c.sha)).toEqual(['c3', 'c2']);
+        expect(scope).toMatchObject({ mergesSkipped: 0, complete: true });
+      });
+
+      it('looks up where a file that changed along has gone', async () => {
+        // README.md and old.ts changed together; old.ts moved in a commit of its
+        // own, while a parallel branch went on editing it under the old name.
+        provider.listCommitsResult = historyOf({
+          'README.md@main': [commit('c3', ['c2']), commit('c1')],
+          'old.ts@main': [commit('side', ['c1']), commit('c2', ['c1']), commit('c1')],
+        });
+        provider.commitFilesResult = changing({
+          c3: ['README.md', 'src/deep/main.ts'],
+          side: ['old.ts'],
+          c2: ['old.ts > src/deep/main.ts'],
+          c1: ['README.md', 'old.ts'],
+        });
+
+        await store.computeCoChangeFor('README.md');
+
+        expect(relatedFiles(store.coupleFocus()!.result, 'README.md')).toEqual([
+          { path: 'src/deep/main.ts', support: 2, confidence: 1 },
+        ]);
+        expect(provider.listCommitsCalls.filter((call) => call.path === 'old.ts')).toHaveLength(1);
+      });
+
+      it('looks up a rename from before the recent commits as well', async () => {
+        // A parallel branch changed the old path after the file had moved on main.
+        const recent = Array.from({ length: 74 }, (_, i) => commit(`c${i}`));
+        provider.listCommitsResult = historyOf({
+          '@main': [...recent, commit('side', ['fork']), commit('move', ['fork']), commit('fork')],
+          'old.ts@main': [commit('side', ['fork']), commit('move', ['fork']), commit('fork')],
+        });
+        provider.commitFilesResult = changing({
+          c0: ['src/deep/main.ts'],
+          side: ['old.ts'],
+          move: ['old.ts > src/deep/main.ts'],
+          fork: ['old.ts'],
+        });
+
+        await store.computeCoChange();
+
+        const { history, hotspots } = store.coChange()!;
+        expect(history.scope).toMatchObject({ limit: 75, commits: 75, complete: false });
+        expect(hotspots.map((h) => [h.path, h.metric.revisions])).toEqual([
+          ['src/deep/main.ts', 2],
+        ]);
+      });
+
+      it('asks for no more commits when every file is accounted for', async () => {
+        provider.listCommitsResult = () => Promise.resolve([commit('c2', ['c1']), commit('c1')]);
+        provider.commitFilesResult = (sha) =>
+          Promise.resolve([
+            { path: 'gone.ts', status: sha === 'c2' ? 'removed' : 'modified' },
+            { path: 'README.md', status: 'modified' },
+          ]);
+
+        await store.computeCoChange();
+
+        expect(provider.listCommitsCalls).toHaveLength(1);
+      });
+
+      it('leaves such a file under its old name when the lookup fails', async () => {
+        const list = historyOf({ 'README.md@main': [commit('c1')] });
+        provider.listCommitsResult = () =>
+          provider.listCommitsCalls.at(-1)!.path === 'old.ts'
+            ? Promise.reject(new RepoProviderError('rate limit exhausted', 'rate-limited'))
+            : list();
+        provider.commitFilesResult = changing({ c1: ['README.md', 'old.ts'] });
+
+        await store.computeCoChangeFor('README.md');
+
+        const state = store.coupleFocus()!;
+        expect(state.status).toBe('ready');
+        expect(state.incomplete).toBeUndefined(); // the file's history itself was read whole
+        expect(relatedFiles(state.result, 'README.md').map((r) => r.path)).toEqual(['old.ts']);
+      });
+    });
+
+    describe('people', () => {
+      const by = (sha: string, authorName: string, authorEmail: string | null = null) => ({
+        ...commit(sha),
+        authorName,
+        authorEmail,
+      });
+      const names = (): string[] => store.coChange()!.teamGraph.developers.map((d) => d.name);
+
+      it('lists a person once, whatever their commits call them, and in every tab', async () => {
+        provider.listCommitsResult = () =>
+          Promise.resolve([by('c3', 'Timon'), by('c2', 'timon'), by('c1', 'Timon')]);
+        provider.commitFilesResult = changing({
+          c3: ['README.md'],
+          c2: ['README.md'],
+          c1: ['src/deep/main.ts'],
+        });
+
+        await store.computeCoChange();
+
+        const { knowledge, hotspots } = store.coChange()!;
+        expect(names()).toEqual(['Timon']);
+        expect(knowledge.authors.map((a) => [a.name, a.commits])).toEqual([['Timon', 3]]);
+        expect(hotspots.map((h) => h.metric.authors)).toEqual([1, 1]);
+      });
+
+      it('follows the .mailmap of the repository', async () => {
+        const mailmap: TreeEntry = { path: '.mailmap', name: '.mailmap', kind: 'file', sha: 'mm' };
+        provider.treeResult = () =>
+          Promise.resolve({ entries: [...entries, mailmap], truncated: false });
+        provider.fileResult = (entry) =>
+          Promise.resolve({
+            kind: 'text',
+            path: entry.path,
+            sha: entry.sha,
+            size: 0,
+            text: 'Timon Krebs <timon@x.io> <tsharp@old.io>\n',
+          });
+        await store.loadRepo({ ...slug, repo: 'mapped' });
+        provider.listCommitsResult = () =>
+          Promise.resolve([by('c2', 'timon', 'timon@x.io'), by('c1', 'tsharp', 'tsharp@old.io')]);
+        provider.commitFilesResult = changing({ c2: ['README.md'], c1: ['README.md'] });
+
+        await store.computeCoChange();
+
+        expect(names()).toEqual(['Timon Krebs']);
+        expect(provider.fileCalls).toEqual(['.mailmap']); // once, although everything needs it
+      });
+
+      it('goes by the whole log of a local repository, however little is analysed', async () => {
+        provider.id = 'local';
+        await store.loadRepo({ ...slug, provider: 'local' });
+        // Only commits from before the 75 analysed ones tie both names to one address.
+        const recent = Array.from({ length: 75 }, (_, i) =>
+          i % 2 ? by(`c${i}`, 'Timon', 'new@x.io') : by(`c${i}`, 'tsharp', 'old@x.io'),
+        );
+        const older = Array.from({ length: 5 }, (_, i) => by(`o${i}`, 'Timon', 'old@x.io'));
+        provider.listCommitsResult = pagedCommits([...recent, ...older]);
+        provider.commitFilesResult = () =>
+          Promise.resolve([{ path: 'README.md', status: 'modified' }]);
+
+        await store.computeCoChange();
+
+        expect(store.coChange()!.history.scope.commits).toBe(75);
+        expect(names()).toEqual(['Timon']);
+
+        provider.listCommitsCalls = [];
+        store.clearCoChange();
+        await store.computeCoChange();
+        expect(provider.listCommitsCalls).toHaveLength(1); // the log is read for them once
+      });
+
+      it('spends no requests on telling the people of a hosted repository apart', async () => {
+        provider.listCommitsResult = pagedCommits(
+          Array.from({ length: 150 }, (_, i) => by(`c${i}`, 'Timon')),
+        );
+
+        await store.computeCoChange();
+
+        expect(provider.listCommitsCalls).toHaveLength(1);
+      });
+
+      it('brings a finished overview up to date when an older commit joins two names', async () => {
+        provider.listCommitsResult = historyOf({
+          '@main': [by('c3', 'Timon', 'new@x.io'), by('c2', 'tsharp', 'old@x.io')],
+          'README.md@main': [by('c0', 'Timon', 'old@x.io')], // the missing link
+        });
+        provider.commitFilesResult = changing({ c3: ['README.md'], c2: ['README.md'] });
+
+        await store.computeCoChange();
+        expect(names()).toEqual(['Timon', 'tsharp']);
+
+        await store.computeCoChangeFor('README.md');
+        await vi.waitFor(() => expect(names()).toHaveLength(1));
+        expect(store.coChange()?.status).toBe('ready');
+      });
     });
   });
 
@@ -2631,9 +2911,49 @@ describe('RepoStore', () => {
       expect(report.trackedLines).toBe(5);
       // "% of code by author" counts only the lines alive today.
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 2, share: 2 / 3 },
-        { author: 'Bob', lines: 1, share: 1 / 3 },
+        { id: 'ada', name: 'Ada', lines: 2, share: 2 / 3 },
+        { id: 'bob', name: 'Bob', lines: 1, share: 1 / 3 },
       ]);
+    });
+
+    it('walks the mainline, and says how many commits the whole history has', async () => {
+      const dated = (sha: string, day: number, parents: string[] = []): CommitInfo => ({
+        ...commit(sha, parents),
+        authoredAt: new Date(Date.UTC(2024, 0, day)).toISOString(),
+      });
+      provider.listCommitsResult = () =>
+        Promise.resolve([
+          dated('merge', 4, ['c1', 's2']),
+          dated('s2', 3, ['s1']),
+          dated('s1', 2, ['c1']),
+          dated('c1', 1),
+        ]);
+      await store.loadRepo(slug);
+
+      await store.computeSurvival();
+
+      expect(store.survival()).toMatchObject({ status: 'ready', read: 4, total: 2, scanned: 2 });
+    });
+
+    it('adds up the lines of a person whose names a later commit joins', async () => {
+      scriptSurvivalHistory(); // Ada: 2 lines, Bob: 1
+      await store.loadRepo(slug);
+      await store.computeSurvival();
+      expect(store.survival()!.report.authors).toHaveLength(2);
+
+      const link = (sha: string, authorName: string): CommitInfo => ({
+        ...commit(sha),
+        authorName,
+        authorEmail: 'ada@x.io',
+      });
+      provider.listCommitsResult = () => Promise.resolve([link('x1', 'Ada'), link('x2', 'Bob')]);
+      await store.openFile('README.md');
+      await store.loadHistory('README.md');
+
+      const { status, report } = store.survival()!;
+      expect(status).toBe('ready');
+      expect(report.authors).toMatchObject([{ lines: 3, share: 1 }]);
+      expect(store.fileMetrics().get('README.md')?.authors).toBe(1);
     });
 
     it('clears the survival analysis on demand', async () => {
@@ -2798,8 +3118,8 @@ describe('RepoStore', () => {
       expect(report.aliveLines).toBe(4); // a.txt (Ada) + b.txt (Bob), 2 lines each
       // The copy's lines are Bob's new births, not inherited from Ada.
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 2, share: 0.5 },
-        { author: 'Bob', lines: 2, share: 0.5 },
+        { id: 'ada', name: 'Ada', lines: 2, share: 0.5 },
+        { id: 'bob', name: 'Bob', lines: 2, share: 0.5 },
       ]);
     });
 
@@ -2958,8 +3278,8 @@ describe('RepoStore', () => {
       expect(report.curve.deaths).toBe(0); // the rename carried A1/A2; nothing died
       expect(report.aliveLines).toBe(3); // A1, A2 (now in b.txt) + X (new a.txt)
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 2, share: 2 / 3 }, // A1, A2 keep Ada's authorship
-        { author: 'Bob', lines: 1, share: 1 / 3 }, // X is Bob's new line
+        { id: 'ada', name: 'Ada', lines: 2, share: 2 / 3 }, // A1, A2 keep Ada's authorship
+        { id: 'bob', name: 'Bob', lines: 1, share: 1 / 3 }, // X is Bob's new line
       ]);
     });
 
@@ -3053,8 +3373,8 @@ describe('RepoStore', () => {
       expect(report.aliveLines).toBe(2); // L1 (Ada) + L2x (Bob)
       expect(report.curve.deaths).toBe(1); // L2 (Ada) was replaced
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 1, share: 0.5 },
-        { author: 'Bob', lines: 1, share: 0.5 },
+        { id: 'ada', name: 'Ada', lines: 1, share: 0.5 },
+        { id: 'bob', name: 'Bob', lines: 1, share: 0.5 },
       ]);
       // The whole history was reconstructed from the patches — zero blob fetches.
       expect(provider.fileAtRefCalls).toEqual([]);
@@ -3143,7 +3463,7 @@ describe('RepoStore', () => {
       // The two lines moved to b.txt, keeping Ada's authorship — not killed + reborn under Bob.
       expect(report.curve.deaths).toBe(0);
       expect(report.aliveLines).toBe(2);
-      expect(report.authors).toEqual([{ author: 'Ada', lines: 2, share: 1 }]);
+      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
     });
 
     it('detects a rename that also edits the file, by content similarity', async () => {
@@ -3198,8 +3518,8 @@ describe('RepoStore', () => {
       expect(report.curve.deaths).toBe(1);
       expect(report.aliveLines).toBe(3);
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 2, share: 2 / 3 },
-        { author: 'Bob', lines: 1, share: 1 / 3 },
+        { id: 'ada', name: 'Ada', lines: 2, share: 2 / 3 },
+        { id: 'bob', name: 'Bob', lines: 1, share: 1 / 3 },
       ]);
     });
 
@@ -3281,8 +3601,8 @@ describe('RepoStore', () => {
       expect(report.curve.deaths).toBe(0);
       expect(report.aliveLines).toBe(4);
       expect(report.authors).toEqual([
-        { author: 'Ada', lines: 2, share: 0.5 },
-        { author: 'Bob', lines: 2, share: 0.5 },
+        { id: 'ada', name: 'Ada', lines: 2, share: 0.5 },
+        { id: 'bob', name: 'Bob', lines: 2, share: 0.5 },
       ]);
     });
 
@@ -3321,7 +3641,7 @@ describe('RepoStore', () => {
       // Both identical moves are recognised — nothing dies, all four lines stay Ada's.
       expect(report.curve.deaths).toBe(0);
       expect(report.aliveLines).toBe(4);
-      expect(report.authors).toEqual([{ author: 'Ada', lines: 4, share: 1 }]);
+      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 4, share: 1 }]);
     });
 
     it('carries a rename that overwrites an existing file (git mv -f)', async () => {
@@ -3358,7 +3678,7 @@ describe('RepoStore', () => {
       // two original lines are retired as overwritten.
       expect(report.curve.deaths).toBe(2);
       expect(report.aliveLines).toBe(2);
-      expect(report.authors).toEqual([{ author: 'Ada', lines: 2, share: 1 }]);
+      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
     });
 
     it('does not treat a content-less modification as an overwrite rename', async () => {
@@ -3391,7 +3711,7 @@ describe('RepoStore', () => {
       // so Ada keeps it — the deletion must not steal b.txt's age/author.
       expect(report.curve.deaths).toBe(2);
       expect(report.aliveLines).toBe(2);
-      expect(report.authors).toEqual([{ author: 'Ada', lines: 2, share: 1 }]);
+      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
     });
 
     it('censors a tracked file moved into an ignored path (local split)', async () => {

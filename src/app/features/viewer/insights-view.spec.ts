@@ -2,226 +2,162 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { CoChangeState, SurvivalState } from '../../core/store/repo-store';
-import { computeCoChange } from '../../core/util/co-change';
-import { computeHotspots } from '../../core/util/hotspots';
-import { computeKnowledgeRisk } from '../../core/util/knowledge';
+import { aggregateInsights } from '../../core/util/analysis';
+import { HistoryScope, buildHistory } from '../../core/util/history-dataset';
+import { resolveAuthors } from '../../core/util/identity';
 import { CohortBucket, LineLifetime, summarizeSurvival } from '../../core/util/survival';
-import { EMPTY_TEAM_GRAPH, computeTeamGraph } from '../../core/util/team-graph';
 import { InsightsView } from './insights-view';
 
 const DAY_MS = 86_400_000;
 const NOW = Date.parse('2026-06-14T00:00:00Z');
 const iso = (daysAgo: number): string => new Date(NOW - daysAgo * DAY_MS).toISOString();
-/** An empty knowledge model, for fixtures whose tests don't touch the tab. */
-const EMPTY_KNOWLEDGE = computeKnowledgeRisk([], new Map());
 
-const COMMITS = [
-  { sha: 'c1', files: ['src/auth.ts', 'src/session.ts'] },
-  { sha: 'c2', files: ['src/auth.ts', 'src/session.ts'] },
-  { sha: 'c3', files: ['src/auth.ts', 'README.md'] },
+/** A commit of a made-up history; whatever is left out does not matter to the test. */
+interface Change {
+  readonly files: readonly string[];
+  readonly by?: string;
+  readonly email?: string;
+  /** Author date (ISO). */
+  readonly at?: string;
+  readonly deletions?: number;
+}
+
+interface Analysis extends Partial<Pick<CoChangeState, 'status' | 'message' | 'incomplete'>> {
+  /** What the walk covered: 75 commits at most and all there are, unless stated. */
+  readonly scope?: Partial<HistoryScope>;
+  /** The files in the tree with their sizes in bytes; all changed files at 100 otherwise. */
+  readonly sizes?: Readonly<Record<string, number>>;
+  readonly minSupport?: number;
+}
+
+/**
+ * What the store publishes for `changes` (newest first). They go through the
+ * same dataset and the same analyses as a real walk, so a fixture cannot state
+ * numbers that no repository would produce.
+ */
+function analysed(changes: readonly Change[], analysis: Analysis = {}): CoChangeState {
+  const { scope, sizes, minSupport, ...rest } = analysis;
+  const commits = changes.map(({ files, by = 'Ada', email, at, deletions }, i) => ({
+    commit: {
+      sha: `c${i}`,
+      message: '',
+      summary: '',
+      authorName: by,
+      authorEmail: email ?? null,
+      authoredAt: at ?? iso(i),
+      htmlUrl: '',
+      parentShas: [],
+    },
+    changes: files.map((path, f) => ({
+      path,
+      status: 'modified',
+      deletions: f === 0 ? deletions : undefined,
+    })),
+  }));
+  const { focus, limit = 75, complete = true, mergesSkipped = 0, ...counts } = scope ?? {};
+  const dataset = buildHistory(
+    { commits, focus, limit, complete, mergesSkipped },
+    {
+      authors: resolveAuthors(commits.map(({ commit }) => commit)),
+      exists: () => true,
+      isGenerated: () => false,
+    },
+  );
+  const history = { ...dataset, scope: { ...dataset.scope, ...counts } };
+  const changed = changes.flatMap(({ files }) =>
+    files.map((file): [string, number] => [file, 100]),
+  );
+  return {
+    status: 'ready',
+    history,
+    ...aggregateInsights({
+      history,
+      sizes: new Map(sizes ? Object.entries(sizes) : changed),
+      minSupport,
+    }),
+    ...rest,
+  };
+}
+
+const times = <T>(count: number, item: T): T[] => Array.from({ length: count }, () => item);
+
+const COUPLED: readonly Change[] = [
+  { files: ['src/auth.ts', 'src/session.ts'] },
+  { files: ['src/auth.ts', 'src/session.ts'] },
+  { files: ['src/auth.ts', 'README.md'] },
 ];
-const HOTSPOTS = computeHotspots(
-  [
-    { authorName: 'Ada', authoredAt: '2026-06-13T00:00:00Z', files: ['src/hot.ts'] },
-    { authorName: 'Ada', authoredAt: '2026-06-12T00:00:00Z', files: ['src/hot.ts'] },
-  ],
-  new Map([['src/hot.ts', 500]]),
-  { now: Date.parse('2026-06-14T00:00:00Z') },
-);
-const OVERVIEW: CoChangeState = {
-  status: 'ready',
-  target: 75,
-  scanned: 3,
-  result: computeCoChange(COMMITS),
-  hotspots: HOTSPOTS,
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const OVERVIEW = analysed([{ files: ['src/hot.ts'] }, { files: ['src/hot.ts'] }, ...COUPLED]);
 // A hotspot whose file is absent from the current tree → size 0. squarify
 // drops non-positive weights, so without the clamp it would list but not tile.
-const ZERO_SIZED: CoChangeState = {
-  status: 'ready',
-  target: 75,
-  scanned: 2,
-  result: computeCoChange([]),
-  hotspots: computeHotspots(
-    [
-      { authorName: 'Ada', authoredAt: '2026-06-13T00:00:00Z', files: ['gone.ts'] },
-      { authorName: 'Ada', authoredAt: '2026-06-12T00:00:00Z', files: ['gone.ts'] },
-    ],
-    new Map(), // gone.ts isn't in the tree → size 0
-    { now: Date.parse('2026-06-14T00:00:00Z') },
-  ),
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const ZERO_SIZED = analysed(times(2, { files: ['gone.ts'] }), { sizes: {} });
 // Three differently-sized hotspots, to exercise the size-filter slider.
-const SIZED: CoChangeState = {
-  status: 'ready',
-  target: 75,
-  scanned: 2,
-  result: computeCoChange([]),
-  hotspots: computeHotspots(
-    [
-      {
-        authorName: 'Ada',
-        authoredAt: '2026-06-13T00:00:00Z',
-        files: ['src/tiny.ts', 'src/mid.ts', 'src/huge.ts'],
-      },
-      {
-        authorName: 'Ada',
-        authoredAt: '2026-06-12T00:00:00Z',
-        files: ['src/tiny.ts', 'src/mid.ts', 'src/huge.ts'],
-      },
-    ],
-    new Map([
-      ['src/tiny.ts', 100],
-      ['src/mid.ts', 3000],
-      ['src/huge.ts', 80000],
-    ]),
-    { now: NOW },
-  ),
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const SIZED = analysed(times(2, { files: ['src/tiny.ts', 'src/mid.ts', 'src/huge.ts'] }), {
+  sizes: { 'src/tiny.ts': 100, 'src/mid.ts': 3000, 'src/huge.ts': 80000 },
+});
 // A single file's full-history coupling — driven through the `focus` input.
-const FOCUSED: CoChangeState = {
-  status: 'ready',
-  focus: 'src/auth.ts',
-  scanned: 3,
-  target: 400,
-  result: computeCoChange(COMMITS, { minSupport: 1 }),
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
-const COLLIDING: CoChangeState = {
-  status: 'ready',
-  scanned: 2,
-  target: 75,
-  result: computeCoChange([
-    { sha: 'd1', files: ['src/a/index.ts', 'src/b/index.ts'] },
-    { sha: 'd2', files: ['src/a/index.ts', 'src/b/index.ts'] },
-  ]),
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const FOCUSED = analysed(COUPLED, {
+  scope: { focus: 'src/auth.ts', limit: 400 },
+  minSupport: 1,
+});
+const COLLIDING = analysed(times(2, { files: ['src/a/index.ts', 'src/b/index.ts'] }));
 // A 4-file clique → forms a cluster (≥ 3 files) for the graph.
-const CLUSTERED: CoChangeState = {
-  status: 'ready',
-  scanned: 2,
-  target: 75,
-  result: computeCoChange([
-    { sha: 'k1', files: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'] },
-    { sha: 'k2', files: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'] },
-  ]),
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const CLUSTERED = analysed(times(2, { files: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'] }));
 // Two folders that always change together → module coupling at the auto depth.
-const MODULES_COMMITS = [
-  { sha: 'p1', files: ['src/auth/login.ts', 'src/ui/button.ts'] },
-  { sha: 'p2', files: ['src/auth/login.ts', 'src/ui/button.ts'] },
-];
-const MODULES: CoChangeState = {
-  status: 'ready',
-  scanned: 2,
-  target: 75,
-  result: computeCoChange(MODULES_COMMITS),
-  commits: MODULES_COMMITS,
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const MODULES = analysed(times(2, { files: ['src/auth/login.ts', 'src/ui/button.ts'] }));
 // Three folders forming a clique → a module cluster (≥ 3) for the graph.
-const MODULE_CLUSTER_COMMITS = [
-  { sha: 'q1', files: ['api/a.ts', 'web/b.ts', 'db/c.ts'] },
-  { sha: 'q2', files: ['api/a.ts', 'web/b.ts', 'db/c.ts'] },
-];
-const MODULE_CLUSTER: CoChangeState = {
-  status: 'ready',
-  scanned: 2,
-  target: 75,
-  result: computeCoChange(MODULE_CLUSTER_COMMITS),
-  commits: MODULE_CLUSTER_COMMITS,
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
+const MODULE_CLUSTER = analysed(times(2, { files: ['api/a.ts', 'web/b.ts', 'db/c.ts'] }));
 // Two folders that always change together, but via *different* files each time
 // → no file pair clears minSupport, yet module coupling exists.
-const MODULE_ONLY_COMMITS = [
-  { sha: 'r1', files: ['auth/a.ts', 'ui/x.ts'] },
-  { sha: 'r2', files: ['auth/b.ts', 'ui/y.ts'] },
-];
-const MODULE_ONLY: CoChangeState = {
-  status: 'ready',
-  scanned: 2,
-  target: 75,
-  result: computeCoChange(MODULE_ONLY_COMMITS),
-  commits: MODULE_ONLY_COMMITS,
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: EMPTY_KNOWLEDGE,
-};
-// Ada & Bo share auth.ts/session.ts (a connected pair); Cy only ever touches
-// db.ts alone — a silo. Drives the Team tab.
-const TEAM: CoChangeState = {
-  status: 'ready',
-  scanned: 5,
-  target: 75,
-  result: computeCoChange([]),
-  hotspots: [],
-  teamGraph: computeTeamGraph([
-    { authorName: 'Ada', files: ['src/auth.ts', 'src/session.ts'] },
-    { authorName: 'Bo', files: ['src/auth.ts', 'src/session.ts'] },
-    { authorName: 'Ada', files: ['src/auth.ts'] },
-    { authorName: 'Cy', files: ['src/db.ts'] },
-    { authorName: 'Cy', files: ['src/db.ts'] },
-  ]),
-  knowledge: EMPTY_KNOWLEDGE,
-};
-
+const MODULE_ONLY = analysed([
+  { files: ['auth/a.ts', 'ui/x.ts'] },
+  { files: ['auth/b.ts', 'ui/y.ts'] },
+]);
+// Ada & Bo share auth.ts/session.ts (a connected pair), though not within
+// living memory; Cy only ever touches db.ts alone — a silo.
+const TEAM = analysed([
+  { by: 'Cy', files: ['src/db.ts'] },
+  { by: 'Cy', files: ['src/db.ts'] },
+  { by: 'Ada', files: ['src/auth.ts', 'src/session.ts'], at: '1990-01-01T00:00:00Z' },
+  { by: 'Bo', files: ['src/auth.ts', 'src/session.ts'], at: '1980-01-01T00:00:00Z' },
+  { by: 'Ada', files: ['src/auth.ts'], at: '1970-01-01T00:00:00Z' },
+]);
 // Two files: one orphaned (sole author long gone), one freshly co-owned.
-const KNOWLEDGE: CoChangeState = {
-  status: 'ready',
-  scanned: 4,
-  target: 75,
-  result: computeCoChange([]),
-  hotspots: [],
-  teamGraph: EMPTY_TEAM_GRAPH,
-  knowledge: computeKnowledgeRisk(
-    [
-      { authorName: 'Gone', authoredAt: iso(220), files: ['src/legacy.ts'] },
-      { authorName: 'Gone', authoredAt: iso(240), files: ['src/legacy.ts'] },
-      { authorName: 'Ada', authoredAt: iso(2), files: ['src/fresh.ts'] },
-      { authorName: 'Linus', authoredAt: iso(4), files: ['src/fresh.ts'] },
-    ],
-    new Map([
-      ['src/legacy.ts', 800],
-      ['src/fresh.ts', 400],
-    ]),
-    { now: NOW, partial: true },
-  ),
-};
+const KNOWLEDGE = analysed(
+  [
+    { by: 'Ada', at: iso(2), files: ['src/fresh.ts'] },
+    { by: 'Linus', at: iso(4), files: ['src/fresh.ts'] },
+    { by: 'Gone', at: iso(220), files: ['src/legacy.ts'] },
+    { by: 'Gone', at: iso(240), files: ['src/legacy.ts'] },
+  ],
+  { scope: { complete: false }, sizes: { 'src/legacy.ts': 800, 'src/fresh.ts': 400 } },
+);
+// A walk that stopped at its limit, with three commits that say nothing about files.
+const SWEEP = Array.from({ length: 30 }, (_, i) => `sweep/${i}.ts`);
+const CAPPED = analysed(
+  [
+    ...times(72, { files: ['src/hot.ts', 'src/auth.ts'] }),
+    ...times(2, { files: SWEEP }),
+    { files: [] },
+  ],
+  { scope: { complete: false, mergesSkipped: 4 } },
+);
 
 // A lifetime table with survivors (2020 + 2024 cohorts) and two deaths, so the
 // Age tab has cohorts, authorship and a Kaplan–Meier curve to draw.
 const SURVIVAL_NOW = Date.UTC(2026, 0, 1);
 const LIFETIMES: LineLifetime[] = [
-  { bornAt: Date.UTC(2020, 0, 1), diedAt: null, author: 'Ada' },
-  { bornAt: Date.UTC(2020, 0, 1), diedAt: null, author: 'Ada' },
-  { bornAt: Date.UTC(2024, 0, 1), diedAt: null, author: 'Bob' },
-  { bornAt: Date.UTC(2019, 0, 1), diedAt: Date.UTC(2021, 0, 1), author: 'Ada' },
-  { bornAt: Date.UTC(2019, 0, 1), diedAt: Date.UTC(2025, 0, 1), author: 'Bob' },
+  { bornAt: Date.UTC(2020, 0, 1), diedAt: null, author: { authorName: 'Ada' } },
+  { bornAt: Date.UTC(2020, 0, 1), diedAt: null, author: { authorName: 'Ada' } },
+  { bornAt: Date.UTC(2024, 0, 1), diedAt: null, author: { authorName: 'Bob' } },
+  { bornAt: Date.UTC(2019, 0, 1), diedAt: Date.UTC(2021, 0, 1), author: { authorName: 'Ada' } },
+  { bornAt: Date.UTC(2019, 0, 1), diedAt: Date.UTC(2025, 0, 1), author: { authorName: 'Bob' } },
 ];
 const SURVIVAL: SurvivalState = {
   status: 'ready',
   scanned: 12,
   total: 12,
-  report: summarizeSurvival(LIFETIMES, { now: SURVIVAL_NOW }),
+  read: 12,
+  report: summarizeSurvival(LIFETIMES, resolveAuthors([]), { now: SURVIVAL_NOW }),
 };
 
 describe('InsightsView', () => {
@@ -279,6 +215,25 @@ describe('InsightsView', () => {
     el!.click();
   }
 
+  /** What the header says the figures on screen are based on. */
+  function covers(): string {
+    const label = fixture.nativeElement.querySelector('[aria-label="Commits analysed"]');
+    return (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** The tooltip behind one statement in {@link covers}. */
+  function why(statement: string): string {
+    const parts = fixture.nativeElement.querySelectorAll('[aria-label="Commits analysed"] [title]');
+    return Array.from(parts as NodeListOf<HTMLElement>)
+      .find((part) => part.textContent?.trim() === statement)!
+      .getAttribute('title')!;
+  }
+
+  async function openTab(label: string): Promise<void> {
+    button(label)!.click();
+    await fixture.whenStable();
+  }
+
   /** Moves a range slider (found by aria-label) to a value. */
   function drag(ariaLabel: string, value: number): void {
     const input = fixture.nativeElement.querySelector(
@@ -299,22 +254,24 @@ describe('InsightsView', () => {
   }
 
   it('renders partial insights with a notice when the walk was cut short', async () => {
-    await setState({
-      status: 'ready',
-      scanned: 2,
-      target: 75,
-      result: computeCoChange(COMMITS),
-      hotspots: HOTSPOTS,
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-      incomplete: "GitHub's unauthenticated API rate limit (60 requests/hour per IP) is exhausted.",
-    });
+    await setState(
+      analysed(COUPLED, {
+        scope: { complete: false },
+        incomplete:
+          "GitHub's unauthenticated API rate limit (60 requests/hour per IP) is exhausted.",
+      }),
+    );
 
     const t = text();
     expect(t).toContain('partial insights'); // the non-blocking notice
     expect(t).toContain('rate limit'); // carries the provider's reason
     // The hotspot treemap still renders from the partial data.
     expect(fixture.nativeElement.querySelector('svg rect')).not.toBeNull();
+
+    // Loading everything would only run into the same wall.
+    expect(button('Load all')).toBeUndefined();
+    await openTab('Bus factor');
+    expect(text()).toContain('Based on the last 3 commits, up to where the analysis stopped.');
   });
 
   it('prompts when there is no result yet, and emits from both buttons', () => {
@@ -325,28 +282,11 @@ describe('InsightsView', () => {
     expect(loadedAll).toBe(1);
   });
 
-  it('reports progress against the state target, and surfaces a ready message', async () => {
-    await setState({
-      status: 'computing',
-      scanned: 10,
-      target: 50,
-      result: computeCoChange([]),
-      hotspots: [],
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-    });
-    expect(text()).toContain('10/50');
+  it('reports progress against the commit limit, and surfaces a ready message', async () => {
+    await setState(analysed([], { status: 'computing', scope: { commits: 10, limit: 50 } }));
+    expect(covers()).toBe('10/50 commits…');
 
-    await setState({
-      status: 'ready',
-      scanned: 0,
-      target: 75,
-      result: computeCoChange([]),
-      hotspots: [],
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-      message: 'No commit history found.',
-    });
+    await setState(analysed([], { message: 'No commit history found.' }));
     expect(text()).toContain('No commit history found.');
     expect(text()).not.toContain('No file activity');
   });
@@ -372,7 +312,7 @@ describe('InsightsView', () => {
     expect(local.componentInstance.tab()).toBe('knowledge');
 
     // A focus picked after creation is a real coupling action — switch.
-    local.componentRef.setInput('focus', { ...FOCUSED, focus: 'src/ui.ts' });
+    local.componentRef.setInput('focus', analysed(COUPLED, { scope: { focus: 'src/ui.ts' } }));
     await local.whenStable();
     expect(local.componentInstance.tab()).toBe('coupling');
   });
@@ -439,7 +379,7 @@ describe('InsightsView', () => {
 
     // A later result with too few files to filter hides the slider — the stale
     // limit must not keep dropping the lone file with no control to restore it.
-    await setState(OVERVIEW);
+    await setState(analysed([{ files: ['src/hot.ts'] }]));
     expect(fixture.nativeElement.querySelector('input[aria-label="Maximum file size"]')).toBeNull();
     expect(text()).toContain('hot.ts');
   });
@@ -568,20 +508,7 @@ describe('InsightsView', () => {
 
   it('ignores root-level files in module coupling', async () => {
     // Manifests ride along with every commit; they must not become a module.
-    const commits = [
-      { sha: 'n1', files: ['package.json', 'auth/a.ts', 'ui/x.ts'] },
-      { sha: 'n2', files: ['package.json', 'auth/a.ts', 'ui/x.ts'] },
-    ];
-    await setState({
-      status: 'ready',
-      scanned: 2,
-      target: 75,
-      result: computeCoChange(commits),
-      commits,
-      hotspots: [],
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-    });
+    await setState(analysed(times(2, { files: ['package.json', 'auth/a.ts', 'ui/x.ts'] })));
     button('Coupling')!.click();
     await fixture.whenStable();
     button('Modules')!.click();
@@ -622,9 +549,10 @@ describe('InsightsView', () => {
     expect(t).toContain('legacy.ts');
     expect(t).toContain('Gone'); // the departed primary expert, named
     expect(t).toContain('gone'); // the "gone <when>" badge
-    expect(t).toContain('complete turnover picture'); // partial-walk hint
+    // The walk was capped, and the tab says so.
+    expect(t).toContain('last 4 commits — load all commits for the complete picture');
     expect(t).toContain('orphaned'); // the ranked-list column header
-    expect(t).toContain('authored knowledge has gone quiet'); // departed-knowledge headline
+    expect(t).toContain('of authored knowledge is held by people who have gone quiet');
     expect(t).toContain('known to only one person'); // bus-factor callout (legacy.ts)
     expect(t).toContain('Knowledge holders'); // the contributor breakdown
 
@@ -634,6 +562,20 @@ describe('InsightsView', () => {
     ) as HTMLButtonElement;
     open.click();
     expect(opened).toContain('src/legacy.ts');
+  });
+
+  it('gives those gone quiet the share the list below adds up to', async () => {
+    await setState(
+      analysed([
+        ...times(9, { by: 'Timon', files: ['src/a.ts'] }),
+        { by: 'Steven', at: iso(900), files: ['src/b.ts'] },
+      ]),
+    );
+    await openTab('Knowledge');
+
+    // One old commit weighs next to nothing by now, which is not the same as nothing.
+    expect(text()).toContain('<1% of authored knowledge is held by people who have gone quiet');
+    expect(text()).toMatch(/Knowledge holders Timon ?>99% ?Steven ?gone [^%]+?<1%/);
   });
 
   it('cross-highlights the list row and the quadrant dot, both directions', async () => {
@@ -750,7 +692,7 @@ describe('InsightsView', () => {
 
     const t = text();
     expect(t).toContain('3 developers');
-    expect(t).toContain('1 ties');
+    expect(t).toMatch(/\b1 tie\b/);
     expect(t).toContain('Most connected');
     expect(t).toContain('Working in isolation');
     expect(t).toContain('Cy'); // listed beneath the graph, not drawn in it
@@ -808,8 +750,8 @@ describe('InsightsView', () => {
     // The Ada–Bo tie is drawn at the default blend…
     expect(fixture.nativeElement.querySelector('svg line')).not.toBeNull();
 
-    // …and TEAM has no commit dates, so fully weighted toward recent the tie is
-    // faded to 0% — but it is de-emphasised, not removed.
+    // …and dates from decades ago, so fully weighted toward recent it fades to
+    // next to nothing — but it is de-emphasised, not removed.
     drag('Temporal weighting', 100);
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('svg line')).not.toBeNull();
@@ -904,7 +846,10 @@ describe('InsightsView', () => {
       fixture.componentRef.setInput('cohortBucket', 'month');
       fixture.componentRef.setInput('survival', {
         ...SURVIVAL,
-        report: summarizeSurvival(LIFETIMES, { now: SURVIVAL_NOW, bucket: 'month' }),
+        report: summarizeSurvival(LIFETIMES, resolveAuthors([]), {
+          now: SURVIVAL_NOW,
+          bucket: 'month',
+        }),
       });
       await fixture.whenStable();
       // The chart and legend now reflect monthly cohorts.
@@ -917,11 +862,35 @@ describe('InsightsView', () => {
         status: 'computing',
         scanned: 40,
         total: 100,
-        report: summarizeSurvival([], { now: SURVIVAL_NOW }),
+        read: 120,
+        report: summarizeSurvival([], resolveAuthors([]), { now: SURVIVAL_NOW }),
       });
       button('Age')!.click();
       await fixture.whenStable();
       expect(text()).toContain('Walking the full history');
+      expect(covers()).toContain('40/100 commits…');
+    });
+
+    it('accounts for the commits that reached the mainline in a merge', async () => {
+      await setSurvival({ ...SURVIVAL, read: 319, total: 291, scanned: 291 });
+      button('Age')!.click();
+      await fixture.whenStable();
+
+      expect(covers()).toContain('whole history · 319 commits · 291 on the mainline');
+      expect(why('291 on the mainline')).toContain('The other 28 commits were made on branches');
+      expect(text()).toContain('alive across the whole history of 319 commits');
+    });
+
+    it('describes its own walk, not the overview next to it', async () => {
+      await setState(CAPPED);
+      await setSurvival(SURVIVAL);
+      expect(covers()).toContain('last 75 commits');
+
+      button('Age')!.click();
+      await fixture.whenStable();
+      expect(covers()).toContain('whole history · 12 commits');
+      expect(covers()).not.toContain('75');
+      expect(button('Load all')).toBeUndefined();
     });
   });
 
@@ -951,16 +920,11 @@ describe('InsightsView', () => {
   });
 
   describe('Git Wrapped', () => {
-    const PUNCH: CoChangeState = {
-      status: 'ready',
-      scanned: 3,
-      target: 75,
-      result: computeCoChange([]),
-      hotspots: [],
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-      commitTimes: ['2024-01-03T14:00:00Z', '2024-01-03T14:20:00Z', '2024-01-01T09:00:00Z'],
-    };
+    const PUNCH = analysed([
+      { at: '2024-01-03T14:20:00Z', files: ['src/a.ts'] },
+      { at: '2024-01-03T14:00:00Z', files: ['src/a.ts'] },
+      { at: '2024-01-01T09:00:00Z', files: ['src/a.ts'] },
+    ]);
 
     it('keeps the punch card (with its grid and toggles) under the Wrapped tab', async () => {
       await setState(PUNCH);
@@ -999,7 +963,7 @@ describe('InsightsView', () => {
       button('Git Wrapped')!.click();
       await fixture.whenStable();
       // The in-progress cards render, but sharing a partial poster waits.
-      expect(text()).toContain('(in progress)');
+      expect(text()).toContain('read so far');
       expect(button('PNG')!.disabled).toBe(true);
 
       await setState(PUNCH);
@@ -1007,18 +971,12 @@ describe('InsightsView', () => {
     });
 
     it('features the top code eliminator (most lines deleted) instead of top contributor', async () => {
-      const knowledge = computeKnowledgeRisk(
-        [
-          { authorName: 'Ada', authoredAt: iso(2), files: ['a.ts'], deletions: 200 },
-          { authorName: 'Linus', authoredAt: iso(3), files: ['b.ts'], deletions: 50 },
-        ],
-        new Map([
-          ['a.ts', 100],
-          ['b.ts', 100],
+      await setState(
+        analysed([
+          { by: 'Ada', files: ['a.ts'], deletions: 200 },
+          { by: 'Linus', files: ['b.ts'], deletions: 50 },
         ]),
-        { now: NOW },
       );
-      await setState({ ...PUNCH, knowledge });
       button('Git Wrapped')!.click();
       await fixture.whenStable();
 
@@ -1042,18 +1000,7 @@ describe('InsightsView', () => {
   });
 
   describe('Surprising couplings', () => {
-    const DISTANT: CoChangeState = {
-      status: 'ready',
-      scanned: 2,
-      target: 75,
-      result: computeCoChange([
-        { sha: '1', files: ['src/auth.ts', 'test/e2e.ts'] },
-        { sha: '2', files: ['src/auth.ts', 'test/e2e.ts'] },
-      ]),
-      hotspots: [],
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-    };
+    const DISTANT = analysed(times(2, { files: ['src/auth.ts', 'test/e2e.ts'] }));
 
     it('flags strong couplings across distant folders', async () => {
       await setState(DISTANT);
@@ -1065,26 +1012,171 @@ describe('InsightsView', () => {
   });
 
   describe('Forecast', () => {
-    const RISING: CoChangeState = {
-      status: 'ready',
-      scanned: 4,
-      target: 75,
-      result: computeCoChange([]),
-      hotspots: HOTSPOTS,
-      teamGraph: EMPTY_TEAM_GRAPH,
-      knowledge: EMPTY_KNOWLEDGE,
-      forecast: {
-        files: [{ path: 'src/rising.ts', recent: 3, prior: 1, acceleration: 2 }],
-        splitAt: 0,
-        from: 0,
-        to: 0,
-      },
-    };
+    const RISING = analysed([
+      ...times(3, { files: ['src/rising.ts'] }),
+      { files: ['src/rising.ts'], at: iso(100) },
+    ]);
 
     it('lists accelerating files under the Hotspots tab', async () => {
       await setState(RISING); // hotspots is the default tab
       expect(text()).toContain('Forecast — heating up');
-      expect(text()).toContain('rising.ts');
+      expect(text()).toContain('rising.ts 1 → 3 +2');
+    });
+  });
+
+  describe('what the figures cover', () => {
+    const TABS = ['Hotspots', 'Coupling', 'Team', 'Knowledge', 'Bus factor', 'Git Wrapped'];
+
+    it('is the same statement in every tab, with the commits that do not count explained', async () => {
+      await setState(CAPPED);
+      for (const tab of TABS) {
+        await openTab(tab);
+        expect(covers()).toBe('last 75 commits · 72 in file metrics · 4 merges skipped');
+      }
+      expect(why('72 in file metrics')).toContain('2 change more than 25 files at once');
+      expect(why('72 in file metrics')).toContain('1 changes no file that is analysed');
+    });
+
+    it('is what the punch card and the Wrapped cards count, too', async () => {
+      await setState(CAPPED);
+      await openTab('Git Wrapped');
+      expect(text()).toContain('75 commits · busiest');
+      expect(text()).toContain('Commits 75 the most recent ones');
+    });
+
+    it('lists the same people in every tab, also those whose files do not count', async () => {
+      await setState(
+        analysed([
+          { by: 'Timon', files: ['src/a.ts'] },
+          { by: 'timon', files: ['src/a.ts'] },
+          { by: 'Steven', files: SWEEP },
+        ]),
+      );
+      for (const tab of ['Team', 'Knowledge', 'Bus factor']) {
+        await openTab(tab);
+        expect(text(), tab).toContain('Timon');
+        expect(text(), tab).toContain('Steven');
+        expect(text(), tab).not.toContain('timon');
+      }
+    });
+
+    it('counts bots as changes but not as people, and says so', async () => {
+      await setState(
+        analysed([
+          { by: 'Ada', files: ['src/a.ts'] },
+          { by: 'renovate[bot]', files: ['src/a.ts'] },
+        ]),
+      );
+      expect(text()).toContain('a.ts 2×');
+      await openTab('Team');
+      expect(text()).toMatch(/\b1 developer\b/);
+      expect(text()).toContain('1 bot commit not shown');
+    });
+
+    it('follows the coupling of a single file to the history of that file', async () => {
+      await setState(CAPPED);
+      await setFocus(FOCUSED); // opens the Coupling tab
+      expect(covers()).toBe('whole history · 3 commits');
+      expect(text()).toContain('across all 3 commits that touched it');
+
+      await openTab('Hotspots');
+      expect(covers()).toContain('last 75 commits');
+    });
+
+    it('offers the rest of a history that was cut off at the limit', async () => {
+      await setState(CAPPED);
+      button('Load all')!.click();
+      expect(loadedAll).toBe(1);
+
+      await setState({ ...CAPPED, status: 'computing' });
+      expect(button('Load all')).toBeUndefined();
+      await setState(OVERVIEW); // read to the end within the limit
+      expect(button('Load all')).toBeUndefined();
+    });
+  });
+
+  describe('Exports', () => {
+    /** Clicks an export button and reads the file it hands to the browser. */
+    async function download(format: 'CSV' | 'JSON'): Promise<{ name: string; content: string }> {
+      const files: { name: string; blob: Blob }[] = [];
+      let blob: Blob | undefined;
+      vi.stubGlobal(
+        'URL',
+        Object.assign(class extends URL {}, {
+          createObjectURL: (source: Blob) => ((blob = source), 'blob:test'),
+          revokeObjectURL: () => {},
+        }),
+      );
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        files.push({ name: this.download, blob: blob! });
+      });
+      try {
+        button(format)!.click();
+        await new Promise((resolve) => setTimeout(resolve)); // the URL is revoked a tick later
+      } finally {
+        click.mockRestore();
+        vi.unstubAllGlobals();
+      }
+      expect(files).toHaveLength(1);
+      return { name: files[0].name, content: await files[0].blob.text() };
+    }
+
+    beforeEach(() => fixture.componentRef.setInput('repoName', 'MemoizR'));
+
+    it('name the tab and what it covers, in the file name and in the JSON', async () => {
+      await setState(CAPPED);
+      const table = await download('CSV');
+      expect(table.name).toBe('memoizr-hotspots-last-75-commits.csv');
+      expect(table.content.split('\r\n')[1]).toMatch(/^src\/auth\.ts,/);
+
+      await openTab('Bus factor');
+      const { name, content } = await download('JSON');
+      expect(name).toBe('memoizr-busfactor-last-75-commits.json');
+      const { scope, contributors } = JSON.parse(content);
+      expect(scope).toMatchObject({
+        limit: 75,
+        complete: false,
+        commits: 75,
+        counted: 72,
+        sweeps: 2,
+        withoutFiles: 1,
+        mergesSkipped: 4,
+      });
+      expect(contributors).toMatchObject([{ name: 'Ada', commits: 75 }]);
+    });
+
+    it('name the file whose coupling is shown', async () => {
+      await setState(CAPPED);
+      await setFocus(FOCUSED);
+      const { name, content } = await download('JSON');
+      expect(name).toBe('memoizr-coupling-src-auth-ts-whole-history.json');
+      const { scope, related } = JSON.parse(content);
+      expect(scope).toMatchObject({ focus: 'src/auth.ts', commits: 3, complete: true });
+      expect(related).toHaveLength(2);
+    });
+
+    it('tell the module coupling from that of files', async () => {
+      await setState(MODULES);
+      await openTab('Coupling');
+      expect((await download('CSV')).name).toBe('memoizr-coupling-whole-history.csv');
+      await openTab('Modules');
+      expect((await download('CSV')).name).toBe('memoizr-coupling-modules-whole-history.csv');
+    });
+
+    it('state both commit counts of the code survival walk', async () => {
+      fixture.componentRef.setInput('survivalAvailable', true);
+      fixture.componentRef.setInput('survival', { ...SURVIVAL, read: 319, total: 291 });
+      await fixture.whenStable();
+      await openTab('Age');
+      const { name, content } = await download('JSON');
+      expect(name).toBe('memoizr-code-survival-whole-history.json');
+      expect(JSON.parse(content).scope).toEqual({
+        commits: 319,
+        mainlineCommits: 291,
+        complete: true,
+      });
     });
   });
 });

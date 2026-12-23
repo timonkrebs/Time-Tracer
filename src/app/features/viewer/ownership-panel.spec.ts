@@ -2,14 +2,19 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { FolderOwnershipState } from '../../core/store/repo-store';
-import { OwnedLine, summarizeOwnership } from '../../core/util/ownership';
+import { resolveAuthors } from '../../core/util/identity';
+import { OwnedLine, OwnershipSummary, summarizeOwnership } from '../../core/util/ownership';
 import { OwnershipPanel } from './ownership-panel';
 
 function line(authorName: string): OwnedLine {
   return { commit: { sha: authorName, authorName, authoredAt: '2020-01-01T00:00:00Z' } };
 }
 
-const FILE_SUMMARY = summarizeOwnership([line('Ada'), line('Ada'), line('Ada'), line('Bob')]);
+/** Everybody goes by the name in their commits. */
+const summarize = (lines: readonly OwnedLine[]): OwnershipSummary =>
+  summarizeOwnership(lines, resolveAuthors([]));
+
+const FILE_SUMMARY = summarize([line('Ada'), line('Ada'), line('Ada'), line('Bob')]);
 
 describe('OwnershipPanel', () => {
   let fixture: ComponentFixture<OwnershipPanel>;
@@ -79,10 +84,7 @@ describe('OwnershipPanel', () => {
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
     try {
-      fixture.componentRef.setInput(
-        'fileSummary',
-        summarizeOwnership([line('Ada'), line('Ada'), 'older']),
-      );
+      fixture.componentRef.setInput('fileSummary', summarize([line('Ada'), line('Ada'), 'older']));
       await fixture.whenStable();
 
       button('CSV')!.click();

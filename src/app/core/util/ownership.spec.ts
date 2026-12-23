@@ -1,4 +1,5 @@
 import { TreeEntry } from '../models';
+import { resolveAuthors } from './identity';
 import {
   OwnedLine,
   computeOwnershipRisk,
@@ -10,9 +11,12 @@ function line(authorName: string, authoredAt: string, sha = authorName + authore
   return { commit: { sha, authorName, authoredAt } };
 }
 
+/** Everybody goes by the name in their commits. */
+const PEOPLE = resolveAuthors([]);
+
 describe('summarizeOwnership', () => {
   it('returns an empty summary for no lines', () => {
-    const s = summarizeOwnership([]);
+    const s = summarizeOwnership([], PEOPLE);
     expect(s).toEqual({
       totalLines: 0,
       attributedLines: 0,
@@ -25,12 +29,15 @@ describe('summarizeOwnership', () => {
   });
 
   it('computes per-author share, sorted by lines', () => {
-    const s = summarizeOwnership([
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Ada', '2021-01-01T00:00:00Z'),
-      line('Ada', '2022-01-01T00:00:00Z'),
-      line('Bob', '2023-01-01T00:00:00Z'),
-    ]);
+    const s = summarizeOwnership(
+      [
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Ada', '2021-01-01T00:00:00Z'),
+        line('Ada', '2022-01-01T00:00:00Z'),
+        line('Bob', '2023-01-01T00:00:00Z'),
+      ],
+      PEOPLE,
+    );
     expect(s.attributedLines).toBe(4);
     expect(s.authors.map((a) => a.name)).toEqual(['Ada', 'Bob']);
     expect(s.authors[0]).toMatchObject({ name: 'Ada', lines: 3, share: 0.75 });
@@ -38,7 +45,10 @@ describe('summarizeOwnership', () => {
   });
 
   it('counts older and pending lines separately from attributed ones', () => {
-    const s = summarizeOwnership([line('Ada', '2020-01-01T00:00:00Z'), 'older', null, null]);
+    const s = summarizeOwnership(
+      [line('Ada', '2020-01-01T00:00:00Z'), 'older', null, null],
+      PEOPLE,
+    );
     expect(s.totalLines).toBe(4);
     expect(s.attributedLines).toBe(1);
     expect(s.olderLines).toBe(1);
@@ -46,34 +56,62 @@ describe('summarizeOwnership', () => {
   });
 
   it('reports a bus factor of 1 when one author owns the majority', () => {
-    const s = summarizeOwnership([
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Bob', '2020-01-01T00:00:00Z'),
-    ]);
+    const s = summarizeOwnership(
+      [
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Bob', '2020-01-01T00:00:00Z'),
+      ],
+      PEOPLE,
+    );
     expect(s.busFactor).toBe(1);
   });
 
   it('needs both authors at an even split', () => {
-    const s = summarizeOwnership([
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Ada', '2020-01-01T00:00:00Z'),
-      line('Bob', '2020-01-01T00:00:00Z'),
-      line('Bob', '2020-01-01T00:00:00Z'),
-    ]);
+    const s = summarizeOwnership(
+      [
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Ada', '2020-01-01T00:00:00Z'),
+        line('Bob', '2020-01-01T00:00:00Z'),
+        line('Bob', '2020-01-01T00:00:00Z'),
+      ],
+      PEOPLE,
+    );
     expect(s.busFactor).toBe(2);
   });
 
   it('tracks the latest commit per author and overall', () => {
-    const s = summarizeOwnership([
-      line('Ada', '2020-01-01T00:00:00Z', 'a1'),
-      line('Ada', '2024-06-01T00:00:00Z', 'a2'),
-      line('Bob', '2022-01-01T00:00:00Z', 'b1'),
-    ]);
+    const s = summarizeOwnership(
+      [
+        line('Ada', '2020-01-01T00:00:00Z', 'a1'),
+        line('Ada', '2024-06-01T00:00:00Z', 'a2'),
+        line('Bob', '2022-01-01T00:00:00Z', 'b1'),
+      ],
+      PEOPLE,
+    );
     expect(s.latest).toEqual({ authorName: 'Ada', authoredAt: '2024-06-01T00:00:00Z', sha: 'a2' });
     expect(s.authors.find((a) => a.name === 'Ada')?.lastSha).toBe('a2');
     expect(s.authors.find((a) => a.name === 'Bob')?.lastSha).toBe('b1');
+  });
+
+  it('adds up the lines a person committed under different names', () => {
+    const lines = [
+      line('timon', '2020-01-01T00:00:00Z', 't1'),
+      line('Bob', '2020-01-01T00:00:00Z', 'b1'),
+      line('Timon', '2021-01-01T00:00:00Z', 't2'),
+      line('Timon', '2021-01-01T00:00:00Z', 't2'),
+    ];
+    const s = summarizeOwnership(
+      lines,
+      resolveAuthors(lines.flatMap((owned) => (owned && owned !== 'older' ? [owned.commit] : []))),
+    );
+    expect(s.authors.map((a) => [a.id, a.name, a.lines])).toEqual([
+      ['timon', 'Timon', 3],
+      ['bob', 'Bob', 1],
+    ]);
+    expect(s.busFactor).toBe(1);
+    expect(s.latest).toMatchObject({ authorName: 'Timon', sha: 't2' });
   });
 });
 
@@ -149,6 +187,7 @@ describe('computeOwnershipRisk', () => {
         { path: 'src/big-recent.ts', lines: lines('Ada', YEAR, 50) },
         { path: 'src/small-ancient.ts', lines: lines('Gone', 10 * YEAR, 10) },
       ],
+      PEOPLE,
       { now: NOW },
     );
 
@@ -166,6 +205,7 @@ describe('computeOwnershipRisk', () => {
         { path: 'big.ts', lines: lines('Gone', 1000, 400) },
         { path: 'small.ts', lines: lines('Gone', 1000, 100) },
       ],
+      PEOPLE,
       { now: NOW },
     );
     const big = risks.find((r) => r.path === 'big.ts')!;
@@ -175,7 +215,7 @@ describe('computeOwnershipRisk', () => {
   });
 
   it('scores freshly-edited code near zero', () => {
-    const risks = computeOwnershipRisk([{ path: 'fresh.ts', lines: lines('Ada', 5, 3) }], {
+    const risks = computeOwnershipRisk([{ path: 'fresh.ts', lines: lines('Ada', 5, 3) }], PEOPLE, {
       now: NOW,
     });
     expect(risks[0].staleShare).toBeLessThan(0.02);
@@ -184,6 +224,7 @@ describe('computeOwnershipRisk', () => {
   it('names the primary line owner and when they last touched it', () => {
     const risks = computeOwnershipRisk(
       [{ path: 'x.ts', lines: [ln('Gone', 3000), ln('Gone', 3200), ln('Other', 3100)] }],
+      PEOPLE,
       { now: NOW },
     );
     expect(risks[0].owner?.name).toBe('Gone'); // 2 lines vs Other's 1
@@ -193,9 +234,8 @@ describe('computeOwnershipRisk', () => {
   it('ignores older and pending lines', () => {
     const risks = computeOwnershipRisk(
       [{ path: 'x.ts', lines: [ln('Gone', 3650), 'older', null] }],
-      {
-        now: NOW,
-      },
+      PEOPLE,
+      { now: NOW },
     );
     expect(risks[0].attributedLines).toBe(1);
   });
@@ -203,9 +243,8 @@ describe('computeOwnershipRisk', () => {
   it('skips undated blame lines instead of scoring them as ancient', () => {
     const risks = computeOwnershipRisk(
       [{ path: 'mixed.ts', lines: [ln('Ada', 5), line('Ghost', '')] }],
-      {
-        now: NOW,
-      },
+      PEOPLE,
+      { now: NOW },
     );
     // The undated line is dropped, not treated as epoch-old…
     expect(risks[0].attributedLines).toBe(1);

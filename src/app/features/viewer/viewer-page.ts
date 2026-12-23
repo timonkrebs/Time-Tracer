@@ -366,7 +366,9 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                 <app-file-tree
                   [nodes]="store.tree()"
                   [selectedPath]="
-                    insightsMode() ? (store.coupleFocus()?.focus ?? null) : store.selectedPath()
+                    insightsMode()
+                      ? (store.coupleFocus()?.history?.scope?.focus ?? null)
+                      : store.selectedPath()
                   "
                   [expanded]="store.expandedDirs()"
                   [metrics]="store.fileMetrics()"

@@ -1,18 +1,14 @@
-import {
-  KnowledgeCommit,
-  RISK_THRESHOLDS,
-  computeKnowledgeRisk,
-  isBotAuthor,
-  riskLevel,
-} from './knowledge';
+import { KnowledgeCommit, RISK_THRESHOLDS, computeKnowledgeRisk, riskLevel } from './knowledge';
 
 const DAY_MS = 86_400_000;
 /** A fixed "now" so age- and inactivity-based weighting is deterministic. */
 const NOW = Date.parse('2026-06-14T00:00:00Z');
 const iso = (daysAgo: number): string => new Date(NOW - daysAgo * DAY_MS).toISOString();
 
-function kc(authoredAt: string, files: string[], authorName = 'Ada'): KnowledgeCommit {
-  return { authorName, authoredAt, files };
+/** A commit by `name`, whose id is the lower-cased name. */
+function kc(authoredAt: string, files: string[], name = 'Ada', deletions = 0): KnowledgeCommit {
+  const author = { id: name.toLowerCase(), name, bot: name.endsWith('[bot]') };
+  return { author, authoredAt, files, deletions };
 }
 
 const opts = { now: NOW };
@@ -21,21 +17,15 @@ describe('computeKnowledgeRisk', () => {
   it('tallies total lines deleted per author for the code-eliminator stat', () => {
     const model = computeKnowledgeRisk(
       [
-        { authorName: 'Ada', authoredAt: iso(2), files: ['a.ts'], deletions: 30 },
-        { authorName: 'Ada', authoredAt: iso(5), files: ['b.ts'], deletions: 12 },
-        // A sweep over more files than the expertise gate allows still counts its
-        // deleted lines toward the author's eliminator tally.
-        {
-          authorName: 'Ada',
-          authoredAt: iso(9),
-          files: Array.from({ length: 40 }, (_, i) => `f${i}.ts`),
-          deletions: 500,
-        },
-        { authorName: 'Linus', authoredAt: iso(3), files: ['c.ts'], deletions: 5 },
+        kc(iso(2), ['a.ts'], 'Ada', 30),
+        kc(iso(5), ['b.ts'], 'Ada', 12),
+        // A sweep counts for no file, but the lines it removed are gone all the same.
+        kc(iso(9), [], 'Ada', 500),
+        kc(iso(3), ['c.ts'], 'Linus', 5),
         // A commit whose provider didn't report deletions contributes nothing.
-        { authorName: 'Linus', authoredAt: iso(4), files: ['d.ts'] },
+        kc(iso(4), ['d.ts'], 'Linus'),
         // Bots are excluded from the tally entirely.
-        { authorName: 'dependabot[bot]', authoredAt: iso(1), files: ['e.ts'], deletions: 999 },
+        kc(iso(1), ['e.ts'], 'dependabot[bot]', 999),
       ],
       new Map([
         ['a.ts', 100],
@@ -140,80 +130,52 @@ describe('computeKnowledgeRisk', () => {
     expect(shared.experts.find((e) => e.name === 'Recent')!.share).toBeGreaterThan(0.5);
   });
 
-  it('excludes bot authors by default and counts them when overridden', () => {
-    const commits = [kc(iso(5), ['src/a.ts'], 'Ada'), kc(iso(1), ['src/a.ts'], 'dependabot[bot]')];
-
-    const human = computeKnowledgeRisk(commits, new Map(), opts);
-    expect(human.commitsUsed).toBe(1);
-    expect(human.authors.map((a) => a.name)).toEqual(['Ada']);
-    expect(human.files[0].experts).toHaveLength(1);
-
-    const all = computeKnowledgeRisk(commits, new Map(), { ...opts, ignoreAuthor: () => false });
-    expect(all.commitsUsed).toBe(2);
-    expect(all.authors.map((a) => a.name).sort()).toEqual(['Ada', 'dependabot[bot]']);
-  });
-
-  it('drops sweeping commits that touch more files than the cap', () => {
+  it('does not take a bot for someone who knows the code', () => {
     const model = computeKnowledgeRisk(
-      [
-        kc(iso(1), ['x.ts', 'y.ts', 'z.ts'], 'Ada'), // a sweep
-        kc(iso(2), ['x.ts'], 'Ada'),
-      ],
+      [kc(iso(5), ['src/a.ts'], 'Ada'), kc(iso(1), ['src/a.ts'], 'dependabot[bot]')],
       new Map(),
-      { ...opts, maxCommitFiles: 2 },
+      opts,
     );
-    expect(model.commitsUsed).toBe(1);
-    expect(model.files.map((f) => f.path)).toEqual(['x.ts']);
+    expect(model.authors.map((a) => a.name)).toEqual(['Ada']);
+    expect(model.files[0].experts.map((e) => [e.name, e.share])).toEqual([['Ada', 1]]);
   });
 
-  it('counts a recent sweep as presence, so its author is not mistaken for departed', () => {
+  it('tells contributors apart by identity, not by name', () => {
+    const sam = (id: string): KnowledgeCommit => ({
+      ...kc(iso(1), ['src/a.ts']),
+      author: { id, name: 'Sam', bot: false },
+    });
+    const model = computeKnowledgeRisk(
+      [sam('sam1@x.io'), sam('sam1@x.io'), sam('sam2@x.io')],
+      new Map(),
+      opts,
+    );
+    expect(model.authors.map((a) => [a.id, a.name, a.commits])).toEqual([
+      ['sam1@x.io', 'Sam', 2],
+      ['sam2@x.io', 'Sam', 1],
+    ]);
+    expect(model.files[0].experts.map((e) => e.id)).toEqual(['sam1@x.io', 'sam2@x.io']);
+  });
+
+  it('counts a commit without files, a sweep say, as presence of its author', () => {
     const model = computeKnowledgeRisk(
       [
-        // Ada wrote auth.ts long ago…
+        // Ada wrote auth.ts long ago, and her only recent commit is a sweep.
         kc(iso(220), ['src/auth.ts'], 'Ada'),
-        // …and her only *recent* commit is a repo-wide formatting sweep.
-        kc(iso(2), ['f1.ts', 'f2.ts', 'f3.ts', 'f4.ts'], 'Ada'),
-      ],
-      new Map(),
-      { ...opts, maxCommitFiles: 2 },
-    );
-
-    const ada = model.authors.find((a) => a.name === 'Ada')!;
-    // The sweep keeps her active even though it grants no per-file expertise.
-    expect(ada.active).toBe(true);
-    expect(ada.lastActiveAt).toBe(iso(2));
-
-    // Only auth.ts has expertise (the sweep files got none)…
-    expect(model.files.map((f) => f.path)).toEqual(['src/auth.ts']);
-    // …and it is not treated as orphaned, because Ada is still around.
-    expect(model.files[0].orphanedShare).toBeLessThan(0.05);
-    expect(model.files[0].primaryExpert!.active).toBe(true);
-  });
-
-  it('counts a generated-only commit (left empty by filtering) as presence', () => {
-    const model = computeKnowledgeRisk(
-      [
-        // Bea wrote the parser long ago…
-        kc(iso(220), ['src/parser.ts'], 'Bea'),
-        // …and her only recent commit touched generated/vendored files the store
-        // filters out, so it reaches the model with no files left.
-        kc(iso(2), [], 'Bea'),
+        kc(iso(2), [], 'Ada'),
       ],
       new Map(),
       opts,
     );
 
-    const bea = model.authors.find((a) => a.name === 'Bea')!;
-    // The empty commit keeps her present even though it grants no expertise.
-    expect(bea.active).toBe(true);
-    expect(bea.lastActiveAt).toBe(iso(2));
-    expect(bea.commits).toBe(2);
-
-    // parser.ts is still hers and not treated as orphaned…
-    expect(model.files.map((f) => f.path)).toEqual(['src/parser.ts']);
+    const ada = model.authors.find((a) => a.name === 'Ada')!;
+    expect(ada).toMatchObject({ commits: 2, active: true, lastActiveAt: iso(2) });
+    // The sweep made her an expert on nothing new…
+    expect(model.files.map((f) => f.path)).toEqual(['src/auth.ts']);
+    expect(ada.knowledge).toBeCloseTo(2 ** (-220 / 90), 10);
+    // …but auth.ts is not orphaned, because she is still around.
     expect(model.files[0].orphanedShare).toBeLessThan(0.05);
-    // …and only the parser commit grants per-file expertise.
-    expect(model.commitsUsed).toBe(1);
+    expect(model.files[0].primaryExpert!.active).toBe(true);
   });
 
   it('omits files whose only authorship is undated, instead of showing 0% risk', () => {
@@ -232,7 +194,6 @@ describe('computeKnowledgeRisk', () => {
 
     // The undated file is left out — there's no temporal basis to call it owned…
     expect(model.files.map((f) => f.path)).toEqual(['src/dated.ts']);
-    expect(model.commitsUsed).toBe(1);
     // …but its author still registers as present (the commit did happen).
     const bea = model.authors.find((a) => a.name === 'Bea')!;
     expect(bea.commits).toBe(1);
@@ -281,33 +242,9 @@ describe('computeKnowledgeRisk', () => {
     expect(model.files[0].orphanedShare).toBeLessThan(0.05);
   });
 
-  it('passes the partial flag through to the model and its files', () => {
-    const ready = computeKnowledgeRisk([kc(iso(1), ['a.ts'], 'Ada')], new Map(), opts);
-    expect(ready.partial).toBe(false);
-    expect(ready.files[0].partial).toBe(false);
-
-    const capped = computeKnowledgeRisk([kc(iso(1), ['a.ts'], 'Ada')], new Map(), {
-      ...opts,
-      partial: true,
-    });
-    expect(capped.partial).toBe(true);
-    expect(capped.files[0].partial).toBe(true);
-  });
-
   it('handles an empty history', () => {
     const model = computeKnowledgeRisk([], new Map(), opts);
-    expect(model).toMatchObject({ commitsUsed: 0, authors: [], files: [], partial: false });
-  });
-});
-
-describe('isBotAuthor', () => {
-  it('matches automated accounts but not lookalike human names', () => {
-    expect(isBotAuthor('dependabot[bot]')).toBe(true);
-    expect(isBotAuthor('github-actions[bot]')).toBe(true);
-    expect(isBotAuthor('renovate')).toBe(true);
-    expect(isBotAuthor('Abbot')).toBe(false);
-    expect(isBotAuthor('robot')).toBe(false);
-    expect(isBotAuthor('Ada Lovelace')).toBe(false);
+    expect(model).toEqual({ authors: [], files: [] });
   });
 });
 

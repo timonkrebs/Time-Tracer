@@ -45,7 +45,7 @@ const MAX_AUTHORS = 8;
       </div>
 
       <ul class="mt-2 space-y-1.5">
-        @for (author of topAuthors(); track author.name) {
+        @for (author of topAuthors(); track author.id) {
           <li>
             <div class="flex items-baseline gap-2 text-xs">
               <span class="min-w-0 flex-1 truncate text-zinc-200" [title]="author.name">{{

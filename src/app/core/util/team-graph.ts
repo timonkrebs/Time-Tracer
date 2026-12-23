@@ -16,35 +16,28 @@
  * them — see {@link blendStrength} — turns "ever shared a file" into "currently
  * working together".
  *
- * Developers are keyed by a stable **identity** — the author's email when known,
- * else their name — so two people who happen to share a display name stay
- * distinct, and one person who commits under several names (but one email) stays
- * a single node. The most frequent name seen for an identity is its display
- * label.
+ * A developer is a person, whatever names and addresses their commits carry (see
+ * `identity.ts`). Automated accounts are left out: a bot that bumps every
+ * package.json would tie all their owners together.
  *
  * Pure and deterministic, so it stays decoupled from the store and easy to
  * test; the store feeds it the very commits it already walked for co-change.
  */
 
-/** A commit reduced to its author and the files it changed. */
-export interface AuthoredCommit {
-  readonly authorName: string;
-  /** Author email — the stable identity when present. */
-  readonly authorEmail?: string | null;
-  /** ISO 8601 author date — drives the temporal (proximity) weighting. */
-  readonly authoredAt?: string;
-  readonly files: readonly string[];
-}
+import { HistoryCommit } from './history-dataset';
+import { UnionFind } from './union-find';
+
+/** A commit reduced to its author, date and the files it counts for. */
+export type AuthoredCommit = Pick<HistoryCommit, 'author' | 'authoredAt' | 'files'>;
 
 /** One developer — a node in the social graph. */
 export interface Developer {
-  /** Stable identity: the author's (lower-cased) email when known, else name. */
+  /** Identity of the author, see `AuthorIdentity`. */
   readonly id: string;
-  /** Display name — the most frequent name seen for this identity. */
   readonly name: string;
   /** Commits authored across the analysed window. */
   readonly commits: number;
-  /** Distinct files touched. */
+  /** Distinct files touched by the commits whose files count. */
   readonly files: number;
   /** Distinct collaborators (developers sharing ≥ 1 file). */
   readonly collaborators: number;
@@ -88,8 +81,6 @@ export interface TeamGraph {
 }
 
 export interface TeamGraphOptions {
-  /** Drop commits touching more than this many files (sweeps, merges, formatters). */
-  readonly maxCommitFiles?: number;
   /** Fewest shared files for two developers to count as collaborating. */
   readonly minShared?: number;
   /**
@@ -106,7 +97,6 @@ export interface TeamGraphOptions {
   readonly recencyHalfLifeDays?: number;
 }
 
-const DEFAULT_MAX_COMMIT_FILES = 25;
 const DEFAULT_MIN_SHARED = 1;
 const DEFAULT_PROXIMITY_HALF_LIFE_DAYS = 30;
 const DEFAULT_RECENCY_HALF_LIFE_DAYS = 90;
@@ -134,32 +124,6 @@ interface PairAccum {
   b: string;
   shared: number;
   temporal: number;
-}
-
-/** The stable identity and a display name for a commit's author, or null. */
-function identityOf(commit: AuthoredCommit): { id: string; name: string } | null {
-  const email = commit.authorEmail?.trim().toLowerCase() ?? '';
-  const name = commit.authorName?.trim() ?? '';
-  const id = email || name;
-  if (!id) return null;
-  // Prefer the human name as the label; fall back to the email's local part.
-  const display = name || (email ? email.slice(0, email.indexOf('@')) || email : id);
-  return { id, name: display };
-}
-
-/** The most-voted name for an identity, ties broken alphabetically. */
-function pickName(votes: Map<string, number> | undefined): string {
-  let best = '';
-  let bestCount = -1;
-  if (votes) {
-    for (const [name, count] of votes) {
-      if (count > bestCount || (count === bestCount && name.localeCompare(best) < 0)) {
-        best = name;
-        bestCount = count;
-      }
-    }
-  }
-  return best;
 }
 
 /**
@@ -207,48 +171,40 @@ function temporalCloseness(
 
 /**
  * Builds the {@link TeamGraph} from a stream of authored commits: tallies each
- * author's commits and the set of files they touched (keyed by identity), then
- * ties two developers by how many files they have both edited (Jaccard
- * strength) and by how close in time — and how recently — those edits were
- * (temporal strength). Like
- * the co-change analysis, commits touching more than `maxCommitFiles` files
- * (sweeping refactors, merges, formatter runs) are dropped, so they don't
- * couple the whole team through one mechanical change.
+ * developer's commits and the set of files they touched, then ties two
+ * developers by how many files they have both edited (Jaccard strength) and by
+ * how close in time — and how recently — those edits were (temporal strength).
+ * A commit without files that count (a formatter sweep, say) still makes its
+ * author part of the team; it just ties them to nobody.
  */
 export function computeTeamGraph(
   commits: Iterable<AuthoredCommit>,
   options: TeamGraphOptions = {},
 ): TeamGraph {
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const minShared = options.minShared ?? DEFAULT_MIN_SHARED;
   const proximityHalfLifeMs =
     (options.proximityHalfLifeDays ?? DEFAULT_PROXIMITY_HALF_LIFE_DAYS) * DAY_MS;
   const recencyHalfLifeMs =
     (options.recencyHalfLifeDays ?? DEFAULT_RECENCY_HALF_LIFE_DAYS) * DAY_MS;
 
+  const nameOf = new Map<string, string>();
   const commitCount = new Map<string, number>();
   const filesByAuthor = new Map<string, Set<string>>();
   /** Per file, the edit timestamps of each author who touched it. */
   const editsByFile = new Map<string, Map<string, number[]>>();
-  /** Name → count per identity, to resolve a display name for split identities. */
-  const nameVotes = new Map<string, Map<string, number>>();
   /** Newest commit timestamp seen — the reference point for the age decay. */
   let latest = -Infinity;
 
-  for (const commit of commits) {
+  for (const { author, authoredAt, files } of commits) {
     // The age decay's "now" is the newest commit in the window — counted even
-    // for commits skipped below (a formatter sweep or merge can be the newest),
-    // so a stale tie just before such a commit isn't mistaken for current work.
-    const time = commit.authoredAt ? Date.parse(commit.authoredAt) : NaN;
-    if (!Number.isNaN(time) && time > latest) latest = time;
-    const identity = identityOf(commit);
-    const files = [...new Set(commit.files)];
-    if (!identity || files.length === 0 || files.length > maxCommitFiles) continue;
-    const { id, name } = identity;
+    // for one that ties nobody (a formatter sweep can be the newest), so a stale
+    // tie just before such a commit isn't mistaken for current work.
+    const time = Date.parse(authoredAt);
+    if (time > latest) latest = time;
+    if (author.bot) continue;
+    const { id, name } = author;
+    nameOf.set(id, name);
     commitCount.set(id, (commitCount.get(id) ?? 0) + 1);
-    let votes = nameVotes.get(id);
-    if (!votes) nameVotes.set(id, (votes = new Map()));
-    votes.set(name, (votes.get(name) ?? 0) + 1);
     let owned = filesByAuthor.get(id);
     if (!owned) filesByAuthor.set(id, (owned = new Set()));
     for (const file of files) {
@@ -319,7 +275,7 @@ export function computeTeamGraph(
   const developers: Developer[] = [...commitCount.entries()]
     .map(([id, commits]) => ({
       id,
-      name: pickName(nameVotes.get(id)),
+      name: nameOf.get(id)!,
       commits,
       files: filesByAuthor.get(id)?.size ?? 0,
       collaborators: degree.get(id) ?? 0,
@@ -387,27 +343,13 @@ export function collaboratorsOf(
 
 /** Connected components over the collaboration edges, via union-find. */
 function connectedComponents(ids: readonly string[], edges: readonly Collaboration[]): string[][] {
-  const parent = new Map<string, string>();
-  const find = (x: string): string => {
-    let root = x;
-    while (parent.get(root) !== root) root = parent.get(root)!;
-    let cur = x;
-    while (parent.get(cur) !== root) {
-      const next = parent.get(cur)!;
-      parent.set(cur, root);
-      cur = next;
-    }
-    return root;
-  };
-  for (const id of ids) parent.set(id, id);
-  for (const edge of edges) {
-    if (!parent.has(edge.a) || !parent.has(edge.b)) continue;
-    parent.set(find(edge.a), find(edge.b));
-  }
+  const connected = new UnionFind();
+  for (const id of ids) connected.add(id);
+  for (const edge of edges) connected.union(edge.a, edge.b);
 
   const groups = new Map<string, string[]>();
   for (const id of ids) {
-    const root = find(id);
+    const root = connected.find(id);
     let group = groups.get(root);
     if (!group) groups.set(root, (group = []));
     group.push(id);
