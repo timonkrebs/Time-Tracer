@@ -124,8 +124,8 @@ renames — see the feature list and roadmap below for what's done and what's ne
     files**, the tie's strength being their file-set Jaccard overlap, drawn as a **force-directed
     node-link graph** (`core/util/force-layout.ts` — collaborators attract, everyone repels, so
     teams clump and bridges sit between; disc = commits, colour = the connected "team") over the
-    same commit walk. Developers are keyed by email identity (name for display). A **Timing
-    slider** blends each tie from its **all-time** file overlap toward a **temporal** strength that
+    same commit walk. A **Timing slider** blends each tie
+    from its **all-time** file overlap toward a **temporal** strength that
     weights every shared file by the two developers' best **handoff** on it — how close together
     their edits were (~30-day half-life) _and_ how recently it happened relative to the newest commit
     (~90-day age half-life) — so dragging from _all-time_ to _recent_ re-shapes the force layout
@@ -141,8 +141,8 @@ renames — see the feature list and roadmap below for what's done and what's ne
     a recency-weighted share per contributor, weighted by how long each has since gone quiet, and
     shown as a **risk treemap** (rectangle = size, colour = orphaned share) _and_ a ranked list that
     names every file's primary expert and when they were last active. "Gone" is inferred only from
-    commit silence (never asserted) and automated/bot authors are filtered out, so a capped walk is
-    marked partial — **Load all commits** for a complete turnover picture.
+    commit silence (never asserted), counted from the newest commit rather than from today —
+    **Load all commits** for a complete turnover picture.
   - **Age — code survival & cohorts** (`core/util/survival.ts`), in the spirit of Bernhardsson's
     _Git of Theseus_, **for local repositories** (it walks the whole history, so it's offered only
     where that's free of network requests). A full-history forward walk tags every line with the
@@ -153,10 +153,25 @@ renames — see the feature list and roadmap below for what's done and what's ne
     ≈40% of lines alive after 10 years). Survivors are censored at the tip commit's time, in-file
     moves keep a line's age, and the walk follows the first-parent mainline; it streams as it goes.
 
-  Mega-commits are filtered out as churn noise, and **generated/vendored files** (lockfiles,
-  `dist/`/`build/` output, minified assets and the like — gitignore-style patterns in
-  `core/util/ignore.ts`) are held out of all three metrics so they don't drown the signal; the
-  count of hidden files is shown in the header. The walk streams as it goes.
+  All of these but Age work on **one dataset** (`core/util/history-dataset.ts`), built once per
+  walk, so they cannot disagree about what happened:
+  - **Commits** — merges are passed over (like `git log --no-merges`), and commits that change more
+    than 25 files count for people and dates but not for files, because a formatter run would couple
+    everything to everything.
+  - **Files** go by **today's name**: what happened to a file before it was renamed counts for it,
+    and the history of a single file is followed back through its renames. **Generated/vendored
+    files** (lockfiles, `dist/`/`build/` output, minified assets and the like — gitignore-style
+    patterns in `core/util/ignore.ts`) are left out so they don't drown the signal.
+  - **People, not spellings** (`core/util/identity.ts`) — two commits belong to one person when
+    they share an e-mail address or a name, whatever the case and spacing, and a repository's
+    [`.mailmap`](https://git-scm.com/docs/gitmailmap) is applied first. Age and the _Owners_ panel
+    use the same identities. Bots are not listed as people, but what they change counts. Two people
+    who share a name need a `.mailmap` entry to be told apart, and so does one person whose commits
+    share neither a name nor an address.
+
+  The header states on every tab what the figures cover, for example
+  `last 75 commits · 70 in file metrics · 1 merge skipped`, with the reasons on hover. Exports carry
+  it in the file name (CSV, JSON, PNG) and as a `scope` object (JSON). The walk streams as it goes.
 
 - **Time travel**: pick any commit to see the file exactly as it was, with a banner showing where
   in time you are and a one-click way back to the tip. The ← Older / Newer → steppers are always
@@ -364,8 +379,10 @@ npm run build      # production build into dist/
     _Age_ tab, for local repositories) — a Git-of-Theseus-style cohort stack by year added, the
     authorship of the code alive today, and a **Kaplan–Meier survival curve** with the repo's code
     half-life against Bernhardsson's "half-life of code" benchmark (≈6-year half-life, ≈40% alive at
-    10 years) — all from the same commit walk; next: a contributor leaderboard with a bus-factor
-    "what if they left?" simulation, and a hierarchically zoomable treemap.
+    10 years) — all on one dataset (`core/util/history-dataset.ts`) that follows renames and knows
+    people by all their names (`core/util/identity.ts`, `core/util/mailmap.ts`); next: a contributor
+    leaderboard with a bus-factor "what if they left?" simulation, and a hierarchically zoomable
+    treemap.
 23. ~~**Branch Explorer** — a horizontal, gmaster-style commit graph: branches as lanes, merges as
     curves, collapsible linear runs.~~ ✅ Done (`core/util/branch-graph.ts` lays out first-parent
     lanes and merged side branches from one `listCommits` window per branch; `?graph=1` /
