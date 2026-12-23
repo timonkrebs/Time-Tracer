@@ -1,4 +1,4 @@
-import { SvgChartFragment, composeStackedSvg } from './image-export';
+import { SvgChartFragment, composeStackedSvg, resolveVariables } from './image-export';
 
 function fragment(
   title: string | undefined,
@@ -24,7 +24,7 @@ describe('composeStackedSvg', () => {
     expect(height).toBeGreaterThan(0);
     expect(markup.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
     expect(markup).toContain(`viewBox="0 0 200 ${height}"`);
-    expect(markup).toContain('<rect width="100%" height="100%" fill="#09090b"/>');
+    expect(markup).toContain('<rect width="100%" height="100%" fill="var(--color-zinc-950)"/>');
     expect(markup).toContain('<rect id="x"/>');
   });
 
@@ -52,5 +52,34 @@ describe('composeStackedSvg', () => {
       headerHeight: 0,
     });
     expect(two.height).toBeGreaterThan(one.height);
+  });
+});
+
+describe('resolveVariables', () => {
+  const page: Record<string, string> = {
+    '--chart-pink': ' #f472b6',
+    '--heat-0': '#3f3f46',
+    '--heat-1': '#854d0e',
+    '--cohort-lightness': '58%',
+  };
+  const resolve = (markup: string): string => resolveVariables(markup, (name) => page[name] ?? '');
+
+  it('puts in the values, also inside colour functions', () => {
+    expect(resolve('<path fill="var(--chart-pink)" stroke="var(--chart-pink)"/>')).toBe(
+      '<path fill="#f472b6" stroke="#f472b6"/>',
+    );
+    expect(resolve('hsl(250 70% var(--cohort-lightness))')).toBe('hsl(250 70% 58%)');
+    expect(resolve('color-mix(in srgb, var(--heat-0), var(--heat-1) 40.0%)')).toBe(
+      'color-mix(in srgb, #3f3f46, #854d0e 40.0%)',
+    );
+  });
+
+  it('leaves a variable alone that the page does not have', () => {
+    expect(resolve('<rect fill="var(--unknown)"/>')).toBe('<rect fill="var(--unknown)"/>');
+  });
+
+  it('leaves nothing to resolve in a composed document', () => {
+    const { markup } = composeStackedSvg([fragment('A', 100, 50, '<g></g>')], { header: 'repo' });
+    expect(resolveVariables(markup, () => '#123456')).not.toContain('var(');
   });
 });
