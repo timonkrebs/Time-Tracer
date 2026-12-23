@@ -16,6 +16,7 @@ import {
   toRepoProviderError,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
+import { FileContent, findRenames } from '../../util/renames';
 import { GitProvider, RepoWebLinks } from '../git-provider';
 import { FsLike } from './fsa-fs';
 import { LocalRepos } from './local-repos';
@@ -102,6 +103,11 @@ interface TreeChild {
   path: string;
   oid: string;
   type: 'blob' | 'tree' | 'commit';
+}
+
+/** A file that differs between two trees, with the oid it has (or last had). */
+interface TreeChange extends FileContent {
+  readonly status: 'added' | 'modified' | 'removed';
 }
 
 /** A memoised commit-log walk: the commits seen so far, newest first. */
@@ -460,13 +466,14 @@ export class LocalGitProvider implements GitProvider {
     }
 
     if (path) {
-      await this.ensurePrimed(fs, ref);
-      // After the prime every touched path is cached; a miss is truly empty.
-      const primed = perFs.get(key);
-      if (primed) return primed.commits;
-      const empty: CommitLogCache = { commits: [], complete: true };
-      perFs.set(key, empty);
-      return empty.commits;
+      let history = await this.historyWithin(fs, ref, path);
+      if (!history) {
+        await this.ensurePrimed(fs, ref);
+        // After the prime every touched path is cached; a miss is truly empty.
+        history = perFs.get(key)?.commits ?? [];
+      }
+      perFs.set(key, { commits: history, complete: true });
+      return history;
     }
 
     const git = await loadGit();
@@ -481,6 +488,32 @@ export class LocalGitProvider implements GitProvider {
     const commits = log.map(mapCommit);
     perFs.set(key, { commits, complete: commits.length < depth });
     return commits;
+  }
+
+  /**
+   * A path's history from `ref`, taken from an already primed ref that has `ref`
+   * in its own history (a file followed to before its rename, an older tag);
+   * null when there is none. Whether a commit is part of a path's history does
+   * not depend on where the walk started, so nothing has to be walked again.
+   */
+  private async historyWithin(
+    fs: FsLike,
+    ref: string,
+    path: string,
+  ): Promise<readonly CommitInfo[] | null> {
+    const logs = this.logCache.get(fs);
+    const primed = this.primedRefs.get(fs);
+    if (!logs || !primed) return null;
+    const git = await loadGit();
+    const start = await git.resolveRef({ fs, dir: '/', ref });
+    for (const tip of primed) {
+      const all = logs.get(logCacheKey(tip, ''))?.commits ?? [];
+      const reachable = reachableFrom(start, all);
+      if (reachable.size === 0) continue;
+      const history = logs.get(logCacheKey(tip, path))?.commits ?? [];
+      return history.filter(({ sha }) => reachable.has(sha));
+    }
+    return null;
   }
 
   /**
@@ -539,9 +572,9 @@ export class LocalGitProvider implements GitProvider {
       const entry = log[i];
       const parents = entry.commit.parent;
       const firstParentTree = parents[0] ? (treeOf.get(parents[0]) ?? null) : null;
-      const changed: CommitFileChange[] = [];
+      const changed: TreeChange[] = [];
       await this.diffTrees(readTree, firstParentTree, entry.commit.tree, '', changed);
-      let touched: readonly CommitFileChange[] = changed;
+      let touched: readonly TreeChange[] = changed;
       if (parents.length > 1 && changed.length > 0) {
         // `--full-history` parent simplification: a merge belongs to a path's
         // history only when the path differs from EVERY parent. A change
@@ -550,7 +583,7 @@ export class LocalGitProvider implements GitProvider {
         const keep = new Map(changed.map((change) => [change.path, change]));
         for (let p = 1; p < parents.length && keep.size > 0; p++) {
           const parentTree = treeOf.get(parents[p]) ?? null;
-          const other: CommitFileChange[] = [];
+          const other: TreeChange[] = [];
           await this.diffTrees(readTree, parentTree, entry.commit.tree, '', other);
           const differing = new Set(other.map((change) => change.path));
           for (const path of keep.keys()) {
@@ -611,7 +644,7 @@ export class LocalGitProvider implements GitProvider {
     aTree: string | null,
     bTree: string | null,
     prefix: string,
-    out: CommitFileChange[],
+    out: TreeChange[],
   ): Promise<void> {
     if (aTree === bTree) return;
     const before = new Map<string, TreeChild>();
@@ -624,23 +657,23 @@ export class LocalGitProvider implements GitProvider {
       before.delete(e.path);
       if (e.type === 'tree') {
         // A blob replaced by a directory: the old blob is gone, its files are new.
-        if (prev?.type === 'blob') out.push({ path, status: 'removed' });
+        if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
         await this.diffTrees(readTree, prev?.type === 'tree' ? prev.oid : null, e.oid, path, out);
       } else if (e.type === 'blob') {
         if (prev?.type === 'tree') {
           // A directory replaced by a blob: its files are gone, the blob is new.
           await this.diffTrees(readTree, prev.oid, null, path, out);
-          out.push({ path, status: 'added' });
+          out.push({ path, status: 'added', oid: e.oid });
         } else if (!prev || prev.type !== 'blob') {
-          out.push({ path, status: 'added' }); // new blob (or a gitlink turned into a file)
+          out.push({ path, status: 'added', oid: e.oid }); // new blob (or a gitlink turned into a file)
         } else if (prev.oid !== e.oid) {
-          out.push({ path, status: 'modified' });
+          out.push({ path, status: 'modified', oid: e.oid });
         }
       } else {
         // `e` is a gitlink (submodule): not a tracked file itself, so it is never
         // emitted. But if it replaced a tracked blob or directory, that prior
         // content is gone — still record its removal.
-        if (prev?.type === 'blob') out.push({ path, status: 'removed' });
+        if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
         else if (prev?.type === 'tree') await this.diffTrees(readTree, prev.oid, null, path, out);
       }
     }
@@ -648,7 +681,7 @@ export class LocalGitProvider implements GitProvider {
     for (const e of before.values()) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;
       if (e.type === 'tree') await this.diffTrees(readTree, e.oid, null, path, out);
-      else if (e.type === 'blob') out.push({ path, status: 'removed' });
+      else if (e.type === 'blob') out.push({ path, status: 'removed', oid: e.oid });
       // a removed gitlink (submodule) is likewise skipped.
     }
   }
@@ -685,9 +718,25 @@ export class LocalGitProvider implements GitProvider {
         : null;
       const readTree = (oid: string): Promise<readonly TreeChild[]> =>
         this.readTreeCached(git, fs, oid);
-      const changes: CommitFileChange[] = [];
+      const changes: TreeChange[] = [];
       await this.diffTrees(readTree, parentTree, commit.tree, '', changes);
-      return changes;
+
+      const renames = await findRenames(
+        changes.filter(({ status }) => status === 'removed'),
+        changes.filter(({ status }) => status === 'added'),
+        async (oid) => {
+          const { blob } = await git.readBlob({ fs, dir: '/', oid, cache });
+          const comparable = blob.length <= MAX_FILE_SIZE_BYTES && !isProbablyBinary(blob);
+          return comparable ? bytesToUtf8(blob) : null;
+        },
+      );
+      const vacated = new Set(renames.values());
+      return changes
+        .filter(({ path, status }) => status !== 'removed' || !vacated.has(path))
+        .map(({ path, status }) => {
+          const previousPath = renames.get(path);
+          return previousPath ? { path, status: 'renamed', previousPath } : { path, status };
+        });
     } catch (error) {
       throw this.mapError(error, `Commit ${sha.slice(0, 7)} was not found in this repository.`);
     }
@@ -710,6 +759,21 @@ export class LocalGitProvider implements GitProvider {
     }
     return toRepoProviderError(error);
   }
+}
+
+/** The commits among `log` that `start` has in its history, itself included. */
+function reachableFrom(start: string, log: readonly CommitInfo[]): ReadonlySet<string> {
+  const commits = new Map(log.map((commit) => [commit.sha, commit]));
+  const reachable = new Set<string>();
+  const open = [start];
+  while (open.length > 0) {
+    const sha = open.pop()!;
+    const commit = commits.get(sha);
+    if (!commit || reachable.has(sha)) continue;
+    reachable.add(sha);
+    open.push(...commit.parentShas);
+  }
+  return reachable;
 }
 
 function mapCommit(result: ReadCommitResult): CommitInfo {

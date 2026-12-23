@@ -1,0 +1,128 @@
+import { findRenames } from './renames';
+
+const EMPTY = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+
+/** Files whose content is keyed by their oid. */
+function files(entries: Record<string, string>) {
+  return Object.entries(entries).map(([path, oid]) => ({ path, oid }));
+}
+
+/** Reads contents from a table; anything not in it is binary. */
+const from =
+  (texts: Record<string, string> = {}) =>
+  (oid: string): Promise<string | null> =>
+    Promise.resolve(texts[oid] ?? null);
+
+/** `count` distinct lines, the first `changed` of them reworded. */
+const text = (count: number, changed = 0): string =>
+  Array.from(
+    { length: count },
+    (_, i) => `${i < changed ? 'reworded' : 'original'} line ${i}`,
+  ).join('\n');
+
+describe('findRenames', () => {
+  it('pairs a removed file with an added one of the same content', async () => {
+    const renames = await findRenames(
+      files({ 'old/name.ts': 'aaa', 'gone.ts': 'bbb' }),
+      files({ 'fresh.ts': 'ccc', 'new/title.ts': 'aaa' }),
+      from(),
+    );
+    expect([...renames]).toEqual([['new/title.ts', 'old/name.ts']]);
+  });
+
+  it('keeps identical files apart by their file name', async () => {
+    const renames = await findRenames(
+      files({ 'a/LICENSE': 'mit', 'a/COPYING': 'mit' }),
+      files({ 'b/COPYING': 'mit', 'b/LICENSE': 'mit' }),
+      from(),
+    );
+    expect(Object.fromEntries(renames)).toEqual({
+      'b/COPYING': 'a/COPYING',
+      'b/LICENSE': 'a/LICENSE',
+    });
+  });
+
+  it('pairs empty files only when they keep their file name', async () => {
+    const renames = await findRenames(
+      files({ 'a/__init__.py': EMPTY, 'a/py.typed': EMPTY }),
+      files({ 'b/__init__.py': EMPTY, 'b/.gitkeep': EMPTY }),
+      from({ [EMPTY]: '' }),
+    );
+    expect([...renames]).toEqual([['b/__init__.py', 'a/__init__.py']]);
+  });
+
+  it('recognizes a file that was edited while it moved', async () => {
+    const renames = await findRenames(
+      files({ 'src/a.ts': 'before' }),
+      files({ 'lib/b.ts': 'after' }),
+      from({ before: text(10), after: text(10, 4) }),
+    );
+    expect([...renames]).toEqual([['lib/b.ts', 'src/a.ts']]);
+  });
+
+  it('does not pair files that share less than half of their content', async () => {
+    const renames = await findRenames(
+      files({ 'src/a.ts': 'before' }),
+      files({ 'lib/a.ts': 'after' }),
+      from({ before: text(10), after: text(10, 6) }),
+    );
+    expect(renames.size).toBe(0);
+  });
+
+  it('is not misled by braces and blank lines', async () => {
+    const boilerplate = '\n}\n\n}\n\n}\n\n}\n\n}\n\n}\n';
+    const renames = await findRenames(
+      files({ 'a.ts': 'before' }),
+      files({ 'b.ts': 'after' }),
+      from({
+        before: `function computeOwnership() {${boilerplate}`,
+        after: `const renderedTreemapTiles = 1;${boilerplate}`,
+      }),
+    );
+    expect(renames.size).toBe(0);
+  });
+
+  it('gives each file to its most similar partner', async () => {
+    const renames = await findRenames(
+      files({ 'one.ts': 'one', 'two.ts': 'two' }),
+      files({ 'x.ts': 'x', 'y.ts': 'y' }),
+      from({ one: text(20, 0), two: text(20, 8), x: text(20, 7), y: text(20, 1) }),
+    );
+    expect(Object.fromEntries(renames)).toEqual({ 'x.ts': 'two.ts', 'y.ts': 'one.ts' });
+  });
+
+  it('prefers the unchanged file name over a slightly better match', async () => {
+    const renames = await findRenames(
+      files({ 'src/index.ts': 'index' }),
+      files({ 'lib/index.ts': 'moved', 'lib/other.ts': 'other' }),
+      from({ index: text(20), moved: text(20, 3), other: text(20, 2) }),
+    );
+    expect([...renames]).toEqual([['lib/index.ts', 'src/index.ts']]);
+  });
+
+  it('follows a large move file by file without comparing everything', async () => {
+    const names = Array.from({ length: 300 }, (_, i) => `file${i}.ts`);
+    const removed = names.map((name, i) => ({ path: `src/${name}`, oid: `old${i}` }));
+    const added = names.map((name, i) => ({ path: `lib/${name}`, oid: `new${i}` }));
+    const read = vi.fn((oid: string) =>
+      Promise.resolve(`${oid.slice(0, 3)} import\n${text(10).replace(/^/gm, oid.slice(3))}`),
+    );
+    const renames = await findRenames(removed, added, read);
+    expect(renames.size).toBe(300);
+    expect(renames.get('lib/file7.ts')).toBe('src/file7.ts');
+    expect(read).toHaveBeenCalledTimes(600);
+  });
+
+  it('leaves unrelated mass changes alone instead of reading them all', async () => {
+    const removed = Array.from({ length: 80 }, (_, i) => ({ path: `a${i}.ts`, oid: `old${i}` }));
+    const added = Array.from({ length: 80 }, (_, i) => ({ path: `b${i}.ts`, oid: `new${i}` }));
+    const read = vi.fn(from());
+    expect((await findRenames(removed, added, read)).size).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('does not compare binary files by content', async () => {
+    const renames = await findRenames(files({ 'a.png': 'one' }), files({ 'b.png': 'two' }), from());
+    expect(renames.size).toBe(0);
+  });
+});

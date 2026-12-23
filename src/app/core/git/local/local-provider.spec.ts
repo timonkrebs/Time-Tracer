@@ -251,6 +251,26 @@ describe('LocalGitProvider', () => {
     logSpy.mockRestore();
   });
 
+  it('cuts a path history from an earlier commit out of the primed one', async () => {
+    await provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' }); // primes main
+    const logSpy = vi.spyOn(git, 'log');
+    // Before c3 renamed it, greeting.txt was hello.txt.
+    const before = await provider.listCommits(slug, { ref: c2, path: 'hello.txt' });
+    const first = await provider.listCommits(slug, { ref: c1, path: 'hello.txt' });
+    const later = await provider.listCommits(slug, { ref: c2, path: 'greeting.txt' });
+    expect(before.map((c) => c.sha)).toEqual([c2, c1]);
+    expect(first.map((c) => c.sha)).toEqual([c1]);
+    expect(later).toEqual([]); // did not exist yet
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+  });
+
+  it('walks a ref on its own when no primed history contains it', async () => {
+    await provider.listCommits(slug, { ref: c2, path: 'hello.txt' });
+    const all = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
+    expect(all.map((c) => c.sha)).toEqual([c3, c2, c1]);
+  });
+
   it('extends an unfiltered walk by at least doubling (paging stays linear)', async () => {
     const logSpy = vi.spyOn(git, 'log');
     await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 1 });
@@ -400,17 +420,37 @@ describe('LocalGitProvider', () => {
     expect(Date.parse(authorTime(1_700_000_000, 330))).toBe(1_700_000_000_000);
   });
 
-  it('diffs commit trees for touched files (rename = remove + add)', async () => {
-    const changes = await provider.getCommitFiles(slug, c3);
+  it('diffs commit trees for touched files and reports a rename as one change', async () => {
+    expect(await provider.getCommitFiles(slug, c3)).toEqual([
+      { path: 'greeting.txt', status: 'renamed', previousPath: 'hello.txt' },
+    ]);
+    expect(await provider.getCommitFiles(slug, c1)).toEqual([
+      { path: 'hello.txt', status: 'added' },
+    ]);
+  });
+
+  it('recognizes a file that was edited in the commit that moved it', async () => {
+    const body = 'first line\nsecond line\nthird line\nfourth line\n';
+    await fs.promises.writeFile('/notes.md', body);
+    await git.add({ fs, dir: '/', filepath: 'notes.md' });
+    await git.commit({ fs, dir: '/', message: 'c4: add notes', author });
+    await fs.promises.unlink('/notes.md');
+    await git.remove({ fs, dir: '/', filepath: 'notes.md' });
+    await fs.promises.writeFile('/docs/guide.md', `${body}fifth line\n`);
+    await git.add({ fs, dir: '/', filepath: 'docs/guide.md' });
+    await fs.promises.writeFile('/unrelated.md', 'something else entirely\n');
+    await git.add({ fs, dir: '/', filepath: 'unrelated.md' });
+    const c5 = await git.commit({ fs, dir: '/', message: 'c5: move and extend notes', author });
+
+    const changes = await provider.getCommitFiles(slug, c5);
+
+    expect(changes).toHaveLength(2);
     expect(changes).toEqual(
       expect.arrayContaining([
-        { path: 'hello.txt', status: 'removed' },
-        { path: 'greeting.txt', status: 'added' },
+        { path: 'docs/guide.md', status: 'renamed', previousPath: 'notes.md' },
+        { path: 'unrelated.md', status: 'added' },
       ]),
     );
-
-    const initial = await provider.getCommitFiles(slug, c1);
-    expect(initial).toEqual([{ path: 'hello.txt', status: 'added' }]);
   });
 
   it('reports modified files and recurses into nested subtrees', async () => {
