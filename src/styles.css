@@ -79,11 +79,12 @@ html[data-theme='light'] {
   --chart-slate: #62748e;
   --chart-yellow: #a65f00;
 
+  /* On a light page the scale runs the other way: each step is darker. */
   --heat-0: #71717b;
-  --heat-1: #a65f00;
-  --heat-2: #bb4d00;
-  --heat-3: #ca3500;
-  --heat-4: #e7000b;
+  --heat-1: #9e6500;
+  --heat-2: #a4450c;
+  --heat-3: #a31e16;
+  --heat-4: #860009;
 
   --chart-link: #4f39f6;
   --chart-at-risk: #e17100;
