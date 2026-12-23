@@ -612,8 +612,14 @@ export class RepoStore {
   private readonly commitFilesCache = new Map<string, Promise<readonly CommitFileChange[]>>();
   /** Results of {@link versionCommit} by {@link fileKey}. */
   private readonly versionCommits = new Map<string, Promise<CommitInfo | null>>();
-  /** The latest rename away from each path, out of every file list fetched. */
-  private readonly renamesSeen = new Map<string, { readonly to: string; readonly at: number }>();
+  /**
+   * Where the file last left each path for (null: deleted), out of every file
+   * list fetched.
+   */
+  private readonly departures = new Map<
+    string,
+    { readonly to: string | null; readonly at: number }
+  >();
   /** Which paths are generated or vendored; each decision runs a battery of patterns. */
   private readonly generatedPaths = new Map<string, boolean>();
   /** Repo-wide code-survival analysis (cohorts + Kaplan–Meier), when started. */
@@ -890,7 +896,7 @@ export class RepoStore {
     this.historyCache.clear();
     this.commitFilesCache.clear();
     this.versionCommits.clear();
-    this.renamesSeen.clear();
+    this.departures.clear();
     this.generatedPaths.clear();
     this.inflight.clear();
     this._error.set(null);
@@ -2552,7 +2558,7 @@ export class RepoStore {
         this.cacheCommits(last);
         for (const { sha } of last) {
           requests++;
-          const changes = await this.commitFilesFor(slug, sha); // takes note of renames
+          const changes = await this.commitFilesFor(slug, sha); // takes note of departures
           if (!live()) return;
           const gone = (change: CommitFileChange): boolean =>
             renamedFrom(change) === path || (change.path === path && isRemoval(change));
@@ -2580,7 +2586,7 @@ export class RepoStore {
         }
         return generated;
       },
-      renamedTo: (path) => this.renamesSeen.get(path)?.to,
+      renamedTo: (path) => this.departures.get(path)?.to,
     };
   }
 
@@ -3094,7 +3100,7 @@ export class RepoStore {
       .byId(slug.provider)
       .getCommitFiles(slug, sha)
       .then((changes) => {
-        if (seq === this.loadSeq) this.noteRenames(sha, changes);
+        if (seq === this.loadSeq) this.noteDepartures(sha, changes);
         return changes;
       });
     this.commitFilesCache.set(sha, promise);
@@ -3103,13 +3109,18 @@ export class RepoStore {
   }
 
   /** Remembers where files went, so a path in an old commit can be followed. */
-  private noteRenames(sha: string, changes: readonly CommitFileChange[]): void {
+  private noteDepartures(sha: string, changes: readonly CommitFileChange[]): void {
     const at = Date.parse(this._commitsBySha().get(sha)?.authoredAt ?? '') || 0;
+    const left = new Map<string, string | null>();
+    for (const change of changes) if (isRemoval(change)) left.set(change.path, null);
+    // Second, as some providers list a rename's old path as a removal as well.
     for (const change of changes) {
       const source = renamedFrom(change);
-      if (!source) continue;
-      const known = this.renamesSeen.get(source);
-      if (!known || known.at < at) this.renamesSeen.set(source, { to: change.path, at });
+      if (source) left.set(source, change.path);
+    }
+    for (const [path, to] of left) {
+      const known = this.departures.get(path);
+      if (!known || known.at < at) this.departures.set(path, { to, at });
     }
   }
 

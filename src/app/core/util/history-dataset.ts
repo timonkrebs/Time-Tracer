@@ -98,8 +98,11 @@ export interface HistoryContext {
   exists(path: string): boolean;
   /** Whether a path is generated or vendored, and thus left out. */
   isGenerated(path: string): boolean;
-  /** Where a path was last renamed to, as far as commits outside the walk tell. */
-  renamedTo?(path: string): string | undefined;
+  /**
+   * Where a path was last renamed to, or null when it was deleted, as far as
+   * commits outside the walk tell.
+   */
+  renamedTo?(path: string): string | null | undefined;
 }
 
 /** The dataset of a walk that has not read anything. */
@@ -201,7 +204,8 @@ export function missingFiles(walk: HistoryWalk, context: HistoryContext): string
   const commits = new Map<string, number>();
   for (const { files } of buildHistory(walk, context).commits) {
     for (const file of files) {
-      if (file === walk.focus || context.exists(file) || deleted.has(file)) continue;
+      if (file === walk.focus || context.exists(file)) continue;
+      if (deleted.has(file) || context.renamedTo?.(file) === null) continue;
       commits.set(file, (commits.get(file) ?? 0) + 1);
     }
   }
@@ -221,23 +225,32 @@ export function isRemoval(change: CommitFileChange): boolean {
 }
 
 /**
- * Today's name of each changed file, commit by commit (null for an entry that is
- * only the vacated half of a rename).
+ * Today's name of each changed file, commit by commit. Null for an entry that
+ * counts for no file: the vacated half of a rename, or a file that was deleted
+ * and whose path another one was renamed to since.
  *
  * The walk runs from new to old. Once it reaches the commit that renamed `a` to
- * `b`, every older commit that says `a` means today's name of `b`. That leaves
- * paths no rename in the walk leads away from although they are gone today,
- * which happens in two ways: a parallel branch kept changing `a` after the
+ * `b`, every older commit that says `a` means today's name of `b`. As for `git
+ * log --follow`, that includes the time before `a` was deleted and added again,
+ * which mostly is the same file coming back.
+ *
+ * That leaves paths no rename in the walk leads away from although they are gone
+ * today, which happens in two ways: a parallel branch kept changing `a` after the
  * rename and is listed before it, or the rename is in a commit outside the walk
  * (which may cover one file's history only). Those follow any rename known for
  * the path, unless the walk saw the file being deleted for good.
  */
 function todaysNames(walk: HistoryWalk, context: HistoryContext): (string | null)[][] {
   /** What a path in the commits yet to come is called today. */
-  const today = new Map<string, string>();
+  const today = new Map<string, string | null>();
   /** The most recent rename away from each path. */
-  const lastRename = new Map<string, string>();
-  const nameOf = (path: string): string => today.get(path) ?? path;
+  const lastRename = new Map<string, string | null>();
+  /** Paths whose file came there by a rename. */
+  const arrived = new Set<string>();
+  const nameOf = (path: string): string | null => {
+    const name = today.get(path);
+    return name === undefined ? path : name;
+  };
 
   const names = walk.commits.map(({ changes }) => {
     const sources = new Set<string>();
@@ -246,8 +259,12 @@ function todaysNames(walk: HistoryWalk, context: HistoryContext): (string | null
       if (source) sources.add(source);
     }
     const row = changes.map((change) => {
-      // Some providers list a rename's old path as a removal of its own.
-      if (isRemoval(change) && sources.has(change.path)) return null;
+      if (isRemoval(change)) {
+        // Some providers list a rename's old path as a removal of its own.
+        if (sources.has(change.path)) return null;
+        // This made room for the file that came later, so it is another one.
+        if (arrived.delete(change.path)) today.set(change.path, null);
+      }
       return nameOf(change.path);
     });
     // Look up all targets before recording any, or two files swapping names
@@ -256,28 +273,33 @@ function todaysNames(walk: HistoryWalk, context: HistoryContext): (string | null
       const source = renamedFrom(change);
       return source ? [[source, nameOf(change.path)] as const] : [];
     });
+    for (const change of changes) if (renamedFrom(change)) arrived.add(change.path);
     for (const [source, name] of renames) {
-      today.set(source, name);
+      arrived.delete(source);
+      // A parallel branch may have made the same rename and deleted the file.
+      if (name !== null || !today.has(source)) today.set(source, name);
       if (!lastRename.has(source)) lastRename.set(source, name);
     }
     return row;
   });
 
   const deleted = deletedPaths(walk.commits);
-  const followed = new Map<string, string>();
-  const follow = (path: string): string => {
+  const followed = new Map<string, string | null>();
+  const follow = (path: string): string | null => {
     const known = followed.get(path);
     if (known !== undefined) return known;
     const visited = new Set<string>();
-    let name = path;
+    let name: string | null = path;
     while (
+      name !== null &&
       name !== walk.focus &&
       !context.exists(name) &&
       !deleted.has(name) &&
       !visited.has(name)
     ) {
       visited.add(name);
-      name = lastRename.get(name) ?? context.renamedTo?.(name) ?? name;
+      const next = lastRename.get(name);
+      name = next === undefined ? (context.renamedTo?.(name) ?? name) : next;
     }
     followed.set(path, name);
     return name;

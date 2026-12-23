@@ -266,6 +266,62 @@ describe('buildHistory', () => {
       ).toEqual([['a.ts'], ['a.ts'], ['b.ts']]);
     });
 
+    it('goes on where a file was deleted and came back, as `git log --follow` does', () => {
+      expect(
+        filesOf(
+          [
+            walked([rename('b.ts', 'c.ts')]),
+            walked([add('b.ts')]),
+            walked([remove('b.ts')]),
+            walked([rename('a.ts', 'b.ts')]),
+            walked([add('a.ts')]),
+          ],
+          ['c.ts'],
+        ),
+      ).toEqual(Array(5).fill(['c.ts']));
+    });
+
+    it('leaves out the deleted file whose path another one was renamed to', () => {
+      const replaced = [
+        walked([rename('new.ts', 'store.ts')]),
+        walked([remove('store.ts')]),
+        walked([edit('store.ts'), edit('new.ts')]),
+        walked([rename('older.ts', 'store.ts')]),
+        walked([edit('older.ts'), edit('other.ts')]),
+      ];
+      expect(filesOf(replaced, ['store.ts', 'other.ts'])).toEqual([
+        ['store.ts'],
+        [],
+        ['store.ts'], // for what new.ts saw
+        [],
+        ['other.ts'],
+      ]);
+      // The same once the file that took the path has moved on.
+      const moved = [walked([rename('store.ts', 'state.ts')]), ...replaced];
+      expect(filesOf(moved, ['state.ts', 'other.ts'])).toEqual([
+        ['state.ts'],
+        ['state.ts'],
+        [],
+        ['state.ts'],
+        [],
+        ['other.ts'],
+      ]);
+    });
+
+    it('keeps the past of a file that two branches renamed alike and one deleted', () => {
+      expect(
+        filesOf(
+          [
+            walked([rename('a.ts', 'b.ts')]),
+            walked([remove('b.ts')]), // on the other branch
+            walked([rename('a.ts', 'b.ts')]), // there, too
+            walked([edit('a.ts')]),
+          ],
+          ['b.ts'],
+        ).at(-1),
+      ).toEqual(['b.ts']);
+    });
+
     it('uses renames from outside the walk for paths that are gone today', () => {
       const renames = new Map([
         ['partner.ts', 'moved/partner.ts'],
@@ -319,11 +375,12 @@ describe('missingFiles', () => {
     expect(missing(commits, ['new.ts'], { focus: 'focus.ts' })).toEqual([]);
   });
 
-  it('is done with a file once its rename is known', () => {
+  it('is done with a file once its rename or its deletion is known', () => {
     const commits = [walked([edit('a.ts'), edit('old.ts')])];
     const renamedTo = (path: string) => (path === 'old.ts' ? 'new.ts' : undefined);
     expect(missing(commits, ['a.ts', 'new.ts'])).toEqual(['old.ts']);
     expect(missing(commits, ['a.ts', 'new.ts'], { renamedTo })).toEqual([]);
+    expect(missing(commits, ['a.ts'], { renamedTo: () => null })).toEqual([]);
   });
 });
 

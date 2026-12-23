@@ -2877,6 +2877,35 @@ describe('RepoStore', () => {
         expect(provider.listCommitsCalls.filter((call) => call.path === 'old.ts')).toHaveLength(1);
       });
 
+      it('does not take a deleted file for the one that had its path before', async () => {
+        // Long ago util.ts became text.ts. The util.ts that README.md changed with
+        // came later, and has been deleted since in a commit of its own.
+        const dated = (sha: string, day: number) => ({
+          ...commit(sha),
+          authoredAt: `2026-01-0${day}T00:00:00Z`,
+        });
+        const [gone, both, moved] = [dated('gone', 3), dated('both', 2), dated('moved', 1)];
+        provider.listCommitsResult = historyOf({
+          '@main': [gone, both, moved],
+          'README.md@main': [both],
+        });
+        provider.commitFilesResult = (sha) =>
+          sha === 'gone'
+            ? Promise.resolve([{ path: 'util.ts', status: 'removed' }])
+            : changing({
+                both: ['README.md', 'util.ts'],
+                moved: ['util.ts > src/deep/main.ts'],
+              })(sha);
+
+        await store.computeCoChange(); // sees all three
+        await store.computeCoChangeFor('README.md');
+
+        const partners = relatedFiles(store.coupleFocus()!.result, 'README.md');
+        expect(partners.map((r) => r.path)).toEqual(['util.ts']);
+        // Its end is known by now, so nothing has to be looked up.
+        expect(provider.listCommitsCalls.some((call) => call.path === 'util.ts')).toBe(false);
+      });
+
       it('looks up a rename from before the recent commits as well', async () => {
         // A parallel branch changed the old path after the file had moved on main.
         const recent = Array.from({ length: 74 }, (_, i) => commit(`c${i}`));
