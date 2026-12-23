@@ -89,7 +89,7 @@ interface FinderResult {
                 <button
                   type="button"
                   class="flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-sm transition-colors"
-                  [class]="i === activeIndex() ? 'bg-indigo-500/20' : 'hover:bg-white/5'"
+                  [class]="i === activeIndex() ? 'bg-indigo-500/20' : 'hover:bg-overlay/5'"
                   (pointermove)="activeIndex.set(i)"
                   (click)="choose(result.path)"
                 >

@@ -61,6 +61,7 @@ import {
   collaboratorsOf,
 } from '../../core/util/team-graph';
 import { TreemapTile, squarify } from '../../core/util/treemap';
+import { SERIES_COLORS } from './series-colors';
 
 /** The Insights tabs; also the `?insights=` deep-link values. */
 export type InsightsTab =
@@ -123,8 +124,8 @@ const CLUSTER_H = 220;
  * itself stays horizontal and readable.
  */
 const CLUSTER_ROTATION = (20 * Math.PI) / 180;
-/** Cold → hot fills, anchored at the five heat/risk thresholds. */
-const HEAT_FILLS = ['#3f3f46', '#854d0e', '#b45309', '#ea580c', '#ef4444'];
+/** Cold → hot fills at the five heat/risk thresholds; `styles.css` has the values per theme. */
+const HEAT_FILLS = [0, 1, 2, 3, 4].map((level) => `var(--heat-${level})`);
 
 /** Most active developers drawn in the team graph (the rest stay in the data). */
 const MAX_DEVELOPERS = 40;
@@ -139,36 +140,12 @@ const TEAM_W = 1600;
 const TEAM_H = 900;
 /** Padding (viewBox units) kept around the fitted graph for discs + labels. */
 const TEAM_MARGIN = 150;
-/** Categorical node fills, indexed by connected component (the "teams"). */
-const TEAM_COLORS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f472b6',
-  '#60a5fa',
-  '#a78bfa',
-  '#fb923c',
-  '#22d3ee',
-];
 /** Fill for a developer who shares no files with anyone (a silo). */
-const SILO_FILL = '#52525b';
+const SILO_FILL = 'var(--color-zinc-600)';
 /** Default blend toward the temporal (recent-collaboration) tie strength. */
 const DEFAULT_TEMPORAL_WEIGHT = 0.5;
 /** Edge pull (< 1) for the team layout — loosens tight clusters so labels stay legible. */
 const TEAM_ATTRACTION = 0.3;
-
-/** Linear interpolation between two `#rrggbb` colours, `t` clamped to [0,1]. */
-function lerpHex(from: string, to: string, t: number): string {
-  const c = Math.max(0, Math.min(1, t));
-  const f = parseInt(from.slice(1), 16);
-  const g = parseInt(to.slice(1), 16);
-  const mix = (shift: number): number => {
-    const a = (f >> shift) & 255;
-    const b = (g >> shift) & 255;
-    return Math.round(a + (b - a) * c);
-  };
-  return `#${((1 << 24) | (mix(16) << 16) | (mix(8) << 8) | mix(0)).toString(16).slice(1)}`;
-}
 
 /**
  * Cold → hot fill for `value`, interpolated *continuously* between the
@@ -183,7 +160,8 @@ function heatColor(value: number, thresholds: readonly number[]): string {
   for (let i = 1; i < thresholds.length; i++) {
     if (value < thresholds[i]) {
       const span = thresholds[i] - thresholds[i - 1] || 1;
-      return lerpHex(HEAT_FILLS[i - 1], HEAT_FILLS[i], (value - thresholds[i - 1]) / span);
+      const share = ((value - thresholds[i - 1]) / span) * 100;
+      return `color-mix(in srgb, ${HEAT_FILLS[i - 1]}, ${HEAT_FILLS[i]} ${share.toFixed(1)}%)`;
     }
   }
   return HEAT_FILLS[HEAT_FILLS.length - 1];
@@ -339,16 +317,16 @@ const COHORT_VB = { w: 340, h: 150, l: 38, r: 12, t: 12, b: 10 };
 const COHORT_BUCKETS: readonly CohortBucket[] = ['week', 'month', 'year'];
 /** Categorical fills for the authorship breakdown, cycled. */
 const AUTHOR_FILLS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f87171',
-  '#22d3ee',
-  '#c084fc',
-  '#f472b6',
-  '#a3e635',
-  '#fb923c',
-  '#94a3b8',
+  'var(--chart-indigo)',
+  'var(--chart-emerald)',
+  'var(--chart-amber)',
+  'var(--chart-red)',
+  'var(--chart-cyan)',
+  'var(--chart-purple)',
+  'var(--chart-pink)',
+  'var(--chart-lime)',
+  'var(--chart-orange)',
+  'var(--chart-slate)',
 ];
 
 interface GraphNode {
@@ -472,8 +450,8 @@ interface Quadrant {
       height: 0.75rem;
       width: 0.75rem;
       border-radius: 9999px;
-      background: #818cf8;
-      border: 2px solid #18181b;
+      background: var(--chart-indigo);
+      border: 2px solid var(--color-zinc-900);
       cursor: pointer;
     }
     .dual-range input[type='range']::-moz-range-thumb {
@@ -481,16 +459,16 @@ interface Quadrant {
       height: 0.75rem;
       width: 0.75rem;
       border-radius: 9999px;
-      background: #818cf8;
-      border: 2px solid #18181b;
+      background: var(--chart-indigo);
+      border: 2px solid var(--color-zinc-900);
       cursor: pointer;
     }
     .dual-range input[type='range']:focus-visible::-webkit-slider-thumb {
-      outline: 2px solid #a5b4fc;
+      outline: 2px solid var(--color-indigo-300);
       outline-offset: 1px;
     }
     .dual-range input[type='range']:focus-visible::-moz-range-thumb {
-      outline: 2px solid #a5b4fc;
+      outline: 2px solid var(--color-indigo-300);
       outline-offset: 1px;
     }
   `,
@@ -665,7 +643,7 @@ interface Quadrant {
                         [attr.width]="tile.w"
                         [attr.height]="tile.h"
                         [attr.fill]="fill(tile.value)"
-                        stroke="#18181b"
+                        stroke="var(--color-zinc-900)"
                         stroke-width="2"
                         class="transition-opacity hover:opacity-80"
                       />
@@ -688,7 +666,7 @@ interface Quadrant {
                     <li>
                       <button
                         type="button"
-                        class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                        class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                         [title]="hot.path + ' — score ' + score(hot)"
                         (click)="openFile.emit(hot.path)"
                       >
@@ -732,7 +710,7 @@ interface Quadrant {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                           [title]="
                             file.path +
                             ' — ' +
@@ -822,7 +800,7 @@ interface Quadrant {
               <ul class="space-y-1">
                 @for (rel of focusRelated(); track rel.path) {
                   <li
-                    class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                    class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                   >
                     <button
                       type="button"
@@ -875,7 +853,7 @@ interface Quadrant {
                     [class]="
                       granularity() === 'files'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'hover:bg-white/10'
+                        : 'hover:bg-overlay/10'
                     "
                     [attr.aria-pressed]="granularity() === 'files'"
                     (click)="granularity.set('files')"
@@ -888,7 +866,7 @@ interface Quadrant {
                     [class]="
                       granularity() === 'modules'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'hover:bg-white/10'
+                        : 'hover:bg-overlay/10'
                     "
                     [attr.aria-pressed]="granularity() === 'modules'"
                     (click)="granularity.set('modules')"
@@ -968,7 +946,7 @@ interface Quadrant {
                                 [attr.y1]="edge.y1"
                                 [attr.x2]="edge.x2"
                                 [attr.y2]="edge.y2"
-                                stroke="#818cf8"
+                                stroke="var(--chart-indigo)"
                                 [attr.stroke-opacity]="edge.opacity"
                                 [attr.stroke-width]="edge.width"
                               />
@@ -978,8 +956,8 @@ interface Quadrant {
                                 text-anchor="middle"
                                 dominant-baseline="central"
                                 font-size="9"
-                                fill="#c7d2fe"
-                                stroke="#09090b"
+                                fill="var(--color-indigo-200)"
+                                stroke="var(--color-zinc-950)"
                                 stroke-width="2.5"
                                 paint-order="stroke"
                                 class="pointer-events-none font-mono tabular-nums"
@@ -991,13 +969,18 @@ interface Quadrant {
                           @for (node of graph.nodes; track node.path) {
                             <g>
                               <title>{{ node.path }}</title>
-                              <circle [attr.cx]="node.x" [attr.cy]="node.y" r="5" fill="#818cf8" />
+                              <circle
+                                [attr.cx]="node.x"
+                                [attr.cy]="node.y"
+                                r="5"
+                                fill="var(--chart-indigo)"
+                              />
                               <text
                                 [attr.x]="node.x"
                                 [attr.y]="node.y - 9"
                                 text-anchor="middle"
                                 font-size="11"
-                                fill="#e4e4e7"
+                                fill="var(--color-zinc-200)"
                                 class="pointer-events-none font-mono"
                               >
                                 {{ nodeLabel(node.label) }}
@@ -1098,7 +1081,7 @@ interface Quadrant {
                                 [attr.y1]="edge.y1"
                                 [attr.x2]="edge.x2"
                                 [attr.y2]="edge.y2"
-                                stroke="#818cf8"
+                                stroke="var(--chart-indigo)"
                                 [attr.stroke-opacity]="edge.opacity"
                                 [attr.stroke-width]="edge.width"
                               />
@@ -1108,8 +1091,8 @@ interface Quadrant {
                                 text-anchor="middle"
                                 dominant-baseline="central"
                                 font-size="9"
-                                fill="#c7d2fe"
-                                stroke="#09090b"
+                                fill="var(--color-indigo-200)"
+                                stroke="var(--color-zinc-950)"
                                 stroke-width="2.5"
                                 paint-order="stroke"
                                 class="pointer-events-none font-mono tabular-nums"
@@ -1121,13 +1104,18 @@ interface Quadrant {
                           @for (node of graph.nodes; track node.path) {
                             <g class="cursor-pointer" (click)="focusFile.emit(node.path)">
                               <title>{{ node.path }}</title>
-                              <circle [attr.cx]="node.x" [attr.cy]="node.y" r="5" fill="#818cf8" />
+                              <circle
+                                [attr.cx]="node.x"
+                                [attr.cy]="node.y"
+                                r="5"
+                                fill="var(--chart-indigo)"
+                              />
                               <text
                                 [attr.x]="node.x"
                                 [attr.y]="node.y - 9"
                                 text-anchor="middle"
                                 font-size="11"
-                                fill="#e4e4e7"
+                                fill="var(--color-zinc-200)"
                                 class="pointer-events-none font-mono"
                               >
                                 {{ nodeLabel(node.label) }}
@@ -1150,7 +1138,7 @@ interface Quadrant {
                 <ul class="space-y-1">
                   @for (pair of pairs(); track $index) {
                     <li
-                      class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                      class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                     >
                       <span class="flex min-w-0 flex-1 items-center gap-1.5">
                         <button
@@ -1202,7 +1190,7 @@ interface Quadrant {
                   <ul class="space-y-1">
                     @for (pair of surprising(); track $index) {
                       <li
-                        class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                        class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                       >
                         <span class="flex min-w-0 flex-1 items-center gap-1.5">
                           <button
@@ -1289,11 +1277,11 @@ interface Quadrant {
                   <span class="tabular-nums">{{ graph().silos.length }} working solo</span>
                 }
                 @if (moreDevelopers() > 0) {
-                  <span class="text-zinc-700">· showing the {{ maxDevelopers }} most active</span>
+                  <span class="text-zinc-600">· showing the {{ maxDevelopers }} most active</span>
                 }
                 @if (s.history.scope.byBots; as bots) {
                   <span
-                    class="text-zinc-700"
+                    class="text-zinc-600"
                     title="Automated accounts are not listed as people. Their commits still count as changes in Hotspots and Coupling."
                     >· {{ plural(bots, 'bot commit') }} not shown</span
                   >
@@ -1336,7 +1324,7 @@ interface Quadrant {
                       [attr.y1]="edge.y1"
                       [attr.x2]="edge.x2"
                       [attr.y2]="edge.y2"
-                      stroke="#6366f1"
+                      stroke="var(--chart-link)"
                       [attr.stroke-opacity]="edgeOpacity(edge)"
                       [attr.stroke-width]="edge.width"
                     />
@@ -1353,7 +1341,9 @@ interface Quadrant {
                         [attr.cy]="node.y"
                         [attr.r]="node.r"
                         [attr.fill]="node.fill"
-                        [attr.stroke]="selected() === node.id ? '#fafafa' : '#18181b'"
+                        [attr.stroke]="
+                          selected() === node.id ? 'var(--color-zinc-50)' : 'var(--color-zinc-900)'
+                        "
                         [attr.stroke-width]="selected() === node.id ? 4 : 2"
                       />
                       <text
@@ -1361,7 +1351,7 @@ interface Quadrant {
                         [attr.y]="node.ly"
                         [attr.text-anchor]="node.anchor"
                         font-size="20"
-                        fill="#d4d4d8"
+                        fill="var(--color-zinc-300)"
                         class="pointer-events-none font-mono"
                       >
                         {{ node.label }}
@@ -1410,7 +1400,7 @@ interface Quadrant {
                     <ul class="space-y-1">
                       @for (mate of selectedCollaborators(); track mate.id) {
                         <li
-                          class="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-white/[0.03]"
+                          class="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-overlay/[0.03]"
                         >
                           <span
                             class="size-2 shrink-0 rounded-full"
@@ -1448,7 +1438,7 @@ interface Quadrant {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                           [title]="dev.name"
                           (click)="toggleDeveloper(dev.id)"
                         >
@@ -1573,7 +1563,7 @@ interface Quadrant {
                       [attr.y1]="q.y1"
                       [attr.x2]="q.midX"
                       [attr.y2]="q.y0"
-                      stroke="#3f3f46"
+                      stroke="var(--color-zinc-700)"
                       stroke-width="1.5"
                       stroke-dasharray="6 7"
                     />
@@ -1582,7 +1572,7 @@ interface Quadrant {
                       [attr.y1]="q.midY"
                       [attr.x2]="q.x1"
                       [attr.y2]="q.midY"
-                      stroke="#3f3f46"
+                      stroke="var(--color-zinc-700)"
                       stroke-width="1.5"
                       stroke-dasharray="6 7"
                     />
@@ -1590,19 +1580,24 @@ interface Quadrant {
                       [attr.x]="q.x1"
                       [attr.y]="q.y0 + 40"
                       text-anchor="end"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                       font-size="22"
                     >
                       larger files →
                     </text>
-                    <text [attr.x]="q.x0 - 6" [attr.y]="q.y1 - 16" fill="#71717a" font-size="22">
+                    <text
+                      [attr.x]="q.x0 - 6"
+                      [attr.y]="q.y1 - 16"
+                      fill="var(--color-zinc-500)"
+                      font-size="22"
+                    >
                       ↑ more orphaned
                     </text>
                     <text
                       [attr.x]="q.x1"
                       [attr.y]="q.y1 - 16"
                       text-anchor="end"
-                      fill="#a1a1aa"
+                      fill="var(--color-zinc-400)"
                       font-size="22"
                     >
                       most at risk ↗
@@ -1620,7 +1615,7 @@ interface Quadrant {
                             [attr.cy]="p.cy"
                             [attr.r]="p.r + 7"
                             fill="none"
-                            stroke="#818cf8"
+                            stroke="var(--chart-indigo)"
                             stroke-width="3"
                           />
                         }
@@ -1630,7 +1625,7 @@ interface Quadrant {
                           [attr.r]="p.r"
                           [attr.fill]="p.fill"
                           fill-opacity="0.7"
-                          stroke="#18181b"
+                          stroke="var(--color-zinc-900)"
                           stroke-width="2"
                           class="transition-opacity hover:opacity-100"
                         />
@@ -1643,7 +1638,7 @@ interface Quadrant {
                           [attr.cy]="h.cy"
                           [attr.r]="h.r"
                           fill="none"
-                          stroke="#fafafa"
+                          stroke="var(--color-zinc-50)"
                           stroke-width="2.5"
                         />
                         <rect
@@ -1652,15 +1647,15 @@ interface Quadrant {
                           [attr.width]="quadTipW"
                           [attr.height]="quadTipH"
                           rx="12"
-                          fill="#09090b"
+                          fill="var(--color-zinc-950)"
                           fill-opacity="0.95"
-                          stroke="#3f3f46"
+                          stroke="var(--color-zinc-700)"
                           stroke-width="1.5"
                         />
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 46"
-                          fill="#fafafa"
+                          fill="var(--color-zinc-50)"
                           font-size="26"
                           font-weight="600"
                         >
@@ -1669,7 +1664,7 @@ interface Quadrant {
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 86"
-                          fill="#a1a1aa"
+                          fill="var(--color-zinc-400)"
                           font-size="23"
                         >
                           {{ pct(h.file.orphanedShare) }}% orphaned · {{ sizeOf(h.file.size) }}
@@ -1677,7 +1672,7 @@ interface Quadrant {
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 124"
-                          fill="#a1a1aa"
+                          fill="var(--color-zinc-400)"
                           font-size="23"
                         >
                           {{ expertLine(h.file) }}
@@ -1705,7 +1700,7 @@ interface Quadrant {
                     >
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                        class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                         [attr.aria-pressed]="selectedRisk() === risk.path"
                         [title]="
                           label(risk.path) +
@@ -1732,7 +1727,7 @@ interface Quadrant {
                             ex.name
                           }}</span>
                           @if (!ex.active && ex.lastActiveAt) {
-                            <span class="shrink-0 text-[11px] text-amber-500/80"
+                            <span class="shrink-0 text-[11px] text-amber-300/80"
                               >gone {{ when(ex.lastActiveAt) }}</span
                             >
                           }
@@ -1749,7 +1744,7 @@ interface Quadrant {
                       </button>
                       <button
                         type="button"
-                        class="shrink-0 rounded p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-indigo-300"
+                        class="shrink-0 rounded p-1.5 text-zinc-500 transition hover:bg-overlay/[0.06] hover:text-indigo-300"
                         [attr.aria-label]="'Open ' + risk.path"
                         [title]="'Open ' + label(risk.path)"
                         (click)="openFile.emit(risk.path)"
@@ -1785,7 +1780,7 @@ interface Quadrant {
                             a.name
                           }}</span>
                           @if (!a.active && a.lastActiveAt) {
-                            <span class="shrink-0 text-[11px] text-amber-500/80"
+                            <span class="shrink-0 text-[11px] text-amber-300/80"
                               >gone {{ when(a.lastActiveAt) }}</span
                             >
                           }
@@ -1906,20 +1901,20 @@ interface Quadrant {
                     preserveAspectRatio="none"
                     aria-hidden="true"
                   >
-                    <rect x="0" y="0" width="100" height="4" fill="#3f3f46" />
+                    <rect x="0" y="0" width="100" height="4" fill="var(--color-zinc-700)" />
                     <rect
                       x="0"
                       y="0"
                       [attr.width]="barPct(d.alreadyOrphaned, d.filesWithExperts)"
                       height="4"
-                      fill="#ef4444"
+                      fill="var(--heat-4)"
                     />
                     <rect
                       [attr.x]="barPct(d.alreadyOrphaned, d.filesWithExperts)"
                       y="0"
                       [attr.width]="barPct(d.newlyOrphaned, d.filesWithExperts)"
                       height="4"
-                      fill="#f59e0b"
+                      fill="var(--chart-at-risk)"
                     />
                   </svg>
                   @if (newlyOrphanedTop().length) {
@@ -1956,7 +1951,7 @@ interface Quadrant {
                       [class]="
                         isDeparted(c.id)
                           ? 'bg-amber-500/15 ring-1 ring-amber-400/40'
-                          : 'hover:bg-white/[0.03]'
+                          : 'hover:bg-overlay/[0.03]'
                       "
                       (click)="toggleDeparted(c.id)"
                       [title]="'Toggle ' + c.name + ' as departed'"
@@ -2061,7 +2056,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'hour'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('hour')"
                   >
@@ -2073,7 +2068,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'month'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('month')"
                   >
@@ -2085,7 +2080,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'year'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('year')"
                   >
@@ -2191,6 +2186,7 @@ interface Quadrant {
                     #wrappedTrack
                     class="slim-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
                   >
+                    <!-- Dark in either theme (literal colours), like the PNG a card exports. -->
                     @for (card of wrappedCards(); track card.key) {
                       <figure
                         class="relative flex aspect-square w-56 shrink-0 snap-start flex-col justify-between overflow-hidden rounded-xl border border-zinc-800 p-4"
@@ -2204,16 +2200,16 @@ interface Quadrant {
                         </figcaption>
                         <div class="min-h-0">
                           <p
-                            class="truncate text-2xl font-semibold text-zinc-50"
+                            class="truncate text-2xl font-semibold text-[#fafafa]"
                             [title]="card.value"
                           >
                             {{ card.value }}
                           </p>
-                          <p class="mt-1 line-clamp-2 text-xs text-zinc-400">{{ card.caption }}</p>
+                          <p class="mt-1 line-clamp-2 text-xs text-[#a1a1aa]">{{ card.caption }}</p>
                         </div>
                         <button
                           type="button"
-                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-zinc-200 transition hover:bg-black/40 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/20"
+                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-[#e4e4e7] transition hover:bg-black/40 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/20"
                           [disabled]="!exportsReady()"
                           (click)="exportCard(card)"
                           [title]="
@@ -2289,7 +2285,7 @@ interface Quadrant {
                       [attr.y1]="yt.y"
                       [attr.x2]="c.rightX"
                       [attr.y2]="yt.y"
-                      stroke="#27272a"
+                      stroke="var(--color-zinc-800)"
                       stroke-width="1"
                     />
                     <text
@@ -2297,7 +2293,7 @@ interface Quadrant {
                       [attr.y]="yt.y + 3"
                       text-anchor="end"
                       font-size="9"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                     >
                       {{ yt.label }}%
                     </text>
@@ -2308,7 +2304,7 @@ interface Quadrant {
                       [attr.y]="c.h - 12"
                       text-anchor="middle"
                       font-size="9"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                     >
                       {{ xt.label }}y
                     </text>
@@ -2317,7 +2313,7 @@ interface Quadrant {
                   <polyline
                     [attr.points]="c.bench"
                     fill="none"
-                    stroke="#a1a1aa"
+                    stroke="var(--color-zinc-400)"
                     stroke-width="1.5"
                     stroke-dasharray="4 3"
                     stroke-opacity="0.7"
@@ -2328,12 +2324,17 @@ interface Quadrant {
                       [attr.y1]="c.t"
                       [attr.x2]="c.halfLifeX"
                       [attr.y2]="c.halfY"
-                      stroke="#34d399"
+                      stroke="var(--chart-emerald)"
                       stroke-width="1"
                       stroke-dasharray="2 2"
                     />
                   }
-                  <path [attr.d]="c.path" fill="none" stroke="#818cf8" stroke-width="2" />
+                  <path
+                    [attr.d]="c.path"
+                    fill="none"
+                    stroke="var(--chart-indigo)"
+                    stroke-width="2"
+                  />
                 </svg>
                 <div class="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-zinc-400">
                   <span>
@@ -2397,7 +2398,7 @@ interface Quadrant {
                       [attr.d]="band.path"
                       [attr.fill]="band.color"
                       fill-opacity="0.85"
-                      stroke="#18181b"
+                      stroke="var(--color-zinc-900)"
                       stroke-width="0.4"
                     >
                       <title>{{ band.key }} — {{ plural(band.current, 'line') }} now</title>
@@ -3099,7 +3100,7 @@ export class InsightsView {
   protected cohortFill(index: number, count: number): string {
     // Oldest cohort cool (blue), newest warm (orange).
     const hue = count <= 1 ? 210 : 210 - (190 * index) / (count - 1);
-    return `hsl(${hue.toFixed(0)} 70% 58%)`;
+    return `hsl(${hue.toFixed(0)} 70% var(--cohort-lightness))`;
   }
 
   /** Slider position (0 week, 1 month, 2 year) for the current granularity. */
@@ -3309,7 +3310,7 @@ export class InsightsView {
         caption,
         scope,
         accent,
-        bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%)`,
+        bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%), #09090b`,
       });
     const times = this.commitTimes();
     if (times.length) {
@@ -3572,7 +3573,7 @@ export class InsightsView {
         lx: point.x,
         ly: point.y + r + 22,
         anchor: 'middle',
-        fill: TEAM_COLORS[component % TEAM_COLORS.length],
+        fill: SERIES_COLORS[component % SERIES_COLORS.length],
         commits: dev.commits,
         files: dev.files,
         collaborators: dev.collaborators,

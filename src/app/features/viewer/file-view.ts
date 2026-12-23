@@ -216,7 +216,7 @@ interface BlameWindow {
                 <div aria-hidden="true" [style.height.px]="win.topPad"></div>
               }
               @for (row of win.rows; track row.lineNo) {
-                <div class="flex hover:bg-white/[0.02]">
+                <div class="flex hover:bg-overlay/[0.02]">
                   <span class="w-52 shrink-0 pl-4 text-xs leading-6 select-none">
                     @if (row.cell.sha; as sha) {
                       <button

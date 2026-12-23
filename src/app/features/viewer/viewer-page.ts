@@ -183,7 +183,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
         }
         <a
           routerLink="/"
-          class="shrink-0 text-sm font-semibold tracking-tight text-zinc-100 transition hover:text-white"
+          class="shrink-0 text-sm font-semibold tracking-tight text-zinc-100 transition hover:text-zinc-50"
         >
           Time Tracer
         </a>
@@ -193,7 +193,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
         <div class="flex min-w-0 items-center gap-2">
           @if (store.linksFor(); as links) {
             <a
-              class="truncate font-mono text-sm text-zinc-300 transition hover:text-white hover:underline"
+              class="truncate font-mono text-sm text-zinc-300 transition hover:text-zinc-50 hover:underline"
               [href]="links.repoUrl"
               target="_blank"
               rel="noopener noreferrer"
@@ -477,7 +477,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                           >{{ abbrev(at) }}</a
                         >
                         — {{ commit.summary }}
-                        <span class="opacity-60">
+                        <span class="opacity-70">
                           · {{ commit.authorName }} · {{ when(commit.authoredAt) }}</span
                         >
                       } @else {
@@ -485,7 +485,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                       }
                     } @else {
                       Current version
-                      <span class="font-mono opacity-70">· {{ store.ref() }}</span>
+                      <span class="font-mono opacity-85">· {{ store.ref() }}</span>
                     }
                   </span>
                   <span class="flex-1"></span>
@@ -497,7 +497,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                         ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-200'
                         : store.viewAt()
                           ? 'border-slate-400/30 hover:bg-slate-400/10'
-                          : 'border-zinc-700 hover:bg-white/10'
+                          : 'border-zinc-700 hover:bg-overlay/10'
                     "
                     [attr.aria-pressed]="ownersOpen()"
                     (click)="toggleOwners()"
@@ -519,7 +519,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                           ? store.viewAt()
                             ? 'bg-slate-400/25 font-medium'
                             : 'bg-zinc-700/60 font-medium text-zinc-200'
-                          : 'hover:bg-white/10'
+                          : 'hover:bg-overlay/10'
                       "
                       (click)="setDiffMode(false)"
                     >
@@ -530,7 +530,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                       class="border-l px-2 py-0.5 transition disabled:cursor-not-allowed disabled:opacity-40"
                       [class]="
                         (store.viewAt() ? 'border-slate-400/30 ' : 'border-zinc-700 ') +
-                        (diffMode() ? 'bg-slate-400/25 font-medium' : 'enabled:hover:bg-white/10')
+                        (diffMode() ? 'bg-slate-400/25 font-medium' : 'enabled:hover:bg-overlay/10')
                       "
                       [disabled]="!store.viewAt()"
                       [title]="
@@ -549,7 +549,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                     [class]="
                       store.viewAt()
                         ? 'border-slate-400/30 enabled:hover:bg-slate-400/10'
-                        : 'border-zinc-700 enabled:hover:bg-white/10'
+                        : 'border-zinc-700 enabled:hover:bg-overlay/10'
                     "
                     [disabled]="olderDisabled()"
                     (click)="stepOlder()"
@@ -563,7 +563,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                     [class]="
                       store.viewAt()
                         ? 'border-slate-400/30 enabled:hover:bg-slate-400/10'
-                        : 'border-zinc-700 enabled:hover:bg-white/10'
+                        : 'border-zinc-700 enabled:hover:bg-overlay/10'
                     "
                     [disabled]="newerDisabled()"
                     (click)="stepNewer()"

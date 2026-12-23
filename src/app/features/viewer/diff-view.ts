@@ -99,7 +99,7 @@ function traceFields(run: ChangeRun | undefined): {
               <span class="truncate" [title]="'Comparing against ' + cmp">vs {{ cmp }}</span>
               <button
                 type="button"
-                class="shrink-0 rounded p-0.5 text-amber-200/70 transition hover:bg-white/10 hover:text-amber-100"
+                class="shrink-0 rounded p-0.5 text-amber-200/70 transition hover:bg-overlay/10 hover:text-amber-100"
                 (click)="comparisonClear.emit()"
                 aria-label="Stop comparing"
                 title="Back to this commit's own changes"

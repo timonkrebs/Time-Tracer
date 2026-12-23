@@ -146,7 +146,7 @@ import { BranchesState } from '../../core/store/repo-store';
                     type="button"
                     role="option"
                     class="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs transition-colors"
-                    [class]="i === activeIndex() ? 'bg-indigo-500/20' : 'hover:bg-white/5'"
+                    [class]="i === activeIndex() ? 'bg-indigo-500/20' : 'hover:bg-overlay/5'"
                     [attr.aria-selected]="name === ref()"
                     (pointermove)="activeIndex.set(i)"
                     (click)="choose(name)"

@@ -341,6 +341,26 @@ describe('InsightsView', () => {
     expect(opened).toEqual(['src/hot.ts']);
   });
 
+  it('colours the treemap from cold to hot by score, in the colours of the theme', async () => {
+    await setState(
+      analysed([
+        ...times(40, { files: ['src/hot.ts'] }),
+        ...times(5, { files: ['src/warm.ts'] }),
+        { files: ['src/cool.ts'] },
+      ]),
+    );
+    const fill = (name: string): string | null | undefined =>
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('svg g'))
+        .find((tile) => tile.textContent?.includes(name))
+        ?.querySelector('rect')
+        ?.getAttribute('fill');
+
+    expect(fill('hot.ts')).toBe('var(--heat-4)');
+    // Between two thresholds the fill is a blend, not the lower of the two colours.
+    expect(fill('warm.ts')).toMatch(/^color-mix\(in srgb, var\(--heat-2\), var\(--heat-3\) \d/);
+    expect(fill('cool.ts')).toMatch(/^color-mix\(in srgb, var\(--heat-0\), var\(--heat-1\) \d/);
+  });
+
   it('still tiles a zero-size hotspot (absent from the tree), not just lists it', async () => {
     await setState(ZERO_SIZED);
     // size 0 would be dropped by squarify; clamped, it stays a tile so the
@@ -588,7 +608,7 @@ describe('InsightsView', () => {
         fixture.nativeElement.querySelectorAll('button[aria-pressed]') as HTMLButtonElement[],
       ).find((b) => (b.textContent ?? '').includes(name))!;
     const selectionRing = (): Element | null =>
-      fixture.nativeElement.querySelector('svg circle[stroke="#818cf8"]');
+      fixture.nativeElement.querySelector('svg circle[stroke="var(--chart-indigo)"]');
 
     // Nothing selected: no ring on the chart, row not pressed.
     expect(selectionRing()).toBeNull();

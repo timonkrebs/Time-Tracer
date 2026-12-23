@@ -31,6 +31,7 @@ import {
 import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { CopyButton } from './copy-button';
+import { SERIES_COLORS } from './series-colors';
 
 /** Horizontal space per commit column. */
 const COL_W = 32;
@@ -44,20 +45,8 @@ const PAD_B = 16;
 /** Commit dot radius (large enough for the fill level to read at a glance). */
 const DOT_R = 6.5;
 
-/** Categorical lane colours (same accents the Insights team graph uses). */
-const LANE_COLORS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f472b6',
-  '#60a5fa',
-  '#a78bfa',
-  '#fb923c',
-  '#22d3ee',
-];
-
 /** Tag chips share one accent so they read as tags on any lane. */
-const TAG_COLOR = '#eab308';
+const TAG_COLOR = 'var(--chart-yellow)';
 
 /** Everything but the compared commits fades to this while comparing. */
 const DIM_OPACITY = 0.2;
@@ -332,7 +321,7 @@ interface SizeScale {
                         type="button"
                         role="option"
                         [attr.aria-selected]="pendingAdds().has(name)"
-                        class="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs text-zinc-200 transition-colors hover:bg-white/5"
+                        class="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs text-zinc-200 transition-colors hover:bg-overlay/5"
                         (click)="toggleBranch(name)"
                       >
                         <span
@@ -449,7 +438,7 @@ interface SizeScale {
                     [attr.y]="lane.stripeY"
                     [attr.width]="v.width"
                     [attr.height]="laneHeight"
-                    fill="#ffffff"
+                    fill="var(--color-overlay)"
                     fill-opacity="0.025"
                   />
                 }
@@ -493,8 +482,8 @@ interface SizeScale {
                     [attr.y]="pill.y + 3"
                     text-anchor="middle"
                     font-size="9"
-                    [attr.fill]="pill.color"
-                    class="pointer-events-none select-none"
+                    [style.color]="pill.color"
+                    class="series-text pointer-events-none select-none"
                   >
                     {{ pill.count }}
                   </text>
@@ -530,7 +519,7 @@ interface SizeScale {
                       [attr.cy]="dot.y"
                       [attr.r]="dotRadius + 4"
                       fill="none"
-                      stroke="#818cf8"
+                      stroke="var(--chart-indigo)"
                       stroke-width="2"
                     />
                   }
@@ -589,8 +578,8 @@ interface SizeScale {
                       text-anchor="middle"
                       font-size="9"
                       font-family="ui-monospace, monospace"
-                      [attr.fill]="chip.color"
-                      class="select-none"
+                      [style.color]="chip.color"
+                      class="series-text select-none"
                     >
                       {{ chip.text }}
                     </text>
@@ -693,7 +682,7 @@ interface SizeScale {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-0.5 text-left font-mono text-[11px] transition-colors hover:bg-white/5"
+                          class="flex w-full items-center gap-2 rounded px-2 py-0.5 text-left font-mono text-[11px] transition-colors hover:bg-overlay/5"
                           (click)="
                             openFile.emit({
                               path: file.path,
@@ -832,7 +821,7 @@ interface SizeScale {
             }
             <button
               type="button"
-              class="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+              class="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-overlay/10 hover:text-zinc-200"
               (click)="selectedSha.set(null)"
               aria-label="Close commit details"
             >
@@ -1030,7 +1019,7 @@ export class BranchExplorer {
     const y = (lane: number): number => PAD_T + lane * LANE_H + LANE_H / 2;
     const width = PAD_L + graph.columnCount * COL_W + PAD_R;
     const height = PAD_T + graph.lanes.length * LANE_H + PAD_B;
-    const color = (lane: number): string => LANE_COLORS[lane % LANE_COLORS.length];
+    const color = (lane: number): string => SERIES_COLORS[lane % SERIES_COLORS.length];
 
     const lanes: LaneView[] = graph.lanes.map((lane) => ({
       y: y(lane.index),

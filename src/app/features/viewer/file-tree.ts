@@ -63,7 +63,7 @@ function fileIconColor(name: string): string {
       @if (node.kind === 'dir') {
         <button
           type="button"
-          class="flex w-full items-center gap-1.5 rounded px-2 py-[3px] text-left text-[13px] text-zinc-300 transition-colors hover:bg-white/5"
+          class="flex w-full items-center gap-1.5 rounded px-2 py-[3px] text-left text-[13px] text-zinc-300 transition-colors hover:bg-overlay/5"
           [style.padding-left.px]="8 + depth() * 14"
           (click)="dirToggle.emit(node.path)"
         >
@@ -116,7 +116,7 @@ function fileIconColor(name: string): string {
           [class]="
             selectedPath() === node.path
               ? 'bg-indigo-500/20 text-zinc-50'
-              : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+              : 'text-zinc-400 hover:bg-overlay/5 hover:text-zinc-200'
           "
           [style.padding-left.px]="8 + depth() * 14 + 18"
           (click)="fileSelect.emit(node.path)"

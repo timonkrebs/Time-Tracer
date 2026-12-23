@@ -15,7 +15,7 @@ function textState(lineCount: number): FileState {
 
 function blameRowCount(fixture: ComponentFixture<FileView>): number {
   // Blame rows are the per-line flex divs carrying the hover background.
-  return (fixture.nativeElement as HTMLElement).querySelectorAll('div[class*="hover:bg-white"]')
+  return (fixture.nativeElement as HTMLElement).querySelectorAll('div[class*="hover:bg-overlay"]')
     .length;
 }
 
