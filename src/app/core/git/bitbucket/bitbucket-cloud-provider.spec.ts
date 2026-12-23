@@ -212,7 +212,16 @@ describe('BitbucketCloudProvider', () => {
 
     const commits = await provider.listCommits(slug, { ref: 'main', path: 'README.md' });
 
-    expect(fetchMock.mock.calls[0][0]).toContain('/filehistory/main/README.md');
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toContain('/filehistory/main/README.md');
+    // Without a field list Bitbucket returns commit stubs (hash/links/type
+    // only), and by default it follows renames onto paths the store would
+    // then read at the wrong name.
+    expect(url.searchParams.get('fields')).toContain('values.commit.message');
+    expect(url.searchParams.get('fields')).toContain('values.commit.parents.hash');
+    expect(url.searchParams.get('fields')).toContain('next');
+    expect(url.searchParams.get('renames')).toBe('false');
+    expect(url.searchParams.has('page')).toBe(false);
     expect(commits[0]).toMatchObject({
       sha: 'c1',
       summary: 'feat: x',
@@ -220,6 +229,55 @@ describe('BitbucketCloudProvider', () => {
       authorEmail: 'ada@example.com',
       parentShas: ['p1'],
     });
+  });
+
+  it('pages file history through the opaque next cursors', async () => {
+    const historyPage = (hash: string, next?: string) =>
+      jsonResponse({
+        values: [{ commit: { hash, message: hash, date: '2026-01-01T00:00:00Z' } }],
+        ...(next ? { next } : {}),
+      });
+    const cursor = (token: string) =>
+      `https://api.bitbucket.org/2.0/repositories/acme/rocket/filehistory/main/README.md?pagelen=30&page=${token}`;
+    fetchMock
+      .mockResolvedValueOnce(historyPage('c1', cursor('E8Ux')))
+      .mockResolvedValueOnce(historyPage('c2', cursor('Q7zz')))
+      .mockResolvedValueOnce(historyPage('c3'));
+
+    const page1 = await provider.listCommits(slug, { ref: 'main', path: 'README.md' });
+    const page2 = await provider.listCommits(slug, { ref: 'main', path: 'README.md', page: 2 });
+    const page3 = await provider.listCommits(slug, { ref: 'main', path: 'README.md', page: 3 });
+    const page4 = await provider.listCommits(slug, { ref: 'main', path: 'README.md', page: 4 });
+
+    expect([page1, page2, page3].map((page) => page[0].sha)).toEqual(['c1', 'c2', 'c3']);
+    expect(page4).toEqual([]);
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    // Numeric `page=2` is rejected with 400 "Invalid page"; the cursors are used as given.
+    expect(urls[1]).toBe(cursor('E8Ux'));
+    expect(urls[2]).toBe(cursor('Q7zz'));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('walks forward to a file-history page whose cursor is not known yet', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          values: [{ commit: { hash: 'c1' } }],
+          next: 'https://api.bitbucket.org/next-1',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          values: [{ commit: { hash: 'c2' } }],
+          next: 'https://api.bitbucket.org/next-2',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ values: [{ commit: { hash: 'c3' } }] }));
+
+    const page3 = await provider.listCommits(slug, { ref: 'main', path: 'a.ts', page: 3 });
+
+    expect(page3.map((commit) => commit.sha)).toEqual(['c3']);
+    expect(String(fetchMock.mock.calls[2][0])).toBe('https://api.bitbucket.org/next-2');
   });
 
   it('maps a commit diffstat including renames', async () => {

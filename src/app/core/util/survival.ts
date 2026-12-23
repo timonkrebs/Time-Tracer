@@ -21,6 +21,8 @@
  * "The half-life of code" — see {@link CODE_HALF_LIFE_BENCHMARK}.
  */
 
+import { AuthorIdentity, AuthorIndex, CommitAuthor } from './identity';
+
 const DAY_MS = 86_400_000;
 /** Julian year, so a "10 year" age lines up with the calendar regardless of leap years. */
 export const DAYS_PER_YEAR = 365.25;
@@ -43,7 +45,7 @@ export interface LineLifetime {
    */
   readonly censoredAt?: number;
   /** Author of the adding commit, for the authorship breakdown. */
-  readonly author: string;
+  readonly author: CommitAuthor;
 }
 
 // ───────────────────────────── Kaplan–Meier ─────────────────────────────
@@ -314,7 +316,9 @@ export function cohortStackFor(
 
 /** One author's stake in the code alive today. */
 export interface AuthorCohort {
-  readonly author: string;
+  /** Identity of the author (see `AuthorIdentity`), null for the folded tail. */
+  readonly id: string | null;
+  readonly name: string;
   /** Surviving (alive) lines attributed to this author. */
   readonly lines: number;
   /** Fraction of the surviving lines, 0..1. */
@@ -323,31 +327,47 @@ export interface AuthorCohort {
 
 /**
  * Share of the code **alive at the tip** by author — the "% of code by author"
- * breakdown. Authors are ranked most-lines first; beyond `limit`, the tail is
- * folded into a single "Others" entry so the legend stays bounded.
+ * breakdown, most lines first.
  */
 export function authorShares(
   lifetimes: Iterable<LineLifetime>,
-  options: { limit?: number } = {},
+  authors: AuthorIndex,
 ): AuthorCohort[] {
-  const byAuthor = new Map<string, number>();
+  // All lines of a commit share one author object, so few of them need a lookup.
+  const identities = new Map<CommitAuthor, AuthorIdentity>();
+  const byAuthor = new Map<string, { name: string; lines: number }>();
   let total = 0;
   for (const line of lifetimes) {
     if (line.diedAt !== null || line.censoredAt !== undefined) continue; // only code present at the tip
     total++;
-    byAuthor.set(line.author, (byAuthor.get(line.author) ?? 0) + 1);
+    let identity = identities.get(line.author);
+    if (!identity) identities.set(line.author, (identity = authors.of(line.author)));
+    const entry = byAuthor.get(identity.id);
+    if (entry) entry.lines++;
+    else byAuthor.set(identity.id, { name: identity.name, lines: 1 });
   }
 
-  const ranked = [...byAuthor.entries()]
-    .map(([author, lines]) => ({ author, lines, share: total ? lines / total : 0 }))
-    .sort((a, b) => b.lines - a.lines || a.author.localeCompare(b.author));
+  return [...byAuthor]
+    .map(([id, { name, lines }]) => ({ id, name, lines, share: lines / total }))
+    .sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name));
+}
 
-  const limit = options.limit;
-  if (!limit || ranked.length <= limit) return ranked;
-  const head = ranked.slice(0, limit - 1);
-  const tailLines = ranked.slice(limit - 1).reduce((sum, a) => sum + a.lines, 0);
-  head.push({ author: 'Others', lines: tailLines, share: total ? tailLines / total : 0 });
-  return head;
+/**
+ * Folds everyone past the first `limit - 1` authors into a single "Others"
+ * entry, so a chart legend stays bounded.
+ */
+export function foldTail(authors: readonly AuthorCohort[], limit: number): AuthorCohort[] {
+  if (authors.length <= limit) return [...authors];
+  const tail = authors.slice(limit - 1);
+  return [
+    ...authors.slice(0, limit - 1),
+    {
+      id: null,
+      name: 'Others',
+      lines: tail.reduce((sum, author) => sum + author.lines, 0),
+      share: tail.reduce((sum, author) => sum + author.share, 0),
+    },
+  ];
 }
 
 // ──────────────────────────────── Benchmark ────────────────────────────────
@@ -385,11 +405,11 @@ export interface SurvivalReport {
 /** Runs the three analyses over one lifetime table — the store's publish payload. */
 export function summarizeSurvival(
   lifetimes: Iterable<LineLifetime>,
+  authors: AuthorIndex,
   options: {
     now?: number;
     samples?: number;
     maxBands?: number;
-    authorLimit?: number;
     bucket?: CohortBucket;
   } = {},
 ): SurvivalReport {
@@ -406,7 +426,7 @@ export function summarizeSurvival(
       maxBands: options.maxBands ?? COHORT_MAX_BANDS[bucket],
       bucket,
     }),
-    authors: authorShares(list, { limit: options.authorLimit ?? 8 }),
+    authors: authorShares(list, authors),
     aliveLines: alive,
     trackedLines: list.length,
   };

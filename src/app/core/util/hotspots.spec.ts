@@ -1,7 +1,7 @@
-import { CommitInfo } from '../models';
 import {
   HEAT_THRESHOLDS,
   HotspotCommit,
+  MetricCommit,
   computeFileMetric,
   computeHotspots,
   heatLevel,
@@ -9,17 +9,8 @@ import {
 
 const DAY_MS = 86_400_000;
 
-function commit(authoredAt: string, authorName = 'Ada'): CommitInfo {
-  return {
-    sha: `sha-${authoredAt}-${authorName}`,
-    message: 'msg',
-    summary: 'msg',
-    authorName,
-    authorEmail: null,
-    authoredAt,
-    htmlUrl: '',
-    parentShas: [],
-  };
+function commit(authoredAt: string, name = 'Ada', bot = false): MetricCommit {
+  return { authoredAt, author: { id: name.toLowerCase(), name, bot } };
 }
 
 /** A fixed "now" so age-based weighting is deterministic. */
@@ -34,6 +25,15 @@ describe('computeFileMetric', () => {
     );
     expect(metric.revisions).toBe(3);
     expect(metric.authors).toBe(2);
+  });
+
+  it('counts a bot’s commit as a change, but not the bot as an author', () => {
+    const metric = computeFileMetric(
+      [commit(iso(1), 'Ada'), commit(iso(2), 'renovate[bot]', true)],
+      { now: NOW },
+    );
+    expect(metric.revisions).toBe(2);
+    expect(metric.authors).toBe(1);
   });
 
   it('weights a commit made today at ~1 and one a half-life old at ~0.5', () => {
@@ -113,7 +113,7 @@ describe('heatLevel', () => {
 describe('computeHotspots', () => {
   const now = Date.parse('2026-06-14T00:00:00Z');
   function hc(authoredAt: string, files: string[]): HotspotCommit {
-    return { authorName: 'Ada', authoredAt, files };
+    return { author: { id: 'ada', name: 'Ada', bot: false }, authoredAt, files };
   }
 
   it('ranks files by recency-weighted churn and attaches sizes', () => {
@@ -139,13 +139,12 @@ describe('computeHotspots', () => {
     expect(cold.metric.score).toBeLessThan(hotspots[0].metric.score);
   });
 
-  it('skips commits that touch more files than the cap', () => {
+  it('ranks a file it has no size for, and nothing for a commit without files', () => {
     const commits: HotspotCommit[] = [
-      hc('2026-06-13T00:00:00Z', ['x.ts', 'y.ts', 'z.ts']), // a sweep
+      hc('2026-06-13T00:00:00Z', []), // a sweep
       hc('2026-06-12T00:00:00Z', ['x.ts']),
     ];
-    const hotspots = computeHotspots(commits, new Map(), { now, maxCommitFiles: 2 });
-    // Only the second commit counts; x.ts has one revision, y/z none.
+    const hotspots = computeHotspots(commits, new Map(), { now });
     expect(hotspots).toHaveLength(1);
     expect(hotspots[0]).toMatchObject({ path: 'x.ts', size: 0 });
     expect(hotspots[0].metric.revisions).toBe(1);

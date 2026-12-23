@@ -8,6 +8,7 @@
  */
 
 import type { TreeEntry } from '../models';
+import { AuthorIndex, CommitAuthor } from './identity';
 
 const DAY_MS = 86_400_000;
 /**
@@ -21,9 +22,8 @@ const STALE_HALF_LIFE_DAYS = 730;
 /** A blame line, reduced to the fields the summary needs. */
 export type OwnedLine =
   | {
-      readonly commit: {
+      readonly commit: CommitAuthor & {
         readonly sha: string;
-        readonly authorName: string;
         /** ISO 8601 author date. */
         readonly authoredAt: string;
       };
@@ -33,6 +33,8 @@ export type OwnedLine =
 
 /** One author's stake in the summarised lines. */
 export interface AuthorShare {
+  /** Identity of the author, see `AuthorIdentity`. */
+  readonly id: string;
   readonly name: string;
   /** Attributed lines this author owns. */
   readonly lines: number;
@@ -68,14 +70,18 @@ export interface OwnershipSummary {
 }
 
 interface AuthorAcc {
+  readonly name: string;
   lines: number;
   lastTime: number;
   lastSha: string;
   lastIso: string;
 }
 
-/** Aggregates blame lines into an {@link OwnershipSummary}. */
-export function summarizeOwnership(lines: Iterable<OwnedLine>): OwnershipSummary {
+/** Aggregates blame lines into an {@link OwnershipSummary}, one entry per person. */
+export function summarizeOwnership(
+  lines: Iterable<OwnedLine>,
+  people: AuthorIndex,
+): OwnershipSummary {
   const byAuthor = new Map<string, AuthorAcc>();
   let total = 0;
   let attributed = 0;
@@ -95,9 +101,10 @@ export function summarizeOwnership(lines: Iterable<OwnedLine>): OwnershipSummary
       continue;
     }
     attributed++;
-    const { sha, authorName, authoredAt } = line.commit;
+    const { sha, authoredAt } = line.commit;
+    const { id, name } = people.of(line.commit);
     const time = Date.parse(authoredAt) || 0;
-    const acc = byAuthor.get(authorName);
+    const acc = byAuthor.get(id);
     if (acc) {
       acc.lines++;
       if (time >= acc.lastTime) {
@@ -106,17 +113,18 @@ export function summarizeOwnership(lines: Iterable<OwnedLine>): OwnershipSummary
         acc.lastIso = authoredAt;
       }
     } else {
-      byAuthor.set(authorName, { lines: 1, lastTime: time, lastSha: sha, lastIso: authoredAt });
+      byAuthor.set(id, { name, lines: 1, lastTime: time, lastSha: sha, lastIso: authoredAt });
     }
     if (time > latestTime) {
       latestTime = time;
-      latest = { authorName, authoredAt, sha };
+      latest = { authorName: name, authoredAt, sha };
     }
   }
 
   const authors: AuthorShare[] = [...byAuthor.entries()]
-    .map(([name, acc]) => ({
-      name,
+    .map(([id, acc]) => ({
+      id,
+      name: acc.name,
       lines: acc.lines,
       share: attributed ? acc.lines / attributed : 0,
       lastAuthoredAt: acc.lastIso,
@@ -204,6 +212,7 @@ export interface FileBlame {
  */
 export function computeOwnershipRisk(
   files: Iterable<FileBlame>,
+  people: AuthorIndex,
   options: { now?: number; staleHalfLifeDays?: number } = {},
 ): readonly FileRisk[] {
   const now = options.now ?? Date.now();
@@ -214,16 +223,17 @@ export function computeOwnershipRisk(
     let attributed = 0;
     let staleLines = 0;
     // Lines per author, to name the file's primary owner and when they last touched it.
-    const byAuthor = new Map<string, { lines: number; lastTime: number; lastIso: string }>();
+    const byAuthor = new Map<string, Omit<AuthorAcc, 'lastSha'>>();
     for (const line of file.lines) {
       if (line === null || line === 'older') continue;
-      const { authorName, authoredAt } = line.commit;
+      const { authoredAt } = line.commit;
       const time = Date.parse(authoredAt);
       if (Number.isNaN(time)) continue; // undated blame: no basis to score staleness
       attributed++;
       const ageDays = Math.max(0, (now - time) / DAY_MS);
       staleLines += 1 - 2 ** (-ageDays / halfLife);
-      const acc = byAuthor.get(authorName);
+      const { id, name } = people.of(line.commit);
+      const acc = byAuthor.get(id);
       if (acc) {
         acc.lines++;
         if (time > acc.lastTime) {
@@ -231,15 +241,15 @@ export function computeOwnershipRisk(
           acc.lastIso = authoredAt;
         }
       } else {
-        byAuthor.set(authorName, { lines: 1, lastTime: time, lastIso: authoredAt });
+        byAuthor.set(id, { name, lines: 1, lastTime: time, lastIso: authoredAt });
       }
     }
     let owner: FileRisk['owner'] = null;
     let mostLines = 0;
-    for (const [name, acc] of byAuthor) {
-      if (acc.lines > mostLines) {
-        mostLines = acc.lines;
-        owner = { name, lastAuthoredAt: acc.lastIso };
+    for (const { name, lines, lastIso } of byAuthor.values()) {
+      if (lines > mostLines) {
+        mostLines = lines;
+        owner = { name, lastAuthoredAt: lastIso };
       }
     }
     const staleShare = attributed > 0 ? staleLines / attributed : 0;

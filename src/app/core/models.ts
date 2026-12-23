@@ -168,6 +168,8 @@ export interface CommitFileChange {
 /** Categorised provider failures so the UI can react specifically. */
 export type RepoErrorKind =
   | 'not-found'
+  /** A known local folder whose permission did not survive the reload. */
+  | 'disconnected'
   | 'rate-limited'
   | 'invalid-ref'
   | 'empty-repo'

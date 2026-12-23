@@ -1,5 +1,5 @@
-import { computeKnowledgeRisk } from './knowledge';
 import { busFactorBoard, simulateDeparture } from './bus-factor';
+import { KnowledgeCommit, computeKnowledgeRisk } from './knowledge';
 
 // A small project where one file rests on a single active expert (Ada), one is
 // co-owned (Ada + Cy), and one was last touched years ago (Bo — already gone).
@@ -12,13 +12,20 @@ const SIZES = new Map([
   ['c.ts', 100],
 ]);
 
+const by = (name: string, authoredAt: string, file: string): KnowledgeCommit => ({
+  author: { id: `${name.toLowerCase()}@x.io`, name, bot: false },
+  authoredAt,
+  files: [file],
+  deletions: 0,
+});
+
 function model() {
   return computeKnowledgeRisk(
     [
-      { authorName: 'Ada', authoredAt: RECENT, files: ['a.ts'] },
-      { authorName: 'Ada', authoredAt: RECENT, files: ['c.ts'] },
-      { authorName: 'Cy', authoredAt: RECENT, files: ['c.ts'] },
-      { authorName: 'Bo', authoredAt: OLD, files: ['b.ts'] },
+      by('Ada', RECENT, 'a.ts'),
+      by('Ada', RECENT, 'c.ts'),
+      by('Cy', RECENT, 'c.ts'),
+      by('Bo', OLD, 'b.ts'),
     ],
     SIZES,
     { now: NOW },
@@ -34,10 +41,14 @@ describe('simulateDeparture', () => {
   });
 
   it('orphans a file whose only active expert leaves', () => {
-    const impact = simulateDeparture(model(), new Set(['Ada']));
+    const impact = simulateDeparture(model(), new Set(['ada@x.io']));
     expect(impact.newlyOrphaned).toBe(1);
     expect(impact.newlyOrphanedPaths).toContain('a.ts'); // c.ts still has Cy
     expect(impact.orphanedAfter).toBe(2); // a.ts (new) + b.ts (already)
+  });
+
+  it('takes the people who leave by id, as two of them can share a name', () => {
+    expect(simulateDeparture(model(), new Set(['Ada'])).newlyOrphaned).toBe(0);
   });
 });
 
@@ -46,7 +57,7 @@ describe('busFactorBoard', () => {
     const board = busFactorBoard(model());
     const byName = new Map(board.map((c) => [c.name, c]));
 
-    expect(board[0].name).toBe('Ada'); // highest bus risk first
+    expect(board[0]).toMatchObject({ id: 'ada@x.io', name: 'Ada' }); // highest bus risk first
     expect(byName.get('Ada')?.busRisk).toBe(1);
     expect(byName.get('Cy')?.busRisk).toBe(0); // c.ts also held by Ada
     expect(byName.get('Bo')?.busRisk).toBe(0); // b.ts is already orphaned

@@ -12,6 +12,7 @@ import {
 
 import { TreeEntry } from '../../core/models';
 import { Segment, fuzzyMatchPath, highlightSegments } from '../../core/util/fuzzy';
+import { pluralNoun } from '../../core/util/plural';
 
 /** Number of ranked results rendered at once. */
 const MAX_RESULTS = 50;
@@ -127,7 +128,8 @@ interface FinderResult {
           </ul>
           @if (total() > results().length) {
             <p class="border-t border-zinc-800 px-3 py-1.5 text-center text-[11px] text-zinc-600">
-              Showing {{ results().length }} of {{ total() }} matches — keep typing to narrow them.
+              Showing {{ results().length }} of {{ total() }}
+              {{ pluralNoun(total(), 'match', 'matches') }} — keep typing to narrow them.
             </p>
           }
         }
@@ -144,6 +146,7 @@ export class FileFinder {
   /** The finder was dismissed without choosing. */
   readonly closed = output<void>();
 
+  protected readonly pluralNoun = pluralNoun;
   protected readonly query = signal('');
   protected readonly activeIndex = signal(0);
 

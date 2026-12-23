@@ -15,6 +15,7 @@ import { RepoWebLinks } from '../../core/git/git-provider';
 import { FileState } from '../../core/models';
 import { BlameState } from '../../core/store/repo-store';
 import { LineRange } from '../../core/util/line-range';
+import { plural } from '../../core/util/plural';
 import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
 
 /** Line height of code rows (`leading-6`), used for scroll/highlight maths. */
@@ -68,7 +69,7 @@ interface BlameWindow {
         <span class="truncate font-mono text-xs text-zinc-300">{{ s.path }}</span>
         @if (textInfo(); as info) {
           <span class="shrink-0 text-[11px] text-zinc-600">
-            {{ info.lineCount }} lines · {{ info.formattedSize }}
+            {{ plural(info.lineCount, 'line') }} · {{ info.formattedSize }}
           </span>
         }
         <span class="flex-1"></span>
@@ -104,6 +105,7 @@ interface BlameWindow {
           "
           (click)="blameToggle.emit()"
           aria-label="Toggle blame annotations"
+          [attr.aria-pressed]="blameActive()"
           title="Annotate each line with the commit that introduced it (b)"
         >
           <svg
@@ -132,6 +134,7 @@ interface BlameWindow {
           "
           (click)="historyToggle.emit()"
           aria-label="Toggle history panel"
+          [attr.aria-pressed]="historyActive()"
           title="Show the commits that changed this file (h)"
         >
           <svg
@@ -165,7 +168,7 @@ interface BlameWindow {
             [href]="fileUrl"
             target="_blank"
             rel="noopener noreferrer"
-            >GitHub ↗</a
+            >{{ hostLabel() ?? 'Web' }} ↗</a
           >
         }
       </header>
@@ -297,7 +300,7 @@ interface BlameWindow {
                 [href]="fileUrl"
                 target="_blank"
                 rel="noopener noreferrer"
-                >Open it on GitHub instead</a
+                >Open it on {{ hostLabel() ?? 'the host' }} instead</a
               >
             }
           </div>
@@ -324,8 +327,12 @@ interface BlameWindow {
   `,
 })
 export class FileView {
+  protected readonly plural = plural;
+
   readonly state = input.required<FileState | null>();
   readonly links = input<RepoWebLinks | null>(null);
+  /** Name of the host the web links point to ("GitHub", "GitLab", …). */
+  readonly hostLabel = input<string | null>(null);
   /** Highlights the History button while the panel is open. */
   readonly historyActive = input(false);
   /** Renders per-line blame annotations in the gutter. */

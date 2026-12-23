@@ -2,14 +2,19 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { FolderOwnershipState } from '../../core/store/repo-store';
-import { OwnedLine, summarizeOwnership } from '../../core/util/ownership';
+import { resolveAuthors } from '../../core/util/identity';
+import { OwnedLine, OwnershipSummary, summarizeOwnership } from '../../core/util/ownership';
 import { OwnershipPanel } from './ownership-panel';
 
 function line(authorName: string): OwnedLine {
   return { commit: { sha: authorName, authorName, authoredAt: '2020-01-01T00:00:00Z' } };
 }
 
-const FILE_SUMMARY = summarizeOwnership([line('Ada'), line('Ada'), line('Ada'), line('Bob')]);
+/** Everybody goes by the name in their commits. */
+const summarize = (lines: readonly OwnedLine[]): OwnershipSummary =>
+  summarizeOwnership(lines, resolveAuthors([]));
+
+const FILE_SUMMARY = summarize([line('Ada'), line('Ada'), line('Ada'), line('Bob')]);
 
 describe('OwnershipPanel', () => {
   let fixture: ComponentFixture<OwnershipPanel>;
@@ -64,6 +69,37 @@ describe('OwnershipPanel', () => {
     expect(t).toContain('Ada');
     expect(t).toContain('Bob');
     expect(t).toContain('Bus factor 1'); // Ada owns 75%
+  });
+
+  it('names the unattributed remainder in exports instead of reporting as complete', async () => {
+    // Capture the downloaded blobs instead of letting the <a download> fire.
+    const blobs: Blob[] = [];
+    const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = (blob) => {
+      blobs.push(blob as Blob);
+      return 'blob:test';
+    };
+    URL.revokeObjectURL = () => {};
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    try {
+      fixture.componentRef.setInput('fileSummary', summarize([line('Ada'), line('Ada'), 'older']));
+      await fixture.whenStable();
+
+      button('CSV')!.click();
+      button('JSON')!.click();
+      const [csv, json] = await Promise.all(blobs.map((b) => b.text()));
+
+      // Author shares cover only attributed lines; the older remainder must
+      // be visible in the export, not silently dropped.
+      expect(csv).toContain('(unattributed: older than loaded history),1');
+      expect(JSON.parse(json).olderLines).toBe(1);
+    } finally {
+      URL.createObjectURL = original.create;
+      URL.revokeObjectURL = original.revoke;
+      click.mockRestore();
+    }
   });
 
   it('offers a folder scan and emits when triggered', async () => {

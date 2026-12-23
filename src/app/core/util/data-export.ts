@@ -24,11 +24,18 @@ export function toCsv(headers: readonly string[], rows: readonly (readonly unkno
  * Escapes one CSV cell: a value containing a comma, double-quote, CR or LF is
  * wrapped in double-quotes with embedded quotes doubled. Nullish and non-finite
  * numbers become an empty cell.
+ *
+ * Text that a spreadsheet would read as a formula (a leading `=`, `+`, `-`,
+ * `@`, tab or CR) gets a leading apostrophe. Author names, paths and commit
+ * text come from arbitrary repositories, so an exported cell like
+ * `=HYPERLINK(…)` must stay text when the file is opened in Excel, Calc or
+ * Sheets. Numbers are left alone.
  */
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number' && !Number.isFinite(value)) return '';
-  const text = String(value);
+  let text = String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

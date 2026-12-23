@@ -1,8 +1,10 @@
+import { CommitAuthor, resolveAuthors } from './identity';
 import {
   CODE_HALF_LIFE_BENCHMARK,
   LineLifetime,
   authorShares,
   cohortSeries,
+  foldTail,
   kaplanMeier,
   summarizeSurvival,
   survivalAt,
@@ -11,12 +13,18 @@ import {
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
 
+const ada: CommitAuthor = { authorName: 'Ada' };
+const bob: CommitAuthor = { authorName: 'Bob' };
+const cy: CommitAuthor = { authorName: 'Cy' };
+/** Everybody goes by the name in their commits. */
+const PEOPLE = resolveAuthors([ada, bob, cy]);
+
 /** A line that dies `diedAge` days after birth (birth pinned so the age is exact). */
-function death(diedAge: number, author = 'Ada'): LineLifetime {
+function death(diedAge: number, author = ada): LineLifetime {
   return { bornAt: 0, diedAt: diedAge * DAY, author };
 }
 /** A line still alive at NOW, `age` days old. */
-function alive(age: number, author = 'Ada'): LineLifetime {
+function alive(age: number, author = ada): LineLifetime {
   return { bornAt: NOW - age * DAY, diedAt: null, author };
 }
 
@@ -73,11 +81,11 @@ describe('cohortSeries', () => {
 
   it('counts surviving lines per birth-year cohort over time', () => {
     const lines: LineLifetime[] = [
-      { bornAt: y(2020), diedAt: null, author: 'Ada' },
-      { bornAt: y(2020), diedAt: null, author: 'Ada' },
-      { bornAt: y(2020), diedAt: null, author: 'Bob' },
-      { bornAt: y(2024), diedAt: null, author: 'Bob' },
-      { bornAt: y(2024), diedAt: y(2025), author: 'Bob' }, // born 2024, dead before the tip
+      { bornAt: y(2020), diedAt: null, author: ada },
+      { bornAt: y(2020), diedAt: null, author: ada },
+      { bornAt: y(2020), diedAt: null, author: bob },
+      { bornAt: y(2024), diedAt: null, author: bob },
+      { bornAt: y(2024), diedAt: y(2025), author: bob }, // born 2024, dead before the tip
     ];
     const stack = cohortSeries(lines, { now: tip, samples: 24 });
 
@@ -93,7 +101,7 @@ describe('cohortSeries', () => {
   it('folds the oldest years into one band beyond the cap', () => {
     const lines: LineLifetime[] = [];
     for (let year = 2015; year <= 2024; year++)
-      lines.push({ bornAt: y(year), diedAt: null, author: 'Ada' });
+      lines.push({ bornAt: y(year), diedAt: null, author: ada });
     const stack = cohortSeries(lines, { now: tip, maxBands: 3 });
     // Newest two years kept; everything older folded into one ≤2022 band.
     expect(stack.bands).toEqual(['≤2022', '2023', '2024']);
@@ -102,9 +110,9 @@ describe('cohortSeries', () => {
   it('buckets cohorts by calendar month', () => {
     const at = (year: number, month: number): number => Date.UTC(year, month - 1, 15);
     const lines: LineLifetime[] = [
-      { bornAt: at(2024, 1), diedAt: null, author: 'Ada' },
-      { bornAt: at(2024, 1), diedAt: null, author: 'Ada' },
-      { bornAt: at(2024, 3), diedAt: null, author: 'Bob' },
+      { bornAt: at(2024, 1), diedAt: null, author: ada },
+      { bornAt: at(2024, 1), diedAt: null, author: ada },
+      { bornAt: at(2024, 3), diedAt: null, author: bob },
     ];
     const stack = cohortSeries(lines, { now: Date.UTC(2024, 5, 1), bucket: 'month', samples: 12 });
 
@@ -117,9 +125,9 @@ describe('cohortSeries', () => {
   it('buckets cohorts by week, labelled by the week-start (Monday) date', () => {
     // 2024-03-04 is a Monday; the 6th is the same week, the 11th the next Monday.
     const lines: LineLifetime[] = [
-      { bornAt: Date.UTC(2024, 2, 4), diedAt: null, author: 'Ada' },
-      { bornAt: Date.UTC(2024, 2, 6), diedAt: null, author: 'Ada' },
-      { bornAt: Date.UTC(2024, 2, 11), diedAt: null, author: 'Bob' },
+      { bornAt: Date.UTC(2024, 2, 4), diedAt: null, author: ada },
+      { bornAt: Date.UTC(2024, 2, 6), diedAt: null, author: ada },
+      { bornAt: Date.UTC(2024, 2, 11), diedAt: null, author: bob },
     ];
     const stack = cohortSeries(lines, { now: Date.UTC(2024, 2, 20), bucket: 'week', samples: 12 });
 
@@ -137,39 +145,51 @@ describe('cohortSeries', () => {
 describe('authorShares', () => {
   it('ranks authors by their share of the code alive today', () => {
     const lines: LineLifetime[] = [
-      { bornAt: 0, diedAt: null, author: 'Ada' },
-      { bornAt: 0, diedAt: null, author: 'Ada' },
-      { bornAt: 0, diedAt: null, author: 'Ada' },
-      { bornAt: 0, diedAt: null, author: 'Bob' },
-      { bornAt: 0, diedAt: 5 * DAY, author: 'Bob' }, // dead → not part of "the code"
+      { bornAt: 0, diedAt: null, author: ada },
+      { bornAt: 0, diedAt: null, author: ada },
+      { bornAt: 0, diedAt: null, author: ada },
+      { bornAt: 0, diedAt: null, author: bob },
+      { bornAt: 0, diedAt: 5 * DAY, author: bob }, // dead → not part of "the code"
     ];
-    const shares = authorShares(lines);
+    const shares = authorShares(lines, PEOPLE);
     expect(shares).toEqual([
-      { author: 'Ada', lines: 3, share: 0.75 },
-      { author: 'Bob', lines: 1, share: 0.25 },
+      { id: 'ada', name: 'Ada', lines: 3, share: 0.75 },
+      { id: 'bob', name: 'Bob', lines: 1, share: 0.25 },
     ]);
   });
 
-  it('folds the tail into "Others" past the limit', () => {
-    const lines: LineLifetime[] = [
-      { bornAt: 0, diedAt: null, author: 'Ada' },
-      { bornAt: 0, diedAt: null, author: 'Ada' },
-      { bornAt: 0, diedAt: null, author: 'Bob' },
-      { bornAt: 0, diedAt: null, author: 'Cy' },
-    ];
-    const shares = authorShares(lines, { limit: 2 });
-    expect(shares.map((s) => s.author)).toEqual(['Ada', 'Others']);
-    expect(shares[1].lines).toBe(2); // Bob + Cy
+  it('adds up the lines a person committed under different names', () => {
+    const spellings = [{ authorName: 'Timon' }, { authorName: 'timon' }];
+    const lines = [alive(1, spellings[0]), alive(2, spellings[1]), alive(3, bob)];
+    expect(authorShares(lines, resolveAuthors([...spellings, bob]))).toMatchObject([
+      { id: 'timon', name: 'Timon', lines: 2 },
+      { id: 'bob', name: 'Bob', lines: 1 },
+    ]);
+  });
+});
+
+describe('foldTail', () => {
+  const shares = authorShares([alive(1), alive(1), alive(1, bob), alive(1, cy)], PEOPLE);
+
+  it('folds everyone past the limit into "Others", who are nobody in particular', () => {
+    expect(foldTail(shares, 2)).toEqual([
+      { id: 'ada', name: 'Ada', lines: 2, share: 0.5 },
+      { id: null, name: 'Others', lines: 2, share: 0.5 }, // Bob + Cy
+    ]);
+  });
+
+  it('keeps a list that fits as it is', () => {
+    expect(foldTail(shares, 3)).toEqual(shares);
   });
 });
 
 describe('censored-early lifetimes (a line that became unobservable)', () => {
   it('counts them, but not as deaths or live code, and censors them at censoredAt', () => {
     const lines: LineLifetime[] = [
-      { bornAt: 0, diedAt: 2 * DAY, author: 'Ada' }, // dies at age 2
-      { bornAt: 0, diedAt: null, censoredAt: 4 * DAY, author: 'Bob' }, // last seen alive at age 4
+      { bornAt: 0, diedAt: 2 * DAY, author: ada }, // dies at age 2
+      { bornAt: 0, diedAt: null, censoredAt: 4 * DAY, author: bob }, // last seen alive at age 4
     ];
-    const report = summarizeSurvival(lines, { now: NOW });
+    const report = summarizeSurvival(lines, PEOPLE, { now: NOW });
 
     expect(report.trackedLines).toBe(2); // both observed, neither dropped
     expect(report.aliveLines).toBe(0); // neither confirmed in the current tree
@@ -182,15 +202,15 @@ describe('censored-early lifetimes (a line that became unobservable)', () => {
 
 describe('summarizeSurvival', () => {
   it('rolls the three analyses up from one lifetime table', () => {
-    const report = summarizeSurvival([death(4), alive(2, 'Bob'), alive(8)], { now: NOW });
+    const report = summarizeSurvival([death(4), alive(2, bob), alive(8)], PEOPLE, { now: NOW });
     expect(report.trackedLines).toBe(3);
     expect(report.aliveLines).toBe(2);
     expect(report.curve.deaths).toBe(1);
-    expect(report.authors.map((a) => a.author)).toEqual(['Ada', 'Bob']);
+    expect(report.authors.map((a) => a.name)).toEqual(['Ada', 'Bob']);
   });
 
   it('is empty for no lifetimes', () => {
-    const report = summarizeSurvival([], { now: NOW });
+    const report = summarizeSurvival([], PEOPLE, { now: NOW });
     expect(report.aliveLines).toBe(0);
     expect(report.authors).toEqual([]);
     expect(report.cohorts.bands).toEqual([]);

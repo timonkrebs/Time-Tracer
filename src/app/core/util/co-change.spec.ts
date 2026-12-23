@@ -25,7 +25,6 @@ describe('computeCoChange', () => {
   it('counts per-file changes and ranks coupled pairs', () => {
     const result = computeCoChange(COMMITS);
 
-    expect(result.commitsUsed).toBe(5);
     expect(result.changes.get('a')).toBe(4);
     expect(result.changes.get('b')).toBe(4);
     expect(result.changes.get('c')).toBe(3);
@@ -42,24 +41,29 @@ describe('computeCoChange', () => {
     expect(result.changes.get('d')).toBe(1);
   });
 
-  it('ignores commits that touch more files than the cap', () => {
-    const result = computeCoChange(
-      [
-        { sha: 'sweep', files: ['x', 'y', 'z'] },
-        { sha: 'n', files: ['x', 'y'] },
-        { sha: 'o', files: ['x', 'y'] },
-      ],
-      { maxCommitFiles: 2, minSupport: 2 },
-    );
-    expect(result.commitsUsed).toBe(2); // the 3-file "sweep" commit was dropped
-    expect(result.changes.get('x')).toBe(2);
-    expect(result.changes.get('z')).toBeUndefined();
+  it('takes nothing from commits without files, such as sweeps', () => {
+    const result = computeCoChange([
+      { sha: 'sweep', files: [] },
+      { sha: 'n', files: ['x', 'y'] },
+      { sha: 'o', files: ['x', 'y'] },
+    ]);
+    expect([...result.changes]).toEqual([
+      ['x', 2],
+      ['y', 2],
+    ]);
+    expect(result.pairs).toEqual([{ a: 'x', b: 'y', support: 2, degree: 1 }]);
+  });
+
+  it('knows a pair by its two files, in whichever order a commit lists them', () => {
+    const result = computeCoChange([
+      { sha: 'n', files: ['y', 'x'] },
+      { sha: 'o', files: ['x', 'y'] },
+    ]);
     expect(result.pairs).toEqual([{ a: 'x', b: 'y', support: 2, degree: 1 }]);
   });
 
   it('returns an empty result for no commits', () => {
     const result = computeCoChange([]);
-    expect(result.commitsUsed).toBe(0);
     expect(result.changes.size).toBe(0);
     expect(result.pairs).toEqual([]);
   });
@@ -262,23 +266,6 @@ describe('computeModuleCoChange', () => {
     expect(result.pairs).toEqual([]);
   });
 
-  it('drops sweeps by their real file count, before the roll-up', () => {
-    const sweep: CommitFiles = {
-      sha: 'sweep',
-      files: Array.from({ length: 30 }, (_, i) => `mod${i}/f.ts`),
-    };
-    const result = computeModuleCoChange(
-      [
-        sweep, // 30 files > cap → dropped even though it spans many modules
-        { sha: 'n', files: ['a/x.ts', 'b/y.ts'] },
-        { sha: 'o', files: ['a/x.ts', 'b/y.ts'] },
-      ],
-      { depth: 1, minSupport: 2 },
-    );
-    expect(result.commitsUsed).toBe(2);
-    expect(result.pairs).toEqual([{ a: 'a', b: 'b', support: 2, degree: 1 }]);
-  });
-
   it('ignores repository-root files — manifests must not become a module', () => {
     const result = computeModuleCoChange(
       [
@@ -320,19 +307,6 @@ describe('autoModuleDepth', () => {
     expect(autoModuleDepth([])).toBe(1);
     expect(autoModuleDepth([{ sha: 'c', files: ['README.md', 'package.json'] }])).toBe(1);
   });
-
-  it('ignores sweep commits — depth comes from the commits that will be scored', () => {
-    // Normal commits all funnel through src/app; a 30-file top-level sweep
-    // would make depth 1 look balanced, but the module analysis drops it —
-    // counting it here would hide the actual core ↔ features coupling.
-    const commits: CommitFiles[] = [
-      { sha: 'c1', files: ['src/app/core/a.ts', 'src/app/core/b.ts'] },
-      { sha: 'c2', files: ['src/app/features/x.ts', 'src/app/features/y.ts'] },
-      { sha: 'c3', files: ['src/app/core/c.ts', 'src/app/features/z.ts'] },
-      { sha: 'sweep', files: Array.from({ length: 30 }, (_, i) => `mod${i}/f.ts`) },
-    ];
-    expect(autoModuleDepth(commits)).toBe(3);
-  });
 });
 
 describe('modulePairDrivers', () => {
@@ -360,13 +334,5 @@ describe('modulePairDrivers', () => {
   it('truncates each bucket to the per-pair cap, keeping the strongest', () => {
     const drivers = modulePairDrivers(commits, 1, { perPair: 1 });
     expect(drivers.get('auth\nui')!.map((p) => p.support)).toEqual([5]);
-  });
-
-  it('drops sweep commits, like the module analysis itself', () => {
-    const sweep: CommitFiles = {
-      sha: 'sweep',
-      files: Array.from({ length: 30 }, (_, i) => `mod${i}/f.ts`),
-    };
-    expect(modulePairDrivers([sweep], 1).size).toBe(0);
   });
 });

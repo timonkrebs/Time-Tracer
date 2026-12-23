@@ -93,6 +93,16 @@ export interface GitProvider {
     options?: { ref?: string; path?: string; perPage?: number; page?: number },
   ): Promise<CommitInfo[]>;
 
+  /**
+   * The commit that made the version `path` has at `ref`, found the way `git
+   * blame` finds it: a merge that has the version from a parent leaves the
+   * question to the first such parent. Implemented by providers whose
+   * {@link listCommits} names what every branch did to a path. The others
+   * simplify a path's history like `git log -- <path>` does, so that the first
+   * commit they list from `ref` is the answer.
+   */
+  lastChange?(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null>;
+
   /** A single commit by sha — used to resolve parents for diffs/blame. */
   getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo>;
 

@@ -28,6 +28,7 @@ import {
   compareCommits,
   layoutBranchGraph,
 } from '../../core/util/branch-graph';
+import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { CopyButton } from './copy-button';
 
@@ -182,7 +183,7 @@ interface SizeScale {
       <h2 class="text-sm font-semibold text-zinc-100">Branch Explorer</h2>
       @if (view(); as v) {
         <span class="text-xs text-zinc-500">
-          {{ v.commitCount }} commits · {{ v.laneCount }} {{ v.laneCount === 1 ? 'lane' : 'lanes' }}
+          {{ plural(v.commitCount, 'commit') }} · {{ plural(v.laneCount, 'lane') }}
         </span>
       }
       @if (message(); as note) {
@@ -215,6 +216,14 @@ interface SizeScale {
           title="The repository holds more tags than the listing window, so some commits may be missing their tag chips."
         >
           tags capped
+        </span>
+      }
+      @if (sizes()?.capped) {
+        <span
+          class="rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300"
+          title="Sizing fetches one diff per commit and each run is capped, so some dots are still unfilled — run 'Size remaining commits' to continue."
+        >
+          sizes capped
         </span>
       }
       @if (sizesLegend(); as legend) {
@@ -277,11 +286,15 @@ interface SizeScale {
           #addButton
           type="button"
           class="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
-          [disabled]="loadingMore()"
+          [disabled]="loadingMore() || noneToAdd()"
           (click)="toggleAdd()"
           aria-haspopup="listbox"
           [attr.aria-expanded]="addOpen()"
-          title="Add more branches to the graph (one request per branch)"
+          [title]="
+            noneToAdd()
+              ? 'Every branch is already loaded.'
+              : 'Add more branches to the graph (one request per branch)'
+          "
         >
           + Add branch
         </button>
@@ -832,6 +845,8 @@ interface SizeScale {
   `,
 })
 export class BranchExplorer {
+  protected readonly plural = plural;
+
   /** Graph state from the store; null until the first load kicks off. */
   readonly state = input<BranchGraphState | null>(null);
   /** Per-commit change sizes (the dot fill levels); null until requested. */
@@ -973,7 +988,8 @@ export class BranchExplorer {
     const state = this.sizes();
     if (state?.status === 'sizing') return `Sizing ${state.scanned}/${state.total}…`;
     if (!state) return 'Commit sizes';
-    return this.sizesPending() > 0 ? 'Size newer commits' : null;
+    // Sizing runs newest-first, so what's left unsized is the older commits.
+    return this.sizesPending() > 0 ? 'Size remaining commits' : null;
   });
 
   protected readonly errorMessage = computed(() => {
@@ -1176,6 +1192,18 @@ export class BranchExplorer {
     () => this.compareFrom() !== null && this.compareView() === null,
   );
 
+  /**
+   * A loaded, untruncated branch list with nothing left to add — the "+ Add
+   * branch" affordance disables rather than opening an inert search box.
+   * Unknown (false) before the list has loaded, since it loads lazily.
+   */
+  protected readonly noneToAdd = computed(() => {
+    const state = this.branches();
+    if (state?.status !== 'ready' || state.truncated) return false;
+    const loaded = this.readyState()?.heads ?? new Map<string, string>();
+    return state.names.every((name) => loaded.has(name));
+  });
+
   /** Branches not yet in the graph, filtered by the dropdown query. */
   protected readonly addableBranches = computed<readonly string[]>(() => {
     const state = this.branches();
@@ -1375,7 +1403,7 @@ function pillView(
     width: Math.max(22, 12 + label.length * 6),
     color,
     count: node.count,
-    title: `${node.count} commits — click to expand`,
+    title: `${plural(node.count, 'commit')} — click to expand`,
   };
 }
 
@@ -1413,8 +1441,8 @@ function dotView(
     }
     title +=
       size.additions + size.deletions > 0
-        ? `\n+${size.additions} −${size.deletions} · ${size.files} files`
-        : `\n${size.files} ${size.files === 1 ? 'file' : 'files'}`;
+        ? `\n+${size.additions} −${size.deletions} · ${plural(size.files, 'file')}`
+        : `\n${plural(size.files, 'file')}`;
     if (node.isMerge) title += ' (whole merge)';
   }
 

@@ -4,7 +4,7 @@ import git from 'isomorphic-git';
 import { RepoSlug } from '../../models';
 import { FsLike } from './fsa-fs';
 import { createMemFs } from './mem-fs';
-import { LocalGitProvider } from './local-provider';
+import { LocalGitProvider, authorTime } from './local-provider';
 import { LocalRepos } from './local-repos';
 
 const slug: RepoSlug = { provider: 'local', owner: 'local', repo: 'demo' };
@@ -251,6 +251,26 @@ describe('LocalGitProvider', () => {
     logSpy.mockRestore();
   });
 
+  it('cuts a path history from an earlier commit out of the primed one', async () => {
+    await provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' }); // primes main
+    const logSpy = vi.spyOn(git, 'log');
+    // Before c3 renamed it, greeting.txt was hello.txt.
+    const before = await provider.listCommits(slug, { ref: c2, path: 'hello.txt' });
+    const first = await provider.listCommits(slug, { ref: c1, path: 'hello.txt' });
+    const later = await provider.listCommits(slug, { ref: c2, path: 'greeting.txt' });
+    expect(before.map((c) => c.sha)).toEqual([c2, c1]);
+    expect(first.map((c) => c.sha)).toEqual([c1]);
+    expect(later).toEqual([]); // did not exist yet
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+  });
+
+  it('walks a ref on its own when no primed history contains it', async () => {
+    await provider.listCommits(slug, { ref: c2, path: 'hello.txt' });
+    const all = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
+    expect(all.map((c) => c.sha)).toEqual([c3, c2, c1]);
+  });
+
   it('extends an unfiltered walk by at least doubling (paging stays linear)', async () => {
     const logSpy = vi.spyOn(git, 'log');
     await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 1 });
@@ -371,6 +391,101 @@ describe('LocalGitProvider', () => {
     expect(mergedHistory.map((c) => c.sha)).toEqual([commitM]);
   });
 
+  describe('lastChange', () => {
+    let root = '';
+
+    /** Commits `text` as f.txt, with other.txt changed too when `other` is given. */
+    async function commitOn(
+      parents: string[],
+      minute: number,
+      text: string,
+      other = '',
+    ): Promise<string> {
+      const files = { 'f.txt': text, 'other.txt': `other ${other}` };
+      const tree = await git.writeTree({
+        fs,
+        dir: '/',
+        tree: await Promise.all(
+          Object.entries(files).map(async ([path, content]) => ({
+            mode: '100644',
+            path,
+            oid: await git.writeBlob({ fs, dir: '/', blob: new TextEncoder().encode(content) }),
+            type: 'blob' as const,
+          })),
+        ),
+      });
+      const by = { ...author, timestamp: author.timestamp + minute * 60 };
+      return git.writeCommit({
+        fs,
+        dir: '/',
+        commit: { message: text, tree, parent: parents, author: by, committer: by },
+      });
+    }
+
+    const lastChange = async (ref: string, path = 'f.txt'): Promise<string | null> =>
+      (await provider.lastChange(slug, path, ref))?.sha ?? null;
+
+    beforeEach(async () => {
+      root = await commitOn([], 0, 'one');
+    });
+
+    it('asks the first parent that has the version when both sides made it', async () => {
+      const main = await commitOn([root], 1, 'two');
+      const side = await commitOn([root], 2, 'two');
+      const merge = await commitOn([main, side], 3, 'two');
+      const converse = await commitOn([side, main], 4, 'two');
+
+      // Both are part of the path's history, the newer one first.
+      const listed = await provider.listCommits(slug, { ref: merge, path: 'f.txt' });
+      expect(listed.map((commit) => commit.sha)).toEqual([side, main, root]);
+      expect(await lastChange(merge)).toBe(main);
+      expect(await lastChange(converse)).toBe(side);
+    });
+
+    it('passes over an edit that a merge discarded', async () => {
+      const main = await commitOn([root], 1, 'two');
+      const side = await commitOn([root], 2, 'three');
+
+      expect(await lastChange(await commitOn([main, side], 3, 'two'))).toBe(main);
+      expect(await lastChange(await commitOn([main, side], 4, 'three'))).toBe(side);
+      const mixed = await commitOn([main, side], 5, 'four');
+      expect(await lastChange(mixed)).toBe(mixed);
+    });
+
+    it('goes past commits and merges that left the path alone', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const elsewhere = await commitOn([change], 2, 'two', 'a');
+      const side = await commitOn([change], 3, 'two', 'b');
+      const merge = await commitOn([elsewhere, side], 4, 'two', 'ab');
+
+      expect(await lastChange(merge)).toBe(change);
+      expect(await lastChange(merge, 'other.txt')).toBe(merge);
+      expect(await lastChange(merge, 'nowhere.txt')).toBeNull();
+    });
+
+    it('answers for refs and older commits from the walk at hand', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const tip = await commitOn([change], 2, 'two', 'a');
+      await git.writeRef({ fs, dir: '/', ref: 'refs/heads/work', value: tip });
+      await git.annotatedTag({
+        fs,
+        dir: '/',
+        ref: 'v1',
+        object: tip,
+        message: 'v1',
+        tagger: author,
+      });
+
+      expect(await lastChange('work')).toBe(change);
+      const walk = vi.spyOn(git, 'log');
+      expect(await lastChange(tip)).toBe(change);
+      expect(await lastChange(root)).toBe(root);
+      expect(walk).not.toHaveBeenCalled();
+      walk.mockRestore();
+      expect(await lastChange('v1')).toBe(change);
+    });
+  });
+
   it('primeHistories matches per-file git.log and is idempotent', async () => {
     const direct = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
 
@@ -388,20 +503,49 @@ describe('LocalGitProvider', () => {
     const commit = await provider.getCommit(slug, c2);
     expect(commit.parentShas).toEqual([c1]);
     expect(commit.authorName).toBe('Ada');
-    expect(commit.authoredAt).toBe(new Date(author.timestamp * 1000).toISOString());
+    expect(commit.authoredAt).toBe('2023-11-14T22:13:20+00:00');
+    expect(Date.parse(commit.authoredAt)).toBe(author.timestamp * 1000);
   });
 
-  it('diffs commit trees for touched files (rename = remove + add)', async () => {
-    const changes = await provider.getCommitFiles(slug, c3);
+  it("writes author times in the author's own offset, keeping the instant", () => {
+    // isomorphic-git reports +0200 as -120 (like Date#getTimezoneOffset).
+    expect(authorTime(1_700_000_000, -120)).toBe('2023-11-15T00:13:20+02:00');
+    expect(authorTime(1_700_000_000, 330)).toBe('2023-11-14T16:43:20-05:30');
+    expect(Date.parse(authorTime(1_700_000_000, -120))).toBe(1_700_000_000_000);
+    expect(Date.parse(authorTime(1_700_000_000, 330))).toBe(1_700_000_000_000);
+  });
+
+  it('diffs commit trees for touched files and reports a rename as one change', async () => {
+    expect(await provider.getCommitFiles(slug, c3)).toEqual([
+      { path: 'greeting.txt', status: 'renamed', previousPath: 'hello.txt' },
+    ]);
+    expect(await provider.getCommitFiles(slug, c1)).toEqual([
+      { path: 'hello.txt', status: 'added' },
+    ]);
+  });
+
+  it('recognizes a file that was edited in the commit that moved it', async () => {
+    const body = 'first line\nsecond line\nthird line\nfourth line\n';
+    await fs.promises.writeFile('/notes.md', body);
+    await git.add({ fs, dir: '/', filepath: 'notes.md' });
+    await git.commit({ fs, dir: '/', message: 'c4: add notes', author });
+    await fs.promises.unlink('/notes.md');
+    await git.remove({ fs, dir: '/', filepath: 'notes.md' });
+    await fs.promises.writeFile('/docs/guide.md', `${body}fifth line\n`);
+    await git.add({ fs, dir: '/', filepath: 'docs/guide.md' });
+    await fs.promises.writeFile('/unrelated.md', 'something else entirely\n');
+    await git.add({ fs, dir: '/', filepath: 'unrelated.md' });
+    const c5 = await git.commit({ fs, dir: '/', message: 'c5: move and extend notes', author });
+
+    const changes = await provider.getCommitFiles(slug, c5);
+
+    expect(changes).toHaveLength(2);
     expect(changes).toEqual(
       expect.arrayContaining([
-        { path: 'hello.txt', status: 'removed' },
-        { path: 'greeting.txt', status: 'added' },
+        { path: 'docs/guide.md', status: 'renamed', previousPath: 'notes.md' },
+        { path: 'unrelated.md', status: 'added' },
       ]),
     );
-
-    const initial = await provider.getCommitFiles(slug, c1);
-    expect(initial).toEqual([{ path: 'hello.txt', status: 'added' }]);
   });
 
   it('reports modified files and recurses into nested subtrees', async () => {
@@ -499,6 +643,6 @@ describe('LocalGitProvider', () => {
   it('fails with guidance when the folder is not connected', async () => {
     await expect(
       provider.getMetadata({ provider: 'local', owner: 'local', repo: 'ghost' }),
-    ).rejects.toMatchObject({ kind: 'not-found' });
+    ).rejects.toMatchObject({ kind: 'disconnected' });
   });
 });
