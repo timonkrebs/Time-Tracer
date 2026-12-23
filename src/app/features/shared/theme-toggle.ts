@@ -15,8 +15,6 @@ import { ThemeService } from '../../core/theme/theme';
       type="button"
       class="shrink-0 rounded p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
       (click)="theme.cycle()"
-      [attr.aria-label]="label()"
-      [title]="label()"
     >
       @switch (theme.preference()) {
         @case ('light') {
