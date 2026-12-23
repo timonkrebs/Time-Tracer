@@ -18,9 +18,9 @@ const MIN_SIMILARITY = 0.5;
 /** The same under an unchanged file name, which is checked first (git's figures). */
 const MIN_SIMILARITY_SAME_NAME = 0.75;
 
-/** Files read at most to compare contents, so that a mass change stays quick. */
-const MAX_READ = 100;
-const MAX_READ_SAME_NAME = 1000;
+/** Files compared by content at most, so that a mass change stays quick. */
+const MAX_FILES = 100;
+const MAX_FILES_SAME_NAME = 1000;
 
 /** The lines of a text with how often each occurs, and its overall length. */
 interface LineBag {
@@ -63,32 +63,39 @@ export async function findRenames(
   const pairSimilar = async (
     key: (file: FileContent) => string,
     minimum: number,
-    maxRead: number,
+    maxFiles: number,
   ): Promise<void> => {
     const waiting = groupBy(sources(), (file) => (file.oid === EMPTY_BLOB ? null : key(file)));
-    const pairs = targets().flatMap((target) =>
-      (waiting.get(key(target)) ?? []).map((source) => ({ source, target })),
-    );
-    const files = new Set(pairs.flatMap(({ source, target }) => [source.oid, target.oid]));
-    if (files.size > maxRead) return;
-    for (const oid of files) {
+    const groups = [...groupBy(targets(), key)].flatMap(([name, arrivals]) => {
+      const departures = waiting.get(name);
+      return departures ? [{ departures, arrivals }] : [];
+    });
+    // Checked before any two are paired up: that takes the square of their number.
+    const files = groups.flatMap(({ departures, arrivals }) => [...departures, ...arrivals]);
+    if (files.length > maxFiles) return;
+    for (const { oid } of files) {
       if (bags.has(oid)) continue;
       const text = await read(oid);
       bags.set(oid, text === null ? null : bagOf(text));
     }
-    pairs
-      .map((entry) => ({
-        ...entry,
-        score: similarity(bags.get(entry.source.oid), bags.get(entry.target.oid)),
-      }))
+    groups
+      .flatMap(({ departures, arrivals }) =>
+        arrivals.flatMap((target) =>
+          departures.map((source) => ({
+            source,
+            target,
+            score: similarity(bags.get(source.oid), bags.get(target.oid)),
+          })),
+        ),
+      )
       .filter(({ score }) => score >= minimum)
       .sort((a, b) => b.score - a.score)
       .forEach(({ source, target }) => {
         if (!moved.has(source.path) && !renames.has(target.path)) pair(source, target);
       });
   };
-  await pairSimilar(({ path }) => fileName(path), MIN_SIMILARITY_SAME_NAME, MAX_READ_SAME_NAME);
-  await pairSimilar(() => '', MIN_SIMILARITY, MAX_READ);
+  await pairSimilar(({ path }) => fileName(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_SAME_NAME);
+  await pairSimilar(() => '', MIN_SIMILARITY, MAX_FILES);
   return renames;
 }
 

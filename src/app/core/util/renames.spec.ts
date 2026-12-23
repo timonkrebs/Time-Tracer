@@ -121,6 +121,20 @@ describe('findRenames', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('does not even pair up the files of a mass change', async () => {
+    let looks = 0;
+    const counted = (prefix: string) =>
+      Array.from({ length: 400 }, (_, i) => ({
+        path: `${prefix}${i}.ts`,
+        get oid() {
+          looks++;
+          return `${prefix}${i}`;
+        },
+      }));
+    await findRenames(counted('old'), counted('new'), from());
+    expect(looks).toBeLessThan(800 * 10); // all pairs would take 320,000
+  });
+
   it('does not compare binary files by content', async () => {
     const renames = await findRenames(files({ 'a.png': 'one' }), files({ 'b.png': 'two' }), from());
     expect(renames.size).toBe(0);
