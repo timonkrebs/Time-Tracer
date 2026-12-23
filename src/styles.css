@@ -6,6 +6,16 @@
     monospace;
   /* Wash for hovered and striped rows: lightens a dark page, darkens a light one. */
   --color-overlay: #fff;
+
+  /*
+   * The faintest greys are the ones for small print: line numbers, dates, hints.
+   * Tailwind's steps are too dark for that on a black page (2.6:1 for zinc-600);
+   * these read at 4.5:1, on panels and diff rows too. The oldest blame dates
+   * are zinc-600 and the next younger ones slate-500, so that one moves along.
+   */
+  --color-zinc-500: oklch(65% 0.016 285.938);
+  --color-zinc-600: oklch(60.5% 0.015 286.067);
+  --color-slate-500: oklch(62% 0.046 257.417);
 }
 
 html {
@@ -95,7 +105,7 @@ html[data-theme='light'] .series-text {
  * `dark:` variants. The resolved theme is set on `<html data-theme>` by
  * ThemeService (and the no-flash script in index.html).
  *
- * Neutrals: the zinc and slate scales are inverted (50↔950, 100↔900, …), which
+ * Neutrals: Tailwind's zinc and slate scales, inverted (50↔950, 100↔900, …), which
  * preserves the contrast relationships while flipping dark↔light. Only the two
  * faintest text steps, zinc-500 and zinc-600, are darker than their mirror image:
  * small print would fall below 4.5:1 on white.
