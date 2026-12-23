@@ -36,6 +36,17 @@ describe('composeStackedSvg', () => {
     expect(markup).toContain('repo &amp; co &lt;x&gt;');
   });
 
+  it('sets one font for the whole image, axis labels of the charts included', () => {
+    const { markup } = composeStackedSvg(
+      [fragment('Survival curve', 100, 40, '<text font-size="9">50%</text>')],
+      { header: 'repo' },
+    );
+    const svg = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
+    expect(svg.getAttribute('font-family')).toMatch(/system-ui.*sans-serif/);
+    expect(svg.querySelectorAll('text').length).toBe(3);
+    expect(svg.querySelectorAll('[font-family]').length).toBe(0);
+  });
+
   it('scales each fragment uniformly to the content width', () => {
     const { markup } = composeStackedSvg([fragment(undefined, 200, 100, '<x/>')], {
       width: 420,

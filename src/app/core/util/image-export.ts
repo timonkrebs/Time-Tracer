@@ -59,7 +59,8 @@ const FONT = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-se
  * Stacks `fragments` vertically into one SVG of fixed width, each scaled
  * uniformly to the content width and preceded by its title, under an optional
  * header. Charts keep their own markup, so their colours have to be in attributes
- * and not in classes: a standalone image does not have the page's stylesheet.
+ * and not in classes: a standalone image does not have the page's stylesheet. For
+ * the same reason the root sets the font, which axis labels inherit on the page.
  */
 export function composeStackedSvg(
   fragments: readonly SvgChartFragment[],
@@ -103,7 +104,7 @@ export function composeStackedSvg(
   const height = Math.max(r(y - o.gap + o.padding), o.padding * 2);
   const markup =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${o.width}" height="${height}" ` +
-    `viewBox="0 0 ${o.width} ${height}">` +
+    `viewBox="0 0 ${o.width} ${height}" font-family="${FONT}">` +
     `<rect width="100%" height="100%" fill="${o.background}"/>` +
     parts.join('') +
     `</svg>`;
@@ -152,7 +153,7 @@ function text(
 ): string {
   const spacing = opts.letterSpacing ? ` letter-spacing="${opts.letterSpacing}"` : '';
   return (
-    `<text x="${r(x)}" y="${r(y)}" font-family="${FONT}" font-size="${opts.size}" ` +
+    `<text x="${r(x)}" y="${r(y)}" font-size="${opts.size}" ` +
     `font-weight="${opts.weight}" fill="${opts.fill}"${spacing}>${content}</text>`
   );
 }

@@ -47,12 +47,16 @@ html[data-theme='light'] {
   --chart-slate: #94a3b8;
   --chart-yellow: #eab308;
 
-  /* Cold → hot, at the five heat thresholds. All carry a white label. */
+  /*
+   * Cold → hot, at the five heat thresholds. All carry a white label at 4.5:1, so
+   * the hot end cannot be any lighter. Each step is lighter than the one before:
+   * that keeps them apart for people who do not tell red from green.
+   */
   --heat-0: #3f3f46;
-  --heat-1: #854d0e;
-  --heat-2: #b45309;
-  --heat-3: #ea580c;
-  --heat-4: #ef4444;
+  --heat-1: #643e0f;
+  --heat-2: #8a4517;
+  --heat-3: #b24b04;
+  --heat-4: #db2a3d;
 
   --chart-link: #6366f1;
   --chart-at-risk: #f59e0b;
@@ -75,11 +79,12 @@ html[data-theme='light'] {
   --chart-slate: #62748e;
   --chart-yellow: #a65f00;
 
+  /* On a light page the scale runs the other way: each step is darker. */
   --heat-0: #71717b;
-  --heat-1: #a65f00;
-  --heat-2: #bb4d00;
-  --heat-3: #ca3500;
-  --heat-4: #e7000b;
+  --heat-1: #9e6500;
+  --heat-2: #a4450c;
+  --heat-3: #a31e16;
+  --heat-4: #860009;
 
   --chart-link: #4f39f6;
   --chart-at-risk: #e17100;
