@@ -881,41 +881,11 @@ export class ViewerPage {
     return this.urlRange();
   });
 
-  /**
-   * Which version to blame for the diff's "before" (left) side. Prefer the
-   * previous entry in the file's own history — the most recent commit that
-   * actually touched it before the viewed one. The raw parent (`baseSha`) is
-   * almost never in that history (it usually never touched the file), so
-   * blaming it directly finds no anchor and the gutter stays empty; the
-   * previous touch shares the parent's content — nothing changed the file
-   * between them — and is in history, so its blame correctly annotates the
-   * old-side lines, deleted ones included.
-   *
-   * The shortcut only holds for a single-parent commit whose old side is this
-   * same path. For a merge, the previous history entry may sit on a different
-   * parent than `baseSha` (the first parent), so its content need not match
-   * the before side; a compare-against-predecessor diff has an unrelated old
-   * side. In both cases fall back to the raw `basePath`/`baseSha`: usually not
-   * in history (so blame stays unavailable) but exact when it is, and never
-   * misattributed.
-   */
+  /** The version to blame for the diff's "before" (left) side: the one shown there. */
   protected readonly beforeBlameAnchor = computed<{ path: string; sha: string } | null>(() => {
     const diff = this.store.selectedDiff();
     if (diff?.status !== 'ready' || !diff.baseSha || !diff.basePath) return null;
-    const fallback = { path: diff.basePath, sha: diff.baseSha };
-    const at = this.store.viewAt();
-    if (
-      diff.commit.parentShas.length !== 1 ||
-      !at ||
-      diff.basePath !== this.store.selectedPath() ||
-      this.store.historyPath() !== diff.basePath
-    ) {
-      return fallback;
-    }
-    const history = this.store.history();
-    const idx = history.findIndex((c) => c.sha === at);
-    const previous = idx === -1 ? null : (history[idx + 1] ?? null);
-    return previous ? { path: diff.basePath, sha: previous.sha } : fallback;
+    return { path: diff.basePath, sha: diff.baseSha };
   });
 
   protected readonly leftBlame = computed(() => {
@@ -1101,9 +1071,7 @@ export class ViewerPage {
       // to the commit that introduced them, so re-run blame.
       void this.store.history();
       const headPath = diff && selectedDiff?.status === 'ready' ? selectedDiff.headPath : path;
-      // The split changes view also annotates the version before, anchored on
-      // the previous commit that touched the file (the parent itself is rarely
-      // in the file's history).
+      // The split changes view also annotates the version before.
       const before = diff ? this.beforeBlameAnchor() : null;
       untracked(() => {
         if (phase !== 'ready' || !blame || !path) return;
@@ -1503,51 +1471,36 @@ export class ViewerPage {
 
   /**
    * "◂ Before" on a hunk: annotate the previous version at the hunk's old
-   * position — one recursive step back in time. The target is the previous
-   * entry in the file's history rather than the commit's raw parent: the
-   * parent often never touched the file (blame could not anchor there) and,
-   * for files created by this commit, does not contain it at all. When
-   * nothing earlier exists, fall back to this version annotated instead of
-   * navigating into a void.
+   * position — one recursive step back in time. The target is the commit that
+   * made that version rather than the raw parent, which often never touched the
+   * file and so has no place in its timeline. When nothing earlier exists, fall
+   * back to this version annotated instead of navigating into a void.
    */
   protected async onHunkBefore(target: { oldStart: number; newStart: number }): Promise<void> {
     const path = this.store.selectedPath();
     const at = this.store.viewAt();
     if (!path || !at) return;
     const diff = this.store.selectedDiff();
-    if (diff?.status === 'ready' && diff.baseSha && diff.basePath && diff.basePath !== path) {
-      const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
-      void this.router.navigate([], {
-        relativeTo: this.route,
-        queryParams: {
-          path: diff.basePath,
-          at: anchor?.sha ?? diff.baseSha,
-          view: 'file',
-          blame: null,
-          line: String(Math.max(1, target.oldStart)),
-          base: null,
-        },
-        queryParamsHandling: 'merge',
-      });
-      return;
-    }
-    if (!this.historyReadyForPath()) await this.store.loadHistory(path);
-    let history = this.store.history();
-    let idx = history.findIndex((c) => c.sha === at);
-    if (idx !== -1 && idx + 1 >= history.length && this.store.historyHasMore()) {
-      await this.store.loadMoreHistory();
-      history = this.store.history();
-      idx = history.findIndex((c) => c.sha === at);
-    }
-    const previous = idx === -1 ? null : (history[idx + 1] ?? null);
-    if (!previous) {
+    if (diff?.status !== 'ready' || !diff.baseSha || !diff.basePath) {
       this.goToCommit(at, { view: 'file', blame: '1', line: Math.max(1, target.newStart) });
       return;
     }
-    this.goToCommit(previous.sha, {
-      view: 'file',
-      blame: '1',
-      line: Math.max(1, target.oldStart),
+    const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
+    if (diff.basePath === path && this.historyReadyForPath()) {
+      const listed = this.store.history().some((commit) => commit.sha === anchor?.sha);
+      if (!listed) await this.store.loadMoreHistory(); // to step on from there
+    }
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: {
+        path: diff.basePath,
+        at: anchor?.sha ?? diff.baseSha,
+        view: 'file',
+        blame: diff.basePath === path ? '1' : null,
+        line: String(Math.max(1, target.oldStart)),
+        base: null,
+      },
+      queryParamsHandling: 'merge',
     });
   }
 
@@ -1596,9 +1549,9 @@ export class ViewerPage {
 
   /**
    * Trace a line range selected in the file view. The current version has no
-   * commit to anchor against, so the range is pinned to the most recent commit
-   * that touched the file — its content (and line numbers) match the tip — and
-   * the journey can begin straight from the file you are reading.
+   * commit to anchor against, so the range is pinned to the one that made it —
+   * its content (and line numbers) match the tip — and the journey can begin
+   * straight from the file you are reading.
    */
   protected async onFileTrace(range: LineRange): Promise<void> {
     const path = this.store.selectedPath();
@@ -1606,7 +1559,7 @@ export class ViewerPage {
     let anchor = this.store.viewAt();
     if (!anchor) {
       if (!this.historyReadyForPath()) await this.store.loadHistory(path);
-      anchor = this.store.history()[0]?.sha ?? null;
+      anchor = (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha ?? null;
       if (!anchor) return;
     }
     if (!this.historyOpen()) this.toggleHistory();

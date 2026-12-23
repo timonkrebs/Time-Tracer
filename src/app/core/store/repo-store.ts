@@ -292,7 +292,7 @@ export interface BlameState {
   readonly lines: readonly BlameOwner[];
   /** True when some lines predate the loaded history pages. */
   readonly truncated: boolean;
-  /** History steps consumed so far — used to extend after loading more. */
+  /** History entries it had to go by — used to extend after loading more. */
   readonly processed: number;
   readonly message?: string;
 }
@@ -610,6 +610,8 @@ export class RepoStore {
   private readonly renewWalk = new Map<'overview' | 'focus', () => void>();
   /** Changed files (with line stats) per commit sha, shared by the co-change walks. */
   private readonly commitFilesCache = new Map<string, Promise<readonly CommitFileChange[]>>();
+  /** Results of {@link versionCommit} by {@link fileKey}. */
+  private readonly versionCommits = new Map<string, Promise<CommitInfo | null>>();
   /** The latest rename away from each path, out of every file list fetched. */
   private readonly renamesSeen = new Map<string, { readonly to: string; readonly at: number }>();
   /** Which paths are generated or vendored; each decision runs a battery of patterns. */
@@ -887,6 +889,7 @@ export class RepoStore {
     this.blameRuns.clear();
     this.historyCache.clear();
     this.commitFilesCache.clear();
+    this.versionCommits.clear();
     this.renamesSeen.clear();
     this.generatedPaths.clear();
     this.inflight.clear();
@@ -1167,7 +1170,7 @@ export class RepoStore {
       if (
         existing.status === 'ready' &&
         existing.truncated &&
-        !this.canExtendBlame(path, atRef, existing)
+        !this.canExtendBlame(path, existing)
       ) {
         return Promise.resolve();
       }
@@ -1197,13 +1200,8 @@ export class RepoStore {
     return run;
   }
 
-  private canExtendBlame(path: string, at: string | null, state: BlameState): boolean {
-    const cached = this.historyCache.get(path);
-    if (!cached) return false;
-    const history = cached.commits;
-    const anchor = at ? history.findIndex((c) => c.sha === at) : 0;
-    if (anchor === -1) return false;
-    return history.length - anchor > state.processed;
+  private canExtendBlame(path: string, state: BlameState): boolean {
+    return (this.historyCache.get(path)?.commits.length ?? 0) > state.processed;
   }
 
   private async runBlame(key: string, path: string, at: string | null): Promise<void> {
@@ -1218,14 +1216,20 @@ export class RepoStore {
       fail('error', 'The file history could not be loaded.');
       return;
     }
-    const history = historyState.commits;
-    const anchor = at ? history.findIndex((c) => c.sha === at) : 0;
+    const { commits: history, hasMore } = historyState;
     if (history.length === 0) {
       fail('unavailable', 'No commit history found for this file.');
       return;
     }
-    if (anchor === -1) {
-      fail('unavailable', 'This version is not part of the loaded history of the file.');
+    const start = await this.placeOfChange(path, at ?? this.ref() ?? history[0].sha, history);
+    if (seq !== this.loadSeq) return;
+    if (start.kind === 'error') {
+      fail('error', start.message);
+      return;
+    }
+    const anchor = start.place;
+    if (anchor === -1 && !hasMore) {
+      fail('unavailable', 'This version is not part of the history of the file.');
       return;
     }
 
@@ -1242,13 +1246,21 @@ export class RepoStore {
 
     const blamedLines = splitLines(v0.file.text);
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
+    const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
+      this.setBlameState(key, { status, lines: [...owners], truncated, processed: history.length });
+
+    if (anchor === -1) {
+      owners.fill('older'); // than the pages loaded so far
+      publish('ready', true);
+      return;
+    }
 
     const slug = this._slug();
     if (slug && needsParentWalk(slug, history)) {
-      await this.runParentBlame(key, path, seq, historyState, anchor, at !== null, {
-        text: v0.file.text,
-        lines: blamedLines,
+      await this.runParentBlame(path, seq, historyState, anchor, blamedLines, {
         owners,
+        publish,
+        fail: (message) => fail('error', message),
       });
       return;
     }
@@ -1256,10 +1268,6 @@ export class RepoStore {
     /** Position of each blamed line in the version currently examined; -1 = done. */
     const images = blamedLines.map((_, index) => index);
     let pending = blamedLines.length;
-    let processed = 0;
-
-    const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
-      this.setBlameState(key, { status, lines: [...owners], truncated, processed });
 
     publish('computing', false);
     let newerLines = blamedLines;
@@ -1283,7 +1291,6 @@ export class RepoStore {
         for (let j = 0; j < owners.length; j++) {
           if (owners[j] === null) owners[j] = { commit: newer, line: images[j] + 1 };
         }
-        processed++;
         publish('ready', false);
         return;
       }
@@ -1299,7 +1306,6 @@ export class RepoStore {
         for (let j = 0; j < owners.length; j++) {
           if (owners[j] === null) owners[j] = { commit: newer, line: images[j] + 1 };
         }
-        processed++;
         publish('ready', false);
         return;
       }
@@ -1318,7 +1324,6 @@ export class RepoStore {
         for (let j = 0; j < owners.length; j++) {
           if (owners[j] === null) owners[j] = { commit: newer, line: images[j] + 1 };
         }
-        processed++;
         publish('ready', false);
         return;
       }
@@ -1341,7 +1346,6 @@ export class RepoStore {
       }
 
       newerLines = olderLines;
-      processed++;
       publish('computing', false);
     }
 
@@ -1356,154 +1360,140 @@ export class RepoStore {
    * date-ordered listing instead would credit one branch's lines to a commit
    * of the other branch, or to the merge that joined them.
    *
-   * The lines handed to a parent wait in a lineage until the walk reaches
-   * the listed commit holding that version: the parent itself when it is
-   * listed, else (the parent left the file unchanged, so the listing skipped
-   * it) the next listed commit with the identical file content. Reading a
-   * parent the listing skipped costs one extra request, which is why
-   * histories without merges keep the cheaper pairwise walk.
+   * The version a parent has is explained by the listed commit that made it
+   * (see {@link placeOfChange}). Reading a parent the listing skipped costs
+   * extra requests, which is why histories without merges keep the cheaper
+   * pairwise walk.
    */
   private async runParentBlame(
-    key: string,
     path: string,
     seq: number,
     historyState: { readonly commits: readonly CommitInfo[]; readonly hasMore: boolean },
     anchor: number,
-    anchored: boolean,
-    blamed: { text: string; lines: readonly string[]; owners: BlameOwner[] },
+    blamedLines: readonly string[],
+    blame: {
+      readonly owners: BlameOwner[];
+      publish(status: 'computing' | 'ready', truncated: boolean): void;
+      fail(message: string): void;
+    },
   ): Promise<void> {
-    interface Lineage {
-      /** Listed commit holding this version; null when it is found by content. */
-      sha: string | null;
-      text: string;
-      lines: readonly string[];
-      /** Blamed line index → 0-based position of that line in this version. */
-      pending: Map<number, number>;
-      /** Commit that handed the lines down, with their positions in its version. */
-      child: { commit: CommitInfo; positions: Map<number, number> } | null;
-    }
+    /** Blamed line index → 0-based position of that line in some version. */
+    type Positions = Map<number, number>;
 
-    const history = historyState.commits;
-    const { owners } = blamed;
-    const listed = new Set(history.map((c) => c.sha));
-    let processed = 0;
-    const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
-      this.setBlameState(key, { status, lines: [...owners], truncated, processed });
-    const fail = (message: string): void =>
-      this.setBlameState(key, { status: 'error', lines: [], truncated: false, processed, message });
+    const { commits: history, hasMore } = historyState;
+    const { owners } = blame;
+    let truncated = false;
+    /** Versions with lines to explain, by the place of the commit that made them. */
+    const waiting = new Map<number, { lines: readonly string[]; pending: Positions }>();
+    waiting.set(anchor, {
+      lines: blamedLines,
+      pending: new Map(blamedLines.map((_, j) => [j, j])),
+    });
 
-    let lineages: Lineage[] = [
-      {
-        // A pinned version is that commit's own; the tip is matched by content
-        // (with --full-history listings the newest entry can be a side
-        // branch's commit whose edit the tip does not carry).
-        sha: anchored ? history[anchor].sha : null,
-        text: blamed.text,
-        lines: blamed.lines,
-        pending: new Map(blamed.lines.map((_, j) => [j, j])),
-        child: null,
-      },
-    ];
-    const handDown = (next: Lineage): void => {
-      const same = lineages.find((l) => l.sha === next.sha && l.text === next.text);
-      if (!same) {
-        lineages.push(next);
-        return;
-      }
-      for (const [j, position] of next.pending) same.pending.set(j, position);
-      if (same.child && next.child) {
-        for (const [j, position] of next.child.positions) same.child.positions.set(j, position);
-      }
-    };
-
-    publish('computing', false);
-    for (let i = anchor; i < history.length && lineages.length > 0; i++) {
-      if ((i - anchor) % WALK_YIELD_EVERY === WALK_YIELD_EVERY - 1) {
+    blame.publish('computing', false);
+    for (let step = 1; waiting.size > 0; step++) {
+      if (step % WALK_YIELD_EVERY === 0) {
         await yieldToBrowser();
         if (seq !== this.loadSeq) return;
       }
-      const commit = history[i];
-      processed = i - anchor;
+      // Newest first, so that a commit several branches lead to is examined
+      // once, with the lines of all of them.
+      const place = Math.min(...waiting.keys());
+      const { lines, pending } = waiting.get(place)!;
+      waiting.delete(place);
+      const commit = history[place];
 
-      // The commit's version: known when a lineage waits for it by sha, read
-      // only when some lineage waits to be matched by content.
-      let text = lineages.find((l) => l.sha === commit.sha)?.text ?? null;
-      if (text === null && lineages.some((l) => l.sha === null)) {
-        const version = await this.versionText(path, commit.sha);
-        if (seq !== this.loadSeq) return;
-        if (version.kind === 'error') {
-          fail(version.message);
-          return;
-        }
-        if (version.kind === 'text') text = version.text;
-      }
-      if (text === null) continue;
-      const matched = lineages.filter(
-        (l) => l.sha === commit.sha || (l.sha === null && l.text === text),
-      );
-      if (matched.length === 0) continue;
-      lineages = lineages.filter((l) => !matched.includes(l));
-
-      const lines = matched[0].lines;
-      const pending = new Map<number, number>();
-      for (const lineage of matched) {
-        for (const [j, position] of lineage.pending) pending.set(j, position);
-      }
-
-      const parents: { sha: string; text: string; lines: readonly string[] }[] = [];
+      const parents: { sha: string; lines: readonly string[] }[] = [];
       for (const parentSha of commit.parentShas) {
         const version = await this.versionText(path, parentSha);
         if (seq !== this.loadSeq) return;
-        if (version.kind === 'error') {
-          fail(version.message);
-          return;
-        }
+        if (version.kind === 'error') return blame.fail(version.message);
         // An absent or binary parent version has none of these text lines.
         if (version.kind === 'text') {
-          parents.push({ sha: parentSha, text: version.text, lines: splitLines(version.text) });
+          parents.push({ sha: parentSha, lines: splitLines(version.text) });
         }
       }
       const origins = parents.map((parent) => lineOrigins(parent.lines, lines));
-      const handed = parents.map(() => new Map<number, number>());
+      const handed = parents.map((): Positions => new Map());
       for (const [j, position] of pending) {
         const k = origins.findIndex((origin) => origin.has(position));
         if (k === -1) owners[j] = { commit, line: position + 1 };
         else handed[k].set(j, origins[k].get(position)!);
       }
-      parents.forEach((parent, k) => {
-        if (handed[k].size === 0) return;
-        handDown({
-          sha: listed.has(parent.sha) ? parent.sha : null,
-          text: parent.text,
-          lines: parent.lines,
-          pending: handed[k],
-          child: {
-            commit,
-            positions: new Map([...handed[k].keys()].map((j) => [j, pending.get(j)!])),
-          },
-        });
-      });
-      publish('computing', false);
-    }
 
-    processed = history.length - anchor;
-    if (lineages.length > 0 && historyState.hasMore) {
-      // The lines continue past the loaded history pages.
-      for (const lineage of lineages) for (const j of lineage.pending.keys()) owners[j] = 'older';
-      publish('ready', true);
-      return;
-    }
-    // Complete history, yet some version matched no listed commit (a skewed
-    // commit date can list a parent before its child): the commit that handed
-    // the lines down is the closest known owner.
-    for (const lineage of lineages) {
-      for (const [j, position] of lineage.pending) {
-        owners[j] = lineage.child
-          ? { commit: lineage.child.commit, line: (lineage.child.positions.get(j) ?? 0) + 1 }
-          : { commit: history[anchor], line: position + 1 };
+      for (const [k, parent] of parents.entries()) {
+        if (handed[k].size === 0) continue;
+        const source = await this.placeOfChange(path, parent.sha, history, place);
+        if (seq !== this.loadSeq) return;
+        if (source.kind === 'error') return blame.fail(source.message);
+        const version = waiting.get(source.place);
+        if (version) {
+          for (const [j, position] of handed[k]) version.pending.set(j, position);
+        } else if (source.place !== -1) {
+          waiting.set(source.place, { lines: parent.lines, pending: handed[k] });
+        } else {
+          // Beyond the loaded pages, or, should a complete listing not name the
+          // commit, closest to the one that has the lines from there.
+          truncated ||= hasMore;
+          for (const j of handed[k].keys()) {
+            owners[j] = hasMore ? 'older' : { commit, line: pending.get(j)! + 1 };
+          }
+        }
       }
+      blame.publish('computing', false);
     }
-    publish('ready', false);
+    blame.publish('ready', truncated);
+  }
+
+  /**
+   * The place in `history`, the loaded listing of `path`, of the commit that
+   * made the version the path has at `ref`; -1 when it is not (yet) listed. For
+   * a parent, `child` is the place of the commit that has the version from it.
+   */
+  private async placeOfChange(
+    path: string,
+    ref: string,
+    history: readonly CommitInfo[],
+    child = -1,
+  ): Promise<{ kind: 'place'; place: number } | { kind: 'error'; message: string }> {
+    const placeOf = (sha: string): number => history.findIndex((commit) => commit.sha === sha);
+    const listed = placeOf(ref);
+    const slug = this._slug();
+    if (listed !== -1 || !slug) return { kind: 'place', place: listed };
+    try {
+      const commit = await this.versionCommit(slug, path, ref);
+      const place = commit ? placeOf(commit.sha) : -1;
+      // A host that names a newer commit would send the walks in circles.
+      const trusted = place > child || !!this.registry.byId(slug.provider).lastChange;
+      return { kind: 'place', place: trusted ? place : -1 };
+    } catch (error) {
+      return { kind: 'error', message: toRepoProviderError(error).message };
+    }
+  }
+
+  /**
+   * The commit that made the version `path` has at `ref`, found by descent (see
+   * {@link GitProvider.lastChange}). Neither the next entry of the path's
+   * listing nor the next with the same content will do: with parallel branches
+   * it can be another branch's, which `ref` does not have in its history.
+   */
+  private versionCommit(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null> {
+    const key = fileKey(path, ref);
+    const cached = this.versionCommits.get(key);
+    if (cached) return cached;
+    const provider = this.registry.byId(slug.provider);
+    const newest = ref === this.ref() ? this.historyCache.get(path)?.commits[0] : undefined;
+    let found: Promise<CommitInfo | null>;
+    if (provider.lastChange) found = provider.lastChange(slug, path, ref);
+    else if (newest) found = Promise.resolve(newest);
+    else {
+      found = provider.listCommits(slug, { ref, path, perPage: 1 }).then(([last]) => last ?? null);
+    }
+    this.versionCommits.set(key, found);
+    found.catch(() => {
+      if (this.versionCommits.get(key) === found) this.versionCommits.delete(key);
+    });
+    return found;
   }
 
   /**
@@ -3262,9 +3252,8 @@ export class RepoStore {
    * real parents. A commit is a hit when the range differs from every parent;
    * the walk follows a parent where the range is unchanged when there is one
    * (that side carries the lines as they are), else the first parent the
-   * range maps into. The followed version is located like the blame lineages
-   * of {@link runParentBlame}: by sha when the parent is listed, else as the
-   * next listed commit with the identical file content.
+   * range maps into. The walk goes on at the commit that made the followed
+   * version (see {@link placeOfChange}).
    */
   private async walkParentTrace(
     run: number,
@@ -3350,28 +3339,17 @@ export class RepoStore {
         return;
       }
 
-      const followed = follow;
-      let next = history.findIndex((c, k) => k > i && c.sha === followed.sha);
-      if (next === -1) {
-        for (let k = i + 1; k < history.length; k++) {
-          const version = await this.versionText(path, history[k].sha);
-          if (!live()) return;
-          if (version.kind === 'error') return versionError(version.message);
-          if (version.kind === 'text' && version.text === followed.text) {
-            next = k;
-            break;
-          }
-        }
-      }
-      if (next === -1) {
+      const source = await this.placeOfChange(path, follow.sha, history, i);
+      if (!live()) return;
+      if (source.kind === 'error') return versionError(source.message);
+      if (source.place === -1) {
         if (this._historyHasMore()) {
           // Resume re-examines this commit once more history is loaded.
           this.traceResume = { index: i, range: r };
           publish({ status: 'ready', truncated: true });
           return;
         }
-        // Complete history, yet no listed commit holds the followed version
-        // (a skewed date can list a parent before its child): end here.
+        // Complete history, yet it does not name who made the followed version.
         recordHit(commit, r);
         scanned++;
         finish({ sha: commit.sha, range: r });
@@ -3380,9 +3358,9 @@ export class RepoStore {
 
       if (changed) recordHit(commit, r);
       scanned++;
-      i = next;
-      r = followed.range;
-      text = followed.text;
+      i = source.place;
+      r = follow.range;
+      text = follow.text;
       publish({ status: 'computing' });
     }
   }
@@ -3713,20 +3691,17 @@ export class RepoStore {
   }
 
   /**
-   * The most recent commit reachable from `ref` that touched `path` — used
-   * to anchor the jump into a rename candidate's own timeline.
+   * The commit that made the version `path` has at `ref` — used to anchor a
+   * jump to that version in the path's own timeline. Null when it is unknown.
    */
   async lastTouch(path: string, ref: string): Promise<CommitInfo | null> {
     const slug = this._slug();
     if (!slug) return null;
     const seq = this.loadSeq;
     try {
-      const commits = await this.registry
-        .byId(slug.provider)
-        .listCommits(slug, { ref, path, perPage: 1 });
-      if (commits.length === 0) return null;
-      if (seq === this.loadSeq) this.cacheCommits(commits);
-      return commits[0];
+      const commit = await this.versionCommit(slug, path, ref);
+      if (commit && seq === this.loadSeq) this.cacheCommits([commit]);
+      return commit;
     } catch {
       return null;
     }

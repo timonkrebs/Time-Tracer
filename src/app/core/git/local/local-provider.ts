@@ -117,6 +117,18 @@ interface CommitLogCache {
   readonly complete: boolean;
 }
 
+/** What the walk over the whole history of a ref has found out. */
+interface PrimedWalk {
+  /** The commit the ref names. */
+  readonly tip: CommitInfo;
+  readonly commits: ReadonlyMap<string, CommitInfo>;
+  /**
+   * Per commit, the paths that differ from its first parent: null for a change
+   * of its own, else the parent a merge has that version from.
+   */
+  readonly sources: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
+}
+
 /** Joins ref and path for the commit-log cache; NUL can't occur in either. */
 const CACHE_KEY_SEP = String.fromCharCode(0);
 const logCacheKey = (ref: string, path: string): string => `${ref}${CACHE_KEY_SEP}${path}`;
@@ -153,7 +165,7 @@ export class LocalGitProvider implements GitProvider {
    * {@link primeHistories}), per fs. Once a ref is here, a path missing from
    * {@link logCache} has genuinely no history — no per-file walk is needed.
    */
-  private readonly primedRefs = new WeakMap<FsLike, Set<string>>();
+  private readonly primedRefs = new WeakMap<FsLike, Map<string, PrimedWalk>>();
 
   /**
    * In-flight prime walks per fs+ref, so concurrent path-history requests —
@@ -161,7 +173,7 @@ export class LocalGitProvider implements GitProvider {
    * several files at once — share one full-history walk instead of each
    * starting their own.
    */
-  private readonly primeRuns = new WeakMap<FsLike, Map<string, Promise<void>>>();
+  private readonly primeRuns = new WeakMap<FsLike, Map<string, Promise<PrimedWalk>>>();
 
   /**
    * Working-tree `stat` sizes per fs (`path → size`, null when absent from
@@ -506,14 +518,40 @@ export class LocalGitProvider implements GitProvider {
     if (!logs || !primed) return null;
     const git = await loadGit();
     const start = await git.resolveRef({ fs, dir: '/', ref });
-    for (const tip of primed) {
-      const all = logs.get(logCacheKey(tip, ''))?.commits ?? [];
-      const reachable = reachableFrom(start, all);
+    for (const [tip, walk] of primed) {
+      const reachable = reachableFrom(start, walk.commits);
       if (reachable.size === 0) continue;
       const history = logs.get(logCacheKey(tip, path))?.commits ?? [];
       return history.filter(({ sha }) => reachable.has(sha));
     }
     return null;
+  }
+
+  /**
+   * The newest entry of a path's history need not be what `ref` has: it can be
+   * an edit that a merge discarded, or that two branches made alike.
+   */
+  async lastChange(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null> {
+    try {
+      const walk = await this.walkWith(this.fs(slug), ref);
+      let at: CommitInfo | undefined = walk.commits.get(ref) ?? walk.tip;
+      while (at) {
+        const source = walk.sources.get(at.sha)?.get(path);
+        if (source === null) return at;
+        at = walk.commits.get(source ?? at.parentShas[0]);
+      }
+      return null;
+    } catch (error) {
+      throw this.mapError(error, 'No commit history found for this ref or path.');
+    }
+  }
+
+  /** A prime walk that has come across the commit `ref` names. */
+  private async walkWith(fs: FsLike, ref: string): Promise<PrimedWalk> {
+    for (const walk of this.primedRefs.get(fs)?.values() ?? []) {
+      if (walk.commits.has(ref)) return walk;
+    }
+    return this.ensurePrimed(fs, ref);
   }
 
   /**
@@ -540,8 +578,9 @@ export class LocalGitProvider implements GitProvider {
 
   /** The prime walk for fs+ref, started at most once and shared by concurrent
    * callers; a failed walk clears its slot so a retry can walk again. */
-  private ensurePrimed(fs: FsLike, ref: string): Promise<void> {
-    if (this.primedRefs.get(fs)?.has(ref)) return Promise.resolve();
+  private ensurePrimed(fs: FsLike, ref: string): Promise<PrimedWalk> {
+    const done = this.primedRefs.get(fs)?.get(ref);
+    if (done) return Promise.resolve(done);
     let perFs = this.primeRuns.get(fs);
     if (!perFs) this.primeRuns.set(fs, (perFs = new Map()));
     const runs = perFs;
@@ -553,7 +592,7 @@ export class LocalGitProvider implements GitProvider {
     return run;
   }
 
-  private async primeAllHistories(fs: FsLike, ref: string): Promise<void> {
+  private async primeAllHistories(fs: FsLike, ref: string): Promise<PrimedWalk> {
     const git = await loadGit();
     const log = (await git.log({
       fs,
@@ -568,6 +607,7 @@ export class LocalGitProvider implements GitProvider {
 
     // The log is newest-first, so appending keeps each path's history newest-first.
     const histories = new Map<string, CommitInfo[]>();
+    const sources = new Map<string, ReadonlyMap<string, string | null>>();
     for (let i = 0; i < log.length; i++) {
       const entry = log[i];
       const parents = entry.commit.parent;
@@ -575,6 +615,8 @@ export class LocalGitProvider implements GitProvider {
       const changed: TreeChange[] = [];
       await this.diffTrees(readTree, firstParentTree, entry.commit.tree, '', changed);
       let touched: readonly TreeChange[] = changed;
+      const sourceOf = new Map<string, string | null>(changed.map(({ path }) => [path, null]));
+      if (changed.length > 0) sources.set(entry.oid, sourceOf);
       if (parents.length > 1 && changed.length > 0) {
         // `--full-history` parent simplification: a merge belongs to a path's
         // history only when the path differs from EVERY parent. A change
@@ -587,7 +629,9 @@ export class LocalGitProvider implements GitProvider {
           await this.diffTrees(readTree, parentTree, entry.commit.tree, '', other);
           const differing = new Set(other.map((change) => change.path));
           for (const path of keep.keys()) {
-            if (!differing.has(path)) keep.delete(path);
+            if (differing.has(path)) continue;
+            keep.delete(path);
+            sourceOf.set(path, parents[p]);
           }
         }
         touched = [...keep.values()];
@@ -612,8 +656,11 @@ export class LocalGitProvider implements GitProvider {
       perFs.set(logCacheKey(ref, p), { commits, complete: true });
     }
     let primed = this.primedRefs.get(fs);
-    if (!primed) this.primedRefs.set(fs, (primed = new Set()));
-    primed.add(ref);
+    if (!primed) this.primedRefs.set(fs, (primed = new Map()));
+    const commits = new Map(infos.map((commit) => [commit.sha, commit]));
+    const walk: PrimedWalk = { tip: infos[0], commits, sources };
+    primed.set(ref, walk);
+    return walk;
   }
 
   /** A tree's entries, memoised per fs+oid (see {@link treeCache}). */
@@ -761,9 +808,11 @@ export class LocalGitProvider implements GitProvider {
   }
 }
 
-/** The commits among `log` that `start` has in its history, itself included. */
-function reachableFrom(start: string, log: readonly CommitInfo[]): ReadonlySet<string> {
-  const commits = new Map(log.map((commit) => [commit.sha, commit]));
+/** Those of `commits` that `start` has in its history, itself included. */
+function reachableFrom(
+  start: string,
+  commits: ReadonlyMap<string, CommitInfo>,
+): ReadonlySet<string> {
   const reachable = new Set<string>();
   const open = [start];
   while (open.length > 0) {

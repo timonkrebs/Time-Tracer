@@ -391,6 +391,101 @@ describe('LocalGitProvider', () => {
     expect(mergedHistory.map((c) => c.sha)).toEqual([commitM]);
   });
 
+  describe('lastChange', () => {
+    let root = '';
+
+    /** Commits `text` as f.txt, with other.txt changed too when `other` is given. */
+    async function commitOn(
+      parents: string[],
+      minute: number,
+      text: string,
+      other = '',
+    ): Promise<string> {
+      const files = { 'f.txt': text, 'other.txt': `other ${other}` };
+      const tree = await git.writeTree({
+        fs,
+        dir: '/',
+        tree: await Promise.all(
+          Object.entries(files).map(async ([path, content]) => ({
+            mode: '100644',
+            path,
+            oid: await git.writeBlob({ fs, dir: '/', blob: new TextEncoder().encode(content) }),
+            type: 'blob' as const,
+          })),
+        ),
+      });
+      const by = { ...author, timestamp: author.timestamp + minute * 60 };
+      return git.writeCommit({
+        fs,
+        dir: '/',
+        commit: { message: text, tree, parent: parents, author: by, committer: by },
+      });
+    }
+
+    const lastChange = async (ref: string, path = 'f.txt'): Promise<string | null> =>
+      (await provider.lastChange(slug, path, ref))?.sha ?? null;
+
+    beforeEach(async () => {
+      root = await commitOn([], 0, 'one');
+    });
+
+    it('asks the first parent that has the version when both sides made it', async () => {
+      const main = await commitOn([root], 1, 'two');
+      const side = await commitOn([root], 2, 'two');
+      const merge = await commitOn([main, side], 3, 'two');
+      const converse = await commitOn([side, main], 4, 'two');
+
+      // Both are part of the path's history, the newer one first.
+      const listed = await provider.listCommits(slug, { ref: merge, path: 'f.txt' });
+      expect(listed.map((commit) => commit.sha)).toEqual([side, main, root]);
+      expect(await lastChange(merge)).toBe(main);
+      expect(await lastChange(converse)).toBe(side);
+    });
+
+    it('passes over an edit that a merge discarded', async () => {
+      const main = await commitOn([root], 1, 'two');
+      const side = await commitOn([root], 2, 'three');
+
+      expect(await lastChange(await commitOn([main, side], 3, 'two'))).toBe(main);
+      expect(await lastChange(await commitOn([main, side], 4, 'three'))).toBe(side);
+      const mixed = await commitOn([main, side], 5, 'four');
+      expect(await lastChange(mixed)).toBe(mixed);
+    });
+
+    it('goes past commits and merges that left the path alone', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const elsewhere = await commitOn([change], 2, 'two', 'a');
+      const side = await commitOn([change], 3, 'two', 'b');
+      const merge = await commitOn([elsewhere, side], 4, 'two', 'ab');
+
+      expect(await lastChange(merge)).toBe(change);
+      expect(await lastChange(merge, 'other.txt')).toBe(merge);
+      expect(await lastChange(merge, 'nowhere.txt')).toBeNull();
+    });
+
+    it('answers for refs and older commits from the walk at hand', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const tip = await commitOn([change], 2, 'two', 'a');
+      await git.writeRef({ fs, dir: '/', ref: 'refs/heads/work', value: tip });
+      await git.annotatedTag({
+        fs,
+        dir: '/',
+        ref: 'v1',
+        object: tip,
+        message: 'v1',
+        tagger: author,
+      });
+
+      expect(await lastChange('work')).toBe(change);
+      const walk = vi.spyOn(git, 'log');
+      expect(await lastChange(tip)).toBe(change);
+      expect(await lastChange(root)).toBe(root);
+      expect(walk).not.toHaveBeenCalled();
+      walk.mockRestore();
+      expect(await lastChange('v1')).toBe(change);
+    });
+  });
+
   it('primeHistories matches per-file git.log and is idempotent', async () => {
     const direct = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
 

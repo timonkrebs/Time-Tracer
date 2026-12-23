@@ -6,6 +6,7 @@ import git from 'isomorphic-git';
 
 import { GIT_PROVIDERS } from '../../core/git/git-provider';
 import { GithubProvider } from '../../core/git/github/github-provider';
+import { FsLike } from '../../core/git/local/fsa-fs';
 import { LocalGitProvider } from '../../core/git/local/local-provider';
 import { LocalRepos } from '../../core/git/local/local-repos';
 import { createMemFs } from '../../core/git/local/mem-fs';
@@ -227,18 +228,25 @@ describe('ViewerPage (integration)', () => {
     '/repos/acme/rocket/commits': (url: URL) => {
       const path = url.searchParams.get('path');
       const ref = url.searchParams.get('sha');
+      const from = <T extends { sha: string }>(...commits: T[]): T[] =>
+        commits.slice(
+          Math.max(
+            0,
+            commits.findIndex((c) => c.sha === ref),
+          ),
+        );
       if (path === 'src/engine.ts') return [RENAME_COMMIT];
-      if (path === 'src/thruster.ts')
-        return ref === OLD_SHA ? [OLD_COMMIT] : [RENAME_COMMIT, OLD_COMMIT];
-      if (path === 'src/multi.ts') return [RUN_COMMIT, MIDDLE_COMMIT, ROOT_COMMIT];
-      if (path === 'src/move.ts') return [MOVE_EDIT_COMMIT, MOVE_COMMIT, MOVE_ROOT_COMMIT];
-      if (path === 'src/gap.ts') return [GAP_NEW_COMMIT, GAP_OLD_COMMIT];
+      if (path === 'src/thruster.ts') return from(RENAME_COMMIT, OLD_COMMIT);
+      if (path === 'src/multi.ts') return from(RUN_COMMIT, MIDDLE_COMMIT, ROOT_COMMIT);
+      if (path === 'src/move.ts') return from(MOVE_EDIT_COMMIT, MOVE_COMMIT, MOVE_ROOT_COMMIT);
+      if (path === 'src/gap.ts')
+        return ref === GAP_GHOST_SHA ? [GAP_OLD_COMMIT] : from(GAP_NEW_COMMIT, GAP_OLD_COMMIT);
       if (path === 'NOTES.md') return [OLD_COMMIT];
       if (path === 'PAGED.md') {
         const page = Number(url.searchParams.get('page') ?? '1');
-        return PAGED_COMMITS.slice((page - 1) * 30, page * 30);
+        return from(...PAGED_COMMITS).slice((page - 1) * 30, page * 30);
       }
-      return [NEW_COMMIT, OLD_COMMIT];
+      return from(NEW_COMMIT, OLD_COMMIT);
     },
     '/repos/acme/rocket/contents/PAGED.md': (url: URL) => {
       const i = PAGED_COMMITS.findIndex((c) => c.sha === url.searchParams.get('ref'));
@@ -1559,8 +1567,9 @@ describe('ViewerPage (integration)', () => {
   });
 });
 
-describe('ViewerPage · local folder ownership', () => {
+describe('ViewerPage · local repository', () => {
   let harness: RouterTestingHarness;
+  let fs: FsLike;
 
   async function textOnScreen(): Promise<string> {
     await harness.fixture.whenStable();
@@ -1583,7 +1592,7 @@ describe('ViewerPage · local folder ownership', () => {
     // the folder section the auto-scan fills in.
     localStorage.setItem('time-tracer.owners-open', '1');
 
-    const fs = createMemFs();
+    fs = createMemFs();
     await git.init({ fs, dir: '/', defaultBranch: 'main' });
     await fs.promises.writeFile('/readme.md', 'hello world\n');
     await git.add({ fs, dir: '/', filepath: 'readme.md' });
@@ -1632,6 +1641,45 @@ describe('ViewerPage · local folder ownership', () => {
     });
     // The opt-in prompt is gone because the chart is already shown.
     expect(await textOnScreen()).not.toContain('Scan this folder');
+  });
+
+  it('stays on the branch of the viewed commit for the version before', async () => {
+    const commitOn = async (parent: string[], minute: number, name: string, text: string) => {
+      const blob = new TextEncoder().encode(text);
+      const oid = await git.writeBlob({ fs, dir: '/', blob });
+      const tree = await git.writeTree({
+        fs,
+        dir: '/',
+        tree: [{ mode: '100644', path: 'readme.md', oid, type: 'blob' }],
+      });
+      const timestamp = 1_700_000_000 + minute * 60;
+      const by = { name, email: `${name}@example.com`, timestamp, timezoneOffset: 0 };
+      const message = `by ${name}`;
+      return git.writeCommit({
+        fs,
+        dir: '/',
+        commit: { message, tree, parent, author: by, committer: by },
+      });
+    };
+    // By date, the side branch's edit comes right before the viewed one.
+    const root = await commitOn([], 0, 'Ada', 'one\ntwo\n');
+    const before = await commitOn([root], 1, 'Grace', 'one\nmain\ntwo\n');
+    const side = await commitOn([root], 2, 'Linus', 'side\none\ntwo\n');
+    const viewed = await commitOn([before], 3, 'Ada', 'one\nmain\n2\n');
+    const merge = await commitOn([viewed, side], 4, 'Ada', 'side\none\nmain\n2\n');
+    await git.writeRef({ fs, dir: '/', ref: 'refs/heads/main', value: merge, force: true });
+
+    await harness.navigateByUrl(`/local/demo?path=readme.md&at=${viewed}&view=diff`);
+    const diff = (): string =>
+      harness.routeNativeElement!.querySelector('app-diff-view')?.textContent ?? '';
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(diff().match(/Grace/g)).toHaveLength(2); // on both sides
+    });
+    expect(diff()).not.toContain('Linus');
+
+    clickButton('◂ Before');
+    await vi.waitFor(() => expect(TestBed.inject(Router).url).toContain(`at=${before}`));
   });
 
   it('keeps the chart from cache after Clear, without bringing back the prompt', async () => {
