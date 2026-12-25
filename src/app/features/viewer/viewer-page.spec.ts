@@ -953,29 +953,55 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(async () => expect(await locked()).toEqual(['Older', 'Newer']));
   });
 
-  it('steps on to older commits after their page could not be loaded', async () => {
+  it('locks the steppers of a file without a history', async () => {
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) =>
+      new URL(url).searchParams.has('path') && url.includes('/commits?')
+        ? new Response('[]', { headers: { 'content-type': 'application/json' } })
+        : answer(url),
+    );
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await vi.waitFor(() => expect(TestBed.inject(RepoStore).historyStatus()).toBe('ready'));
+    await textOnScreen();
+    const steppers = Array.from(
+      harness.routeNativeElement!.querySelectorAll<HTMLButtonElement>('button'),
+    ).filter((button) => /Older|Newer/.test(button.textContent ?? ''));
+    expect(steppers.map((button) => button.disabled)).toEqual([true, true]);
+  });
+
+  it.each([
+    ['a later page of them', 'page=2', `&at=${pagedSha(29)}`, 30],
+    ['the first page of them', '/commits?', `&at=${pagedSha(3)}`, 4],
+    ['the first page, at the current version,', '/commits?', '', 0],
+  ])('steps on to older commits after %s could not be loaded', async (_, page, at, next) => {
     const answer = fetch as (url: string) => Promise<Response>;
     let down = true;
     vi.stubGlobal('fetch', (url: string) =>
-      down && url.includes('page=2') ? Promise.reject(new TypeError('offline')) : answer(url),
+      down && url.includes(page) ? Promise.reject(new TypeError('offline')) : answer(url),
     );
-    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(29)}&view=file`);
     const older = (): HTMLButtonElement =>
       Array.from(harness.routeNativeElement!.querySelectorAll<HTMLButtonElement>('button')).find(
         (button) => (button.textContent ?? '').includes('Older'),
       )!;
+    const failed = async (): Promise<void> => {
+      await vi.waitFor(() => expect(TestBed.inject(RepoStore).historyStatus()).toBe('error'));
+      await textOnScreen();
+      expect(older().disabled).toBe(false);
+    };
+
+    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&view=file${at}`);
+    if (page === '/commits?') await failed();
     await vi.waitFor(async () => {
       await textOnScreen();
       expect(older().disabled).toBe(false);
     });
     older().click();
-    await vi.waitFor(() => expect(TestBed.inject(RepoStore).historyStatus()).toBe('error'));
-    await textOnScreen();
-    expect(router.url).toContain(`at=${pagedSha(29)}`);
+    await failed();
+    expect(router.url.endsWith(`&view=file${at}`)).toBe(true);
 
     down = false;
     older().click();
-    await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(30)}`));
+    await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(next)}`));
   });
 
   it('annotates lines with blame and jumps to the introducing commit', async () => {
@@ -1144,6 +1170,7 @@ describe('ViewerPage (integration)', () => {
     ['its blame', /blobs/, '&blame=1'],
     ['its owners, without blame', /blobs/, '&blame=0'],
     ['its history, without blame', /blobs|commits/, '&blame=0'],
+    ['its history, in the changes view', /commits/, `&blame=0&view=diff&at=${NEW_SHA}`],
   ])('loads a file again with what failed along with it: %s', async (what, failing, blame) => {
     if (what.includes('owners')) localStorage.setItem('time-tracer.owners-open', '1');
     if (what.includes('history')) localStorage.setItem('time-tracer.history-open', '1');
@@ -1164,6 +1191,9 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       expect(text).toContain('# Rocket');
       expect(text).toContain('Ada'); // in the blame gutter, the Owners or the history panel
+      if (what.includes('history')) {
+        expect(TestBed.inject(RepoStore).historyStatus()).toBe('ready');
+      }
     });
   });
 

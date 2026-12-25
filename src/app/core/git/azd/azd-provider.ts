@@ -164,7 +164,9 @@ export class AzdProvider implements GitProvider {
       `${repoApi(slug)}/items?path=${encodeURIComponent(`/${path}`)}&${versionParams(ref)}&${API_VERSION}`,
       { notFound },
     );
-    if (kindOf(meta) !== 'file') throw new RepoProviderError(notFound, 'not-found');
+    if (kindOf(meta) !== 'file') {
+      throw new RepoProviderError(`"${path}" is not a file at this commit.`, 'not-found');
+    }
     if ((meta.size ?? 0) > MAX_FILE_SIZE_BYTES) {
       return { kind: 'too-large', path, sha: meta.objectId, size: meta.size ?? 0 };
     }

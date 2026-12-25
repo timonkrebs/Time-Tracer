@@ -1152,7 +1152,9 @@ export class RepoStore {
   retryDiff(): void {
     const path = this._selectedPath();
     const at = this._viewAt();
-    if (path && at) void this.loadDiff(path, at, this._compareBase());
+    if (!path || !at) return;
+    void this.loadDiff(path, at, this._compareBase());
+    void this.loadHistory(path); // it may have failed along with it
   }
 
   /**

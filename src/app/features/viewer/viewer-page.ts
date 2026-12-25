@@ -934,6 +934,8 @@ export class ViewerPage {
     // Unknown yet — stepping will load the history on demand.
     if (!this.historySettled()) return this.store.viewAt() !== null;
     const history = this.store.history();
+    // Nor could it be loaded: stepping asks again.
+    if (history.length === 0 && this.store.historyStatus() === 'error') return false;
     if (!this.store.viewAt()) return history.length === 0;
     const idx = this.anchorIndex();
     return idx === -1 || (idx + 1 >= history.length && !this.store.historyHasMore());

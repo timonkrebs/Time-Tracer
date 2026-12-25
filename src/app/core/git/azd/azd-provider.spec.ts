@@ -132,6 +132,7 @@ describe('AzdProvider', () => {
 
       await expect(provider.getFileAtRef(slug, 'docs', 'b'.repeat(40))).rejects.toMatchObject({
         kind: 'not-found',
+        message: '"docs" is not a file at this commit.',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
     },
