@@ -598,7 +598,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [historyActive]="historyOpen()"
                   [highlightRange]="activeHighlightRange()"
                   [beforeAvailable]="hunkBeforeAvailable()"
-                  (retry)="onDiffRetry()"
+                  (retry)="store.retryDiff()"
                   (before)="onHunkBefore($event)"
                   (trace)="onHunkTrace($event)"
                   (traceDeletion)="onHunkTraceDeletion($event)"
@@ -1784,12 +1784,6 @@ export class ViewerPage {
 
   protected onFileRetry(path: string): void {
     void this.store.openFile(path, this.store.viewAt());
-  }
-
-  protected onDiffRetry(): void {
-    const path = this.store.selectedPath();
-    const at = this.store.viewAt();
-    if (path && at) void this.store.loadDiff(path, at);
   }
 
   protected abbrev(sha: string): string {

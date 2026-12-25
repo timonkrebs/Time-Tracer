@@ -1491,6 +1491,37 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it('retries a failed comparison against the same predecessor', async () => {
+    // The predecessor cannot be loaded at first, so the comparison fails…
+    const answer = fetch;
+    let down = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        down && new URL(url).pathname.endsWith('/contents/src/thruster.ts')
+          ? new Response(JSON.stringify({ message: 'Server Error' }), { status: 500 })
+          : answer(url),
+      ),
+    );
+    await harness.navigateByUrl(
+      `/r/acme/rocket?path=src%2Fengine.ts&at=${RENAME_SHA}&view=diff&base=src%2Fthruster.ts`,
+    );
+    await vi.waitFor(async () => {
+      expect(await textOnScreen()).toContain('Try again');
+    });
+
+    // …and "Try again" repeats that comparison, not the commit's own changes.
+    down = false;
+    clickButton('Try again');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('export const thrust = 0;'); // the predecessor
+      expect(text).toContain('export const thrust = 1;');
+      expect(text).not.toContain('Try again');
+    });
+    expect(router.url).toContain('base=src%2Fthruster.ts');
+  });
+
   it('continues past a rename into the predecessor file with blame back on', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=src%2Fengine.ts');
     await vi.waitFor(async () => {

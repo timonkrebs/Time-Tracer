@@ -1148,6 +1148,13 @@ export class RepoStore {
     }
   }
 
+  /** Loads the diff on screen again after an error, with the base it was asked for. */
+  retryDiff(): void {
+    const path = this._selectedPath();
+    const at = this._viewAt();
+    if (path && at) void this.loadDiff(path, at, this._compareBase());
+  }
+
   /**
    * Attributes every line of `path` (at `at`, or the snapshot tip) to the
    * commit that introduced it, by walking the file's history pairwise with
