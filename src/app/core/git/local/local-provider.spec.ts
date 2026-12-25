@@ -774,19 +774,53 @@ describe('LocalGitProvider', () => {
     expect(version).toMatchObject({ kind: 'text', text: 'one\n' });
   });
 
-  it('takes the commit a shallow clone ends at for the first one', async () => {
-    await fs.promises.writeFile('/.git/shallow', `${c2}\n`);
-    await fs.promises.unlink(looseFile(c1));
+  // Its oldest commits still name their parents, which `git clone --depth` left out.
+  describe('a shallow clone', () => {
+    it('begins with its oldest commit, and says that there is more', async () => {
+      await fs.promises.writeFile('/.git/shallow', `${c2}\n`);
+      await fs.promises.unlink(looseFile(c1));
 
-    const commits = await provider.listCommits(slug, { ref: 'main' });
-    expect(commits.map(({ sha, parentShas }) => [sha, parentShas])).toEqual([
-      [c3, [c2]],
-      [c2, []],
-    ]);
-    expect((await provider.getCommit(slug, c2)).parentShas).toEqual([]);
-    expect(await provider.getCommitFiles(slug, c2)).toEqual([
-      { path: 'hello.txt', status: 'added' },
-    ]);
+      const commits = await provider.listCommits(slug, { ref: 'main' });
+      expect(commits.map(({ sha, parentShas }) => [sha, parentShas])).toEqual([
+        [c3, [c2]],
+        [c2, [c1]],
+      ]);
+      expect(await provider.getCommitFiles(slug, c2)).toEqual([
+        { path: 'hello.txt', status: 'added' },
+      ]);
+      const message = expect.stringContaining('not part of this shallow clone');
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toMatchObject({
+        kind: 'not-found',
+        message,
+      });
+      await expect(provider.getTree(slug, c1)).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message,
+      });
+    });
+
+    it('goes on where the parent is there all the same, by way of another branch', async () => {
+      const ref = 'refs/heads/side';
+      const side = await git.commit({ fs, dir: '/', message: 'side', author, ref, parent: [c1] });
+      await fs.promises.writeFile('/.git/shallow', `${side}\n`);
+
+      expect(await provider.getCommitFiles(slug, side)).toEqual([
+        { path: 'greeting.txt', status: 'renamed', previousPath: 'hello.txt' },
+      ]);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).resolves.toBeDefined();
+    });
+
+    it('takes no other missing commit for one that was left out', async () => {
+      await fs.promises.writeFile('/.git/shallow', `${c1}\n`);
+      await fs.promises.unlink(looseFile(c2));
+
+      const message = `Commit ${c2.slice(0, 7)} was not found in this repository.`;
+      await expect(provider.getCommitFiles(slug, c3)).rejects.toThrow(message);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message,
+      });
+    });
   });
 });
 

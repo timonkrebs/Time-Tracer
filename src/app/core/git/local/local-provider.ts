@@ -223,8 +223,8 @@ export class LocalGitProvider implements GitProvider {
    */
   private readonly gitCaches = new WeakMap<FsLike, object>();
 
-  /** See {@link shallowEnds}, per fs. */
-  private readonly shallow = new WeakMap<FsLike, Promise<ReadonlySet<string>>>();
+  /** See {@link leftOut}, per fs. */
+  private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
 
   private gitCache(fs: FsLike): object {
     let cache = this.gitCaches.get(fs);
@@ -308,20 +308,46 @@ export class LocalGitProvider implements GitProvider {
 
   private async commitAt(fs: FsLike, ref: string): Promise<TreeCommitResult> {
     const oid = await this.resolve(fs, ref);
-    const commit = await this.read(
+    return this.read(
       fs,
       (git, repo) => git.readCommit({ ...repo, oid }),
       `Commit ${oid.slice(0, 7)} was not found in this repository.`,
     );
-    return endingAt(await this.shallowEnds(fs), commit);
+  }
+
+  /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
+  private async commitIfCloned(fs: FsLike, ref: string): Promise<TreeCommitResult | null> {
+    try {
+      return await this.commitAt(fs, ref);
+    } catch (error) {
+      const missing = (error as RepoProviderError).kind === 'invalid-ref';
+      if (missing && (await this.leftOut(fs)).has(ref)) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * The parents that the oldest commits of a shallow clone (`git clone --depth`) still
+   * name. The clone was made without them, unless another branch brought one along.
+   */
+  private async leftOut(fs: FsLike): Promise<ReadonlySet<string>> {
+    let parents = this.leftOutParents.get(fs);
+    if (!parents) {
+      // Only a shallow clone has this file. It lists the oldest commits.
+      const list = (await fs.promises.readFile('/.git/shallow', 'utf8').catch(() => '')) as string;
+      const oldest = list.split('\n').filter((line) => line !== '');
+      const commits = await Promise.all(oldest.map((oid) => this.commitAt(fs, oid)));
+      parents = new Set(commits.flatMap(({ commit }) => commit.parent));
+      // No parents can also mean that the file could not be read.
+      if (parents.size > 0) this.leftOutParents.set(fs, parents);
+    }
+    return parents;
   }
 
   /** The commits reachable from `ref`, newest first, down to `depth` of them. */
   private async log(fs: FsLike, ref: string, depth?: number): Promise<TreeCommitResult[]> {
     const { oid } = await this.commitAt(fs, ref);
-    const commits = await this.read(fs, (git, repo) => git.log({ ...repo, ref: oid, depth }));
-    const ends = await this.shallowEnds(fs);
-    return commits.map((commit) => endingAt(ends, commit));
+    return this.read(fs, (git, repo) => git.log({ ...repo, ref: oid, depth }));
   }
 
   private async readBlob(fs: FsLike, oid: string): Promise<Uint8Array> {
@@ -340,26 +366,6 @@ export class LocalGitProvider implements GitProvider {
       entry = (await this.readTreeCached(fs, entry.oid)).find((child) => child.path === name);
     }
     return entry?.type === 'blob' ? entry.oid : null;
-  }
-
-  /**
-   * The commits that a shallow clone (`git clone --depth`) ends at. They still name
-   * parents, but the clone does not have these.
-   */
-  private shallowEnds(fs: FsLike): Promise<ReadonlySet<string>> {
-    let ends = this.shallow.get(fs);
-    if (!ends) {
-      ends = fs.promises.readFile('/.git/shallow', 'utf8').then(
-        (list) => new Set((list as string).split('\n')),
-        async () => {
-          await this.checkFolder(fs); // only a shallow clone has the file
-          return new Set();
-        },
-      );
-      this.shallow.set(fs, ends);
-      ends.catch(() => this.shallow.delete(fs));
-    }
-    return ends;
   }
 
   /** Local repos are opened via the folder picker, never via URL input. */
@@ -429,9 +435,10 @@ export class LocalGitProvider implements GitProvider {
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
     const fs = this.fs(slug);
-    const { commit } = await this.commitAt(fs, ref);
+    const at = await this.commitIfCloned(fs, ref);
+    if (!at) throw new RepoProviderError(notCloned(ref), 'invalid-ref');
     const gate = new Semaphore(TREE_WALK_CONCURRENCY);
-    const entries = await this.withSizes(fs, await this.walkTree(fs, commit.tree, '', gate));
+    const entries = await this.withSizes(fs, await this.walkTree(fs, at.commit.tree, '', gate));
     await this.checkFolder(fs); // a size that could not be read looks like a deleted file
     return { entries, truncated: false };
   }
@@ -518,8 +525,9 @@ export class LocalGitProvider implements GitProvider {
 
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
     const fs = this.fs(slug);
-    const { commit } = await this.commitAt(fs, ref);
-    const oid = await this.blobAt(fs, commit.tree, path);
+    const at = await this.commitIfCloned(fs, ref);
+    if (!at) throw new RepoProviderError(notCloned(ref), 'not-found');
+    const oid = await this.blobAt(fs, at.commit.tree, path);
     if (!oid) {
       throw new RepoProviderError(
         `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`,
@@ -827,7 +835,8 @@ export class LocalGitProvider implements GitProvider {
     // so the cost is proportional to what the commit changed — not to the whole
     // tree, as a full `git.walk` of both trees would be. This is the per-commit
     // primitive the co-change and Age walks call for every commit.
-    const parentTree = parentOid ? (await this.commitAt(fs, parentOid)).commit.tree : null;
+    const parent = parentOid ? await this.commitIfCloned(fs, parentOid) : null;
+    const parentTree = parent?.commit.tree ?? null;
     const readTree = (oid: string): Promise<readonly TreeChild[]> => this.readTreeCached(fs, oid);
     const changes: TreeChange[] = [];
     await this.diffTrees(readTree, parentTree, commit.tree, '', changes);
@@ -870,9 +879,8 @@ function gitError(error: unknown, notFound?: string): RepoProviderError {
   );
 }
 
-/** `entry` as git takes it: without parents if a shallow clone ends there. */
-function endingAt(ends: ReadonlySet<string>, entry: TreeCommitResult): TreeCommitResult {
-  return ends.has(entry.oid) ? { ...entry, commit: { ...entry.commit, parent: [] } } : entry;
+function notCloned(sha: string): string {
+  return `Commit ${sha.slice(0, 7)} is not part of this shallow clone. "git fetch --unshallow" brings in the whole history.`;
 }
 
 /** Those of `commits` that `start` has in its history, itself included. */
