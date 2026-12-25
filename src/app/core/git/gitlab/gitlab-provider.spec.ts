@@ -199,6 +199,21 @@ describe('GitlabProvider', () => {
     await expect(provider.getMetadata(slug)).rejects.toMatchObject({ kind: 'not-found' });
   });
 
+  it.each([
+    ['asks for a login', '', 'requires authentication'],
+    ['rejects an expired token', 'glpat-expired', 'rejected the access token'],
+  ])('reports unauthorized, not a missing file, when GitLab %s', async (_, token, message) => {
+    TestBed.inject(AccessTokens).setToken('gitlab', token);
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ message: '401 Unauthorized' }, { status: 401 }),
+    );
+
+    await expect(provider.getFileAtRef(slug, 'src/main.ts', 'a'.repeat(40))).rejects.toMatchObject({
+      kind: 'unauthorized',
+      message: expect.stringContaining(message),
+    });
+  });
+
   it('sends a stored token as PRIVATE-TOKEN', async () => {
     TestBed.inject(AccessTokens).setToken('gitlab', 'glpat-secret');
     fetchMock.mockResolvedValue(

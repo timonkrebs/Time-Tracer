@@ -473,6 +473,20 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it('calls a refused login what it is on the error page', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"message":"Bad credentials"}', { status: 401 })),
+    );
+    await harness.navigateByUrl('/r/acme/rocket');
+
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('Access denied');
+      expect(text).toContain('rejected the personal access token');
+    });
+  });
+
   it('names the browser tab after the open file and repository', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
     await vi.waitFor(() => {

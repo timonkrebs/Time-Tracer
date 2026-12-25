@@ -359,7 +359,7 @@ export class BitbucketServerProvider implements GitProvider {
         auth
           ? 'The Bitbucket server rejected the access token — check that it is valid and has Repository Read.'
           : 'The Bitbucket server denied anonymous access — add an access token on the start page.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 404) {

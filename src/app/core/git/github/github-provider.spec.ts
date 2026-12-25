@@ -205,6 +205,7 @@ describe('GithubProvider', () => {
     fetchMock.mockResolvedValue(jsonResponse({ message: 'Bad credentials' }, { status: 401 }));
 
     await expect(provider.getMetadata(slug)).rejects.toMatchObject({
+      kind: 'unauthorized',
       message: expect.stringContaining('rejected the personal access token'),
     });
   });

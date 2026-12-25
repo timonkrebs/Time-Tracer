@@ -413,7 +413,7 @@ export class GithubProvider implements GitProvider {
     if (response.status === 401) {
       throw new RepoProviderError(
         'GitHub rejected the personal access token — check it on the start page, or clear it to browse anonymously.',
-        'unknown',
+        'unauthorized',
       );
     }
 

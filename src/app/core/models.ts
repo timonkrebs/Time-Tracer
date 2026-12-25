@@ -167,7 +167,14 @@ export interface CommitFileChange {
 
 /** Categorised provider failures so the UI can react specifically. */
 export type RepoErrorKind =
+  /**
+   * The thing asked for does not exist — and nothing else: history walks read
+   * it as "the file was not there yet". A failure that may hide an existing
+   * thing (a refused login, an unreadable folder) needs another kind.
+   */
   | 'not-found'
+  /** The host refused access: no token, or one that is invalid or expired. */
+  | 'unauthorized'
   /** A known local folder whose permission did not survive the reload. */
   | 'disconnected'
   | 'rate-limited'

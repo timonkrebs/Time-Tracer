@@ -245,6 +245,16 @@ describe('BitbucketServerProvider', () => {
     });
   });
 
+  it.each([401, 403])(
+    'reports status %i as unauthorized, not as a missing file',
+    async (status) => {
+      fetchMock.mockImplementation(async () => jsonResponse({ errors: [] }, { status }));
+      await expect(
+        provider.getFileAtRef(slug, 'src/main.ts', 'a'.repeat(40)),
+      ).rejects.toMatchObject({ kind: 'unauthorized' });
+    },
+  );
+
   it('maps 404s to not-found', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ errors: [] }, { status: 404 }));
     await expect(provider.getMetadata(slug)).rejects.toMatchObject({ kind: 'not-found' });

@@ -299,7 +299,7 @@ export class AzdProvider implements GitProvider {
         token
           ? 'Azure DevOps rejected the access token — check that it is valid, not expired and has the Code (Read) scope.'
           : 'Azure DevOps asked for a sign-in — add a personal access token on the start page to open private projects.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.ok) return response;
@@ -308,7 +308,7 @@ export class AzdProvider implements GitProvider {
         token
           ? 'Azure DevOps rejected the access token — check that it is valid, not expired and has the Code (Read) scope.'
           : 'Azure DevOps denied anonymous access — this project is private. A personal access token (start page) can open it.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 404) {

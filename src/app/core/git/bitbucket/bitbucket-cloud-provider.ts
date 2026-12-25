@@ -475,7 +475,7 @@ export class BitbucketCloudProvider implements GitProvider {
         auth
           ? 'Bitbucket rejected the access token — check that it is valid and has Repositories: Read.'
           : 'Bitbucket denied anonymous access — this repository is private. A token (start page) can open it.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 404) {

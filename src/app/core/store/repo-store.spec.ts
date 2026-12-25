@@ -1098,6 +1098,28 @@ describe('RepoStore', () => {
       expect(provider.fileAtRefCalls).toEqual([{ path: 'README.md', ref: 'c2' }]);
     });
 
+    it.each(['unauthorized', 'network', 'rate-limited', 'disconnected', 'unknown'] as const)(
+      'fails when a version cannot be read (%s) instead of crediting its lines to a newer commit',
+      async (kind) => {
+        provider.listCommitsResult = () =>
+          Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+        provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
+        provider.fileAtRefResult = (path, ref) =>
+          ref === 'c1'
+            ? Promise.reject(new RepoProviderError('refused', kind))
+            : text(path, `blob-${ref}`, 'A\nB\n');
+
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(store.selectedBlame()).toMatchObject({
+          status: 'error',
+          message: 'refused',
+          lines: [],
+        });
+      },
+    );
+
     describe('with parallel branches', () => {
       // Two pull requests branch off b0 and both edit the file: b1 inserts P1,
       // b2 inserts P2. m1 merges b1 (the file is b1's, so the listing skips

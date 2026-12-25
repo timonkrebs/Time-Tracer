@@ -979,6 +979,8 @@ export class ViewerPage {
         return `${this.store.providerLabel() ?? 'Host'} rate limit reached`;
       case 'not-found':
         return 'Repository not found';
+      case 'unauthorized':
+        return 'Access denied';
       case 'disconnected':
         return 'Folder needs reconnecting';
       case 'invalid-ref':

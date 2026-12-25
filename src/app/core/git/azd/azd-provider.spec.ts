@@ -218,8 +218,24 @@ describe('AzdProvider', () => {
     );
 
     await expect(provider.getMetadata(slug)).rejects.toMatchObject({
-      kind: 'not-found',
+      kind: 'unauthorized',
       message: expect.stringContaining('sign-in'),
+    });
+  });
+
+  it.each([
+    ['a 203 sign-in page', 203, 'text/html'],
+    ['a sign-in page with status 200', 200, 'text/html; charset=utf-8'],
+    ['status 401', 401, 'application/json'],
+    ['status 403', 403, 'application/json'],
+  ])('reports %s as unauthorized, never as a missing file', async (_, status, type) => {
+    TestBed.inject(AccessTokens).setToken('azd', 'expired-pat');
+    fetchMock.mockImplementation(
+      async () => new Response('<html></html>', { status, headers: { 'content-type': type } }),
+    );
+
+    await expect(provider.getFileAtRef(slug, 'src/main.ts', 'a'.repeat(40))).rejects.toMatchObject({
+      kind: 'unauthorized',
     });
   });
 
