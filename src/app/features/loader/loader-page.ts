@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 
-import { AccessTokens, TokenProviderId, hostKey } from '../../core/git/access-tokens';
+import { AccessTokens, TokenProviderId } from '../../core/git/access-tokens';
 import { GitProvider, ProviderRegistry } from '../../core/git/git-provider';
 import { normalizeInstanceHost } from '../../core/git/host-url';
 import { LocalRepos, supportsLocalRepos } from '../../core/git/local/local-repos';
@@ -42,7 +42,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
 @Component({
   selector: 'app-loader-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block h-full' },
+  host: { class: 'block h-full', '(document:visibilitychange)': 'saveCustomToken()' },
   imports: [ThemeToggle],
   template: `
     <div class="fixed top-4 right-4 z-10">
@@ -608,16 +608,16 @@ export class LoaderPage {
   protected readonly customHost = signal('');
   protected readonly customRepo = signal('');
   /**
-   * The token in the form. It is stored only when the page is left, for the
-   * address the form has then: that may be corrected after the token was entered.
+   * The token in the form. It is stored when a repository is opened, and when the
+   * page is left or hidden, for the address the form has then: that may be corrected
+   * after the token was entered.
    */
   protected readonly customToken = signal('');
   protected readonly customError = signal<string | null>(null);
-  /** Token key the custom form reads/writes — the instance origin. */
-  protected readonly customTokenKey = computed(() => {
-    const host = this.customHost().trim();
-    return host ? hostKey(host) : '';
-  });
+  /** Token key the custom form reads/writes — the origin of the instance it would open. */
+  protected readonly customTokenKey = computed(
+    () => normalizeInstanceHost(this.customHost()) ?? '',
+  );
   protected readonly customRepoPlaceholder = computed(() =>
     this.customFlavor() === 'bitbucket-server'
       ? 'PROJECT/repo or a browse URL'
@@ -679,6 +679,7 @@ export class LoaderPage {
       );
       return;
     }
+    this.error.set(null);
     await this.navigateTo(provider, parsed, 'url');
   }
 
@@ -779,8 +780,8 @@ export class LoaderPage {
   }
 
   /** Persists the token of the form under the host key of its instance (write-only). */
-  private saveCustomToken(): void {
-    if (!this.customToken().trim() || !normalizeInstanceHost(this.customHost())) return;
+  protected saveCustomToken(): void {
+    if (!this.customToken().trim() || !this.customTokenKey()) return;
     this.tokens.setToken(this.customTokenKey(), this.customToken());
   }
 

@@ -7,7 +7,9 @@ import { GIT_PROVIDERS } from '../../core/git/git-provider';
 import { GithubProvider } from '../../core/git/github/github-provider';
 import { GitlabProvider } from '../../core/git/gitlab/gitlab-provider';
 import { AzdProvider } from '../../core/git/azd/azd-provider';
+import { LocalRepos } from '../../core/git/local/local-repos';
 import { RepoProviderError } from '../../core/models';
+import { RecentRepos } from '../../core/store/recent-repos';
 import { LoaderPage } from './loader-page';
 
 describe('LoaderPage', () => {
@@ -104,7 +106,16 @@ describe('LoaderPage', () => {
     await submit();
 
     expect(navigateSpy).not.toHaveBeenCalled();
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('limit reached');
+    const message = () => (fixture.nativeElement as HTMLElement).querySelector('[role="alert"]');
+    expect(message()?.textContent).toContain('limit reached');
+
+    // Gone while it is looked up again, or else nobody would notice the second failure.
+    let refuse!: (error: Error) => void;
+    resolveRefPathSpy.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    await submit();
+    expect(message()).toBeNull();
+    refuse(new RepoProviderError('still reached', 'rate-limited'));
+    await vi.waitFor(() => expect(message()?.textContent).toContain('still reached'));
   });
 
   it('does not come back for a link that is looked up when the page has been left', async () => {
@@ -270,15 +281,20 @@ describe('LoaderPage', () => {
     expect(localStorage.getItem('time-tracer.token.github')).toBe('ghp_secret');
   });
 
-  it('stores no half-typed token: typing and deleting it again leaves nothing behind', async () => {
+  it.each([
+    ['github', 'GitHub'],
+    ['gitlab', 'GitLab'],
+    ['bitbucket', 'Bitbucket'],
+    ['azd', 'Azure DevOps'],
+  ])('stores no half-typed token of %s: deleting it again leaves nothing', async (id, name) => {
     const element = await openTokens();
 
-    const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
-    await type(githubInput, 'g', 'gh', 'ghp', 'gh', 'g', '');
+    const input = element.querySelector<HTMLInputElement>(`#${id}-token`)!;
+    await type(input, 'g', 'gh', 'ghp', 'gh', 'g', '');
 
-    expect(TestBed.inject(AccessTokens).tokenFor('github')).toBe('');
-    expect(localStorage.getItem('time-tracer.token.github')).toBeNull();
-    expect(element.querySelector('[aria-label="Clear GitHub token"]')).toBeNull();
+    expect(TestBed.inject(AccessTokens).tokenFor(id)).toBe('');
+    expect(localStorage.getItem(`time-tracer.token.${id}`)).toBeNull();
+    expect(element.querySelector(`[aria-label="Clear ${name} token"]`)).toBeNull();
   });
 
   it('keeps the stored token when a replacement is typed and deleted again', async () => {
@@ -309,16 +325,35 @@ describe('LoaderPage', () => {
       await type(field('host'), 'git.example.com');
     });
 
-    it('belongs to the address that is opened, and to no other', async () => {
-      expect(stored()).toEqual([]);
-      expect(field('token').value).toBe('secret');
+    it.each(['git.example.com', 'https:/Git.example.com/'])(
+      'belongs to the address that is opened, and to no other: %s',
+      async (host) => {
+        expect(stored()).toEqual([]);
+        expect(field('token').value).toBe('secret');
 
-      await type(field('repo'), 'acme/rocket');
-      field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-      await fixture.whenStable();
+        await type(field('host'), host);
+        await type(field('repo'), 'acme/rocket');
+        field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        await fixture.whenStable();
 
-      expect(navigateSpy).toHaveBeenCalled();
+        const queryParams = { host: 'https://git.example.com' };
+        expect(navigateSpy).toHaveBeenCalledWith(
+          ['/r', 'acme', 'rocket'],
+          expect.objectContaining({ queryParams: expect.objectContaining(queryParams) }),
+        );
+        expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
+      },
+    );
+
+    it('is kept when the tab is reloaded or closed, or the link is opened in another one', () => {
+      document.dispatchEvent(new Event('visibilitychange'));
       expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
+    });
+
+    it('is not stored for an address that is not allowed', async () => {
+      await type(field('host'), 'http://localhost:3000');
+      fixture.destroy();
+      expect(stored()).toEqual([]);
     });
 
     it('is kept when the repository is opened from the recent list instead', () => {
@@ -375,6 +410,25 @@ describe('LoaderPage', () => {
     expect(tokens.tokenFor('github')).toBe('');
     expect(localStorage.getItem('time-tracer.token.github')).toBeNull();
     expect(element.querySelector('[aria-label="Clear GitHub token"]')).toBeNull();
+  });
+
+  it.each([false, true])('opens a folder once it is reconnected (page left: %s)', async (left) => {
+    const folder = { provider: 'local', owner: 'local', repo: 'demo', description: null };
+    TestBed.inject(RecentRepos).record(folder);
+    await fixture.whenStable();
+    let answer!: (connected: boolean) => void;
+    vi.spyOn(TestBed.inject(LocalRepos), 'reconnect').mockReturnValue(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+      .find((b) => (b.textContent ?? '').includes('demo'))!
+      .click();
+
+    if (left) vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/r/other/repo');
+    answer(true);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(navigateSpy.mock.calls).toEqual(left ? [] : [[['/local', 'demo']]]);
   });
 
   it('keeps the URL button label while a folder pick is in flight', async () => {
