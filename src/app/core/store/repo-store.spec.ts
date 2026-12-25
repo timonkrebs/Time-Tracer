@@ -15,6 +15,7 @@ import {
   TreeEntry,
 } from '../models';
 import { relatedFiles } from '../util/co-change';
+import { AnalysisRunner } from './analysis-runner';
 import { RepoStore } from './repo-store';
 
 const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
@@ -2505,6 +2506,25 @@ describe('RepoStore', () => {
       expect(state?.hotspots[0]?.metric.revisions).toBe(3);
       // The commits themselves ride along, for what the view computes on top.
       expect(state?.history.commits.map((c) => c.sha)).toEqual(['c1', 'c2', 'c3']);
+    });
+
+    it('ends in an error when the commits were read but evaluating them fails', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c1'), commit('c2')]);
+      provider.commitFilesResult = () => Promise.resolve([{ path: 'a.ts', status: 'modified' }]);
+      const run = vi
+        .spyOn(TestBed.inject(AnalysisRunner), 'run')
+        .mockRejectedValue(new TypeError('x is undefined'));
+
+      await store.computeCoChange();
+
+      expect(store.coChange()).toMatchObject({
+        status: 'error',
+        message: 'The analysis failed: x is undefined',
+      });
+
+      run.mockRestore();
+      await store.computeCoChange();
+      expect(store.coChange()?.status).toBe('ready');
     });
 
     it('passes over merge commits instead of counting the merged changes twice', async () => {
