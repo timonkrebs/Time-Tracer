@@ -176,6 +176,18 @@ describe('createFsaFs', () => {
     expect(dir('.git/objects/aa').fileLookups).toBe(1);
   });
 
+  it('looks for object files again after a refresh (git gc moves the objects)', async () => {
+    await expect(fs.promises.readFile('/.git/objects/ff/0011')).rejects.toThrow();
+    await fs.promises.readdir('/.git/objects/pack');
+
+    dir('.git/objects').children.set('ff', makeTree({ '0011': 'appeared' }));
+    dir('.git/objects/pack').children.set('pack-2.idx', file('.git/objects/pack/pack-1.idx'));
+    fs.refresh!();
+
+    expect(await fs.promises.readFile('/.git/objects/ff/0011', 'utf8')).toBe('appeared');
+    expect(await fs.promises.readdir('/.git/objects/pack')).toContain('pack-2.idx');
+  });
+
   it('keeps retrying missing working-tree paths (no negative cache outside .git/objects)', async () => {
     await expect(fs.promises.readFile('/missing.txt')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.promises.readFile('/missing.txt')).rejects.toMatchObject({ code: 'ENOENT' });

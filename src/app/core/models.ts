@@ -175,7 +175,10 @@ export type RepoErrorKind =
   | 'not-found'
   /** The host refused access: no token, or one that is invalid or expired. */
   | 'unauthorized'
-  /** A known local folder whose permission did not survive the reload. */
+  /**
+   * A local folder that cannot be read: its permission did not survive a reload
+   * or was withdrawn, it was moved, or its drive is not connected.
+   */
   | 'disconnected'
   | 'rate-limited'
   | 'invalid-ref'

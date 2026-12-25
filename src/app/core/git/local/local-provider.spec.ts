@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import git from 'isomorphic-git';
 
 import { RepoSlug } from '../../models';
-import { FsLike } from './fsa-fs';
+import { FsLike, createFsaFs, fsError } from './fsa-fs';
 import { createMemFs } from './mem-fs';
 import { LocalGitProvider, authorTime } from './local-provider';
 import { LocalRepos } from './local-repos';
@@ -645,4 +645,155 @@ describe('LocalGitProvider', () => {
       provider.getMetadata({ provider: 'local', owner: 'local', repo: 'ghost' }),
     ).rejects.toMatchObject({ kind: 'disconnected' });
   });
+
+  /** Where the object database keeps an object that is not in a pack. */
+  const looseFile = (oid: string): string => `/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+
+  // The history walks take a missing file for the beginning of its history, so
+  // whatever else goes wrong must not look like one.
+  describe('what could not be read is not reported as missing', () => {
+    /** Opens the folder, to be lost (moved, unplugged, permission withdrawn) after `reads` reads. */
+    function openUntil(reads: number): { lost(): boolean } {
+      const guarded = Object.entries(fs.promises).map(([name, run]) => [
+        name,
+        (...args: unknown[]) =>
+          --reads < 0
+            ? Promise.reject(fsError('ENOENT', String(args[0])))
+            : (run as (...args: unknown[]) => unknown).apply(fs.promises, args),
+      ]);
+      TestBed.inject(LocalRepos).register('demo', { promises: Object.fromEntries(guarded) });
+      return { lost: () => reads < 0 };
+    }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['the branch', () => provider.getMetadata(slug)],
+      ['the branches', () => provider.listBranches(slug)],
+      ['the tags', () => provider.listTags(slug)],
+      ['the files', () => provider.getTree(slug, 'main')],
+      ['an earlier version', () => provider.getFileAtRef(slug, 'hello.txt', c1)],
+      ['the commits', () => provider.listCommits(slug, { ref: 'main' })],
+      [
+        'the history of a file',
+        () => provider.listCommits(slug, { ref: 'main', path: 'hello.txt' }),
+      ],
+      ['its last change', () => provider.lastChange(slug, 'hello.txt', c2)],
+      ['a commit', () => provider.getCommit(slug, c2)],
+      ['the files of a commit', () => provider.getCommitFiles(slug, c3)],
+    ])('says so when the folder is lost while reading %s', async (_, ask) => {
+      await git.tag({ fs, dir: '/', ref: 'v1', object: c1 });
+      openUntil(Infinity);
+      const answer = await ask();
+      for (let reads = 0; ; reads++) {
+        const folder = openUntil(reads);
+        const result = await ask().catch((error) => error.kind);
+        if (!folder.lost()) return expect(result).toEqual(answer);
+        // Once everything is read, losing the folder does no harm.
+        if (result !== 'disconnected') expect(result).toEqual(answer);
+      }
+    });
+
+    it('says so when a version is left out of a partial clone', async () => {
+      const { oid } = await git.hashBlob({ object: 'one\n' });
+      await fs.promises.unlink(looseFile(oid));
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toMatchObject({
+        kind: 'unknown',
+        message: expect.stringContaining('partial clone'),
+      });
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).resolves.toBeDefined();
+    });
+
+    it('knows an unknown commit and an unknown branch', async () => {
+      const unknown = 'deadbeef'.repeat(5);
+      const message = 'Commit deadbee was not found in this repository.';
+      await expect(provider.getCommit(slug, unknown)).rejects.toThrow(message);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', unknown)).rejects.toThrow(message);
+      await expect(provider.lastChange(slug, 'hello.txt', unknown)).rejects.toThrow(message);
+      await expect(provider.getTree(slug, 'gone')).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message: 'Ref "gone" was not found in this repository.',
+      });
+    });
+  });
+
+  it('knows that a path was a directory, or lay below a file, at another commit', async () => {
+    await fs.promises.writeFile('/docs/guide.md', 'a guide\n');
+    await git.add({ fs, dir: '/', filepath: 'docs/guide.md' });
+    const c4 = await git.commit({ fs, dir: '/', message: 'c4: add docs', author });
+
+    await expect(provider.getFileAtRef(slug, 'docs/guide.md', c4)).resolves.toBeDefined();
+    for (const path of ['docs', 'greeting.txt/guide.md', 'docs/guide.md/deeper']) {
+      await expect(provider.getFileAtRef(slug, path, c4)).rejects.toMatchObject({
+        kind: 'not-found',
+      });
+    }
+  });
+
+  it('keeps to the commit that was opened when its branch moves on', async () => {
+    await provider.getTree(slug, 'main');
+
+    await fs.promises.writeFile('/greeting.txt', 'committed in the terminal\n');
+    await git.add({ fs, dir: '/', filepath: 'greeting.txt' });
+    const c4 = await git.commit({ fs, dir: '/', message: 'c4', author });
+
+    const newest = async (path?: string): Promise<string> =>
+      (await provider.listCommits(slug, { ref: 'main', path }))[0].sha;
+    expect([await newest(), await newest('greeting.txt')]).toEqual([c3, c3]);
+    expect((await provider.lastChange(slug, 'greeting.txt', 'main'))?.sha).toBe(c3);
+
+    TestBed.inject(LocalRepos).register('demo', { promises: fs.promises }); // reloaded
+    expect([await newest(), await newest('greeting.txt')]).toEqual([c4, c4]);
+  });
+
+  it('follows the objects that `git gc` moves into a pack', async () => {
+    TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(fs)));
+    // Looks through the packs, of which there are none yet.
+    await expect(provider.getCommit(slug, 'deadbeef'.repeat(5))).rejects.toThrow();
+
+    const oids: string[] = [];
+    for (const dir of await fs.promises.readdir('/.git/objects')) {
+      if (dir.length !== 2) continue;
+      for (const rest of await fs.promises.readdir(`/.git/objects/${dir}`)) oids.push(dir + rest);
+    }
+    const { filename } = await git.packObjects({ fs, dir: '/', oids, write: true });
+    await git.indexPack({ fs, dir: '/', filepath: `.git/objects/pack/${filename}` });
+    for (const oid of oids) await fs.promises.unlink(looseFile(oid));
+
+    const version = await provider.getFileAtRef(slug, 'hello.txt', c1);
+    expect(version).toMatchObject({ kind: 'text', text: 'one\n' });
+  });
+
+  it('takes the commit a shallow clone ends at for the first one', async () => {
+    await fs.promises.writeFile('/.git/shallow', `${c2}\n`);
+    await fs.promises.unlink(looseFile(c1));
+
+    const commits = await provider.listCommits(slug, { ref: 'main' });
+    expect(commits.map(({ sha, parentShas }) => [sha, parentShas])).toEqual([
+      [c3, [c2]],
+      [c2, []],
+    ]);
+    expect((await provider.getCommit(slug, c2)).parentShas).toEqual([]);
+    expect(await provider.getCommitFiles(slug, c2)).toEqual([
+      { path: 'hello.txt', status: 'added' },
+    ]);
+  });
 });
+
+/** A directory handle as the browser gives it, over an in-memory fs. */
+function handleOf(fs: FsLike, path = ''): FileSystemDirectoryHandle {
+  const child = async (name: string, type: 'file' | 'dir'): Promise<string> => {
+    const found = await fs.promises.stat(`${path}/${name}`).catch(() => null);
+    if (found?.type === type) return `${path}/${name}`;
+    throw Object.assign(new Error(name), { name: found ? 'TypeMismatchError' : 'NotFoundError' });
+  };
+  const handle = {
+    getDirectoryHandle: async (name: string) => handleOf(fs, await child(name, 'dir')),
+    getFileHandle: async (name: string) => {
+      const file = await child(name, 'file');
+      return { getFile: async () => new Blob([(await fs.promises.readFile(file)) as BlobPart]) };
+    },
+    async *keys() {
+      yield* await fs.promises.readdir(path || '/');
+    },
+  };
+  return handle as unknown as FileSystemDirectoryHandle;
+}

@@ -88,7 +88,8 @@ export interface GitProvider {
   /**
    * Content of `path` as it was at `ref` (typically a historical commit sha).
    * Rejects with kind `not-found` when the path does not exist at that ref —
-   * e.g. before the file was added or after the commit that deleted it.
+   * e.g. before the file was added or after the commit that deleted it — and
+   * with any other kind when it could not be read.
    */
   getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile>;
 
