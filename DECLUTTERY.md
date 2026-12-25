@@ -114,8 +114,11 @@ one of them. Most findings below come from five causes:
       way to meet the request limit (C7). **Do:** keep the lines, add the button.
 - [ ] **M31 — Links to old commits have no arrows** ✅ When the viewed commit is not among the first 30 of
       the file, "Older" and "Newer" are both off (reproduced). The same with a shortened commit id in the
-      link; "After" in the changes view then also stays empty without a word (reproduced). **Do:** load
-      pages until the commit is listed, and look a shortened id up first.
+      link; "After" in the changes view then also stays empty without a word (reproduced). "◂ Before" waits
+      for the whole list instead, without a sign: 3.6 s on a host that takes 4 s, at once before December
+      (reproduced). **Do:** load pages until the commit is listed, and look a shortened id up first. "Before"
+      can then go at once; in a local folder it must join the walk that is running (`walkWith`), or a second
+      one starts.
 
 ### Complexity
 
@@ -141,7 +144,8 @@ one of them. Most findings below come from five causes:
 - [ ] **M24 — Read local repositories in a worker** ⚠️ Measured on a synthetic repository: about 170 commits
       per second, at a constant rate. The main thread is busy the whole time and stays usable only because the
       provider gives it a turn every 10 ms (`giveTurn`). Half of the time goes into decompression inside
-      `isomorphic-git`. Moving `LocalGitProvider` into a worker is the lever that counts.
+      `isomorphic-git`. Moving `LocalGitProvider` into a worker is the lever that counts. Until then, a
+      repository from a host that is opened meanwhile takes about a second longer (reproduced).
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
 - [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1221`) and
@@ -150,9 +154,10 @@ one of them. Most findings below come from five causes:
       `formatBytes` twice with different output (1536 bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
 - [ ] **M15 — Shared toolbar for file and diff view** ⚠️ About 80 template lines and the line selection
       are the same in `file-view.ts` and `diff-view.ts`. `ownership-panel.ts` holds two components.
-- [ ] **M8 — One `TokenField` component** ✅ Five nearly equal blocks in `loader-page.ts`. In four of them a
-      half-typed token replaces the stored one as soon as the reader looks at another tab (reproduced). The one
-      for an own instance takes it back when they go on typing. **Do:** move that into the component.
+- [ ] **M8 — One `TokenField` component** ✅ Five nearly equal blocks in `loader-page.ts`. They store a token
+      when their field is left, which a look at another tab in the middle of typing is, too: the half-typed
+      token then replaces the stored one (reproduced). **Do:** a "Save" button in the component. Guessing when
+      to store or take back a token has been tried: it lost tokens, or sent them to the wrong instance.
 
 ### Upkeep
 
@@ -184,7 +189,8 @@ one of them. Most findings below come from five causes:
       the blame column, unnamed graphics in Coupling and Team, and buttons that screen readers cannot see in
       the Branch Explorer. The latter also has one tab stop per commit. Screen readers hear of a failure in
       the history, the changes view and the ownership of a folder, but not of one in Insights, the Branch
-      Explorer, a trace or the file view (read).
+      Explorer, a trace or the file view (read), nor of the error page of a repository. "Try again" there
+      loses the keyboard focus (both reproduced).
 - [ ] **N11 — `localhost.` passes the address check** ✅ `host-url.ts:59` does not strip a trailing dot.
 - [ ] **N12 — A lone `}` counts as moved code** ⚠️ If a commit adds a single brace and removes a block with
       one, blame credits the old commit (`line-range.ts:161`).
@@ -203,8 +209,10 @@ one of them. Most findings below come from five causes:
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
       Taken over from the July reviews, not measured again.
-- [ ] **N17 — Two open tabs do not share the recent list** ✅ It is read once per tab, so what another tab has
-      opened is missing until a reload (reproduced). **Do:** listen to `storage`, as `AccessTokens` does.
+- [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
+      so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`. An open
+      repository must keep its token until it is loaded again or the host refuses one: otherwise a token that is
+      still being typed elsewhere breaks it at once (tried).
 - [ ] **N18 — Failures nobody hears of** ✅ A refused request for the tags in the Branch Explorer (reproduced),
       a PNG export the browser cannot draw (read), and a folder without a repository that is picked in place
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
@@ -223,6 +231,9 @@ one of them. Most findings below come from five causes:
 - [ ] **N22 — GitHub's reason for a refusal is lost** ✅ A 403 that is not about the request limit, such as
       single sign-on or a token without the right for a repository, only reads "GitHub API request failed
       with status 403". **Do:** show the message GitHub sends with it.
+- [ ] **N24 — Clicks during a look-up are dropped** ✅ While the branch of a pasted link is looked up, examples,
+      recent repositories and another address do nothing, and in the end the first link opens (reproduced).
+      **Do:** let a newer choice replace the look-up.
 - [ ] **N21 — A web page counts as file text** ✅ Bitbucket Server can answer a file with its login page and
       status 200, Bitbucket Cloud answers a folder with a list (read). **Do:** check the content type.
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
@@ -274,7 +285,8 @@ No need to look at these again:
 - **M17, M11** Open tabs keep working after a deploy, and the app starts offline after the first visit. A
   new build replaces the stored one only once it has started and all its files are there. The worker's
   `VERSION` stays fixed: a new one per build would delete files that open tabs still need.
-- **M18, M19** Tokens are stored when they are entered, and "Try again" repeats the right comparison.
+- **M18, M19** Tokens are stored once they are entered, not per keystroke, and "Try again" repeats the right
+  comparison.
 - Found on the way: guessed branches when a host did not answer, incomplete ownership and Insights shown as
   finished, failed requests counted as "no match" in the search for renames and origins, and Age and
   coupling that failed in shallow clones.
