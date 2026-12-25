@@ -279,6 +279,13 @@ function traceFields(run: ChangeRun | undefined): {
             <span class="font-mono">{{ abbrev(s.commit.sha) }}</span>
           </span>
         </div>
+        @if (blameError(); as message) {
+          <div
+            class="shrink-0 border-b border-amber-400/20 bg-amber-400/5 px-4 py-1 text-[11px] text-amber-300/90"
+          >
+            {{ message }}
+          </div>
+        }
         <div class="flex min-h-0 flex-1">
           <!--
             Before (old) side. Its own scroller so long lines scroll sideways;
@@ -640,6 +647,12 @@ export class DiffView {
     const s = this.state();
     if (s?.status !== 'ready') return null;
     return s.basePath && s.basePath !== this.path() ? s.basePath : null;
+  });
+
+  /** Why a side shows no annotations. */
+  protected readonly blameError = computed(() => {
+    const failed = [this.rightBlame(), this.leftBlame()].find((blame) => blame?.status === 'error');
+    return failed?.message ?? null;
   });
 
   protected readonly blameComputing = computed(

@@ -2152,18 +2152,21 @@ export class RepoStore {
     // so overlapping a handful turns N sequential history+blob walks into roughly
     // N / limit. The summary and risk list aggregate and re-sort their inputs, so
     // the published result is identical regardless of which file finishes first.
+    // A failure (a request limit, a lost folder) would meet the other files, too.
     let next = 0;
+    let failure: string | undefined;
     const worker = async (): Promise<void> => {
-      for (;;) {
-        if (!live()) return;
-        const i = next++;
-        if (i >= files.length) return;
-        const entry = files[i];
+      while (live() && failure === undefined && next < files.length) {
+        const entry = files[next++];
         // Waits for a blame of this file that is already running (e.g. the
         // open file's own), so only finished attributions are aggregated.
         await this.loadBlame(entry.path, null);
         if (!live()) return;
         const blame = this._blames().get(fileKey(entry.path, null));
+        if (blame?.status === 'error') {
+          failure ??= blame.message ?? 'A file could not be read.';
+          return;
+        }
         if (blame?.status === 'ready') blames.push({ path: entry.path, lines: blame.lines });
         scanned++;
         publish('computing');
@@ -2173,7 +2176,7 @@ export class RepoStore {
       Array.from({ length: Math.min(FOLDER_OWNERSHIP_CONCURRENCY, files.length) }, () => worker()),
     );
     if (!live()) return;
-    publish('ready');
+    publish(failure === undefined ? 'ready' : 'error', failure);
   }
 
   /** Drops both co-change results (repo-wide + filter) and cancels their walks. */

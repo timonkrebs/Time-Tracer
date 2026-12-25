@@ -1072,13 +1072,17 @@ describe('ViewerPage (integration)', () => {
     return release;
   }
 
-  it('loads a history again together with the file it failed with', async () => {
+  it.each([
+    ['its history and blame', /blobs|commits/],
+    ['its blame', /blobs/],
+  ])('loads a file again with what failed along with it: %s', async (_, failing) => {
     const answer = fetch as (url: string) => Promise<Response>;
     let down = true;
-    vi.stubGlobal('fetch', async (url: string) => {
-      const needed = /blobs|commits/.test(new URL(url).pathname);
-      return down && needed ? new Response('{}', { status: 502 }) : answer(url);
-    });
+    vi.stubGlobal('fetch', async (url: string) =>
+      down && failing.test(new URL(url).pathname)
+        ? new Response('{}', { status: 502 })
+        : answer(url),
+    );
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Try again'));
 
@@ -1088,7 +1092,7 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(async () => {
       const text = await textOnScreen();
       expect(text).toContain('# Rocket');
-      expect(text).toContain('Ada'); // the blame gutter needs the history
+      expect(text).toContain('Ada'); // in the blame gutter
     });
   });
 

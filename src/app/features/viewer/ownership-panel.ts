@@ -223,6 +223,8 @@ export class OwnershipSummaryView {
               @if (fo.status === 'computing') {
                 Scanning {{ fo.filesScanned }}/{{ fo.filesTotal }}
                 {{ pluralNoun(fo.filesTotal, 'file') }}…
+              } @else if (fo.status === 'error') {
+                Stopped after {{ fo.filesScanned }} of {{ plural(fo.filesTotal, 'file') }}
               } @else {
                 <span
                   class="cursor-help underline decoration-dotted underline-offset-2"
@@ -232,7 +234,12 @@ export class OwnershipSummaryView {
               }
             </p>
             @if (fo.message) {
-              <p class="mb-2 text-xs text-zinc-600">{{ fo.message }}</p>
+              <p
+                class="mb-2 text-xs"
+                [class]="fo.status === 'error' ? 'text-rose-400' : 'text-zinc-600'"
+              >
+                {{ fo.message }}
+              </p>
             }
             <div class="mb-2 flex gap-3 text-[11px]">
               <button

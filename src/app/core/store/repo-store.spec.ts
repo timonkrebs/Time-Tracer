@@ -2307,6 +2307,24 @@ describe('RepoStore', () => {
       expect(state?.files).toEqual(['src/deep/main.ts', 'README.md']);
     });
 
+    it('stops at a file it cannot read, and does not count it', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
+      provider.fileResult = (entry) =>
+        entry.path === 'README.md'
+          ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+          : Promise.resolve({ kind: 'text', path: entry.path, sha: 's', size: 2, text: 'x\n' });
+
+      await store.computeFolderOwnership('');
+
+      expect(store.folderOwnership()).toMatchObject({
+        status: 'error',
+        message: 'limit reached',
+        filesScanned: 1,
+        filesTotal: 2,
+      });
+      expect(store.folderOwnership()?.summary.attributedLines).toBe(1);
+    });
+
     it('scans recursively under a subfolder', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
 

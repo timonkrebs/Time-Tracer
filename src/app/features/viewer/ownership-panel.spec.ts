@@ -71,6 +71,26 @@ describe('OwnershipPanel', () => {
     expect(t).toContain('Bus factor 1'); // Ada owns 75%
   });
 
+  it('says where and why a folder scan has stopped', async () => {
+    fixture.componentRef.setInput('folder', {
+      status: 'error',
+      path: 'src/app',
+      summary: FILE_SUMMARY,
+      filesTotal: 3,
+      filesScanned: 1,
+      matchedTotal: 3,
+      capped: false,
+      files: ['a.ts', 'b.ts', 'c.ts'],
+      message: 'GitHub rate limit reached.',
+    } satisfies FolderOwnershipState);
+    await fixture.whenStable();
+
+    expect(text()).toContain('Stopped after 1 of 3 files');
+    expect(text()).toContain('GitHub rate limit reached.');
+    expect(text()).toContain('Ada'); // what it has found stays
+    expect(button('CSV')).toBeUndefined();
+  });
+
   it('names the unattributed remainder in exports instead of reporting as complete', async () => {
     // Capture the downloaded blobs instead of letting the <a download> fire.
     const blobs: Blob[] = [];

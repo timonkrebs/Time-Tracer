@@ -1829,10 +1829,12 @@ export class ViewerPage {
     });
   }
 
-  /** Loads a file again, and its history, which often failed for the same reason. */
+  /** Loads a file again, with its history and blame, which may have failed along with it. */
   protected onFileRetry(path: string): void {
-    void this.store.openFile(path, this.store.viewAt());
+    const at = this.store.viewAt();
+    void this.store.openFile(path, at);
     void this.store.loadHistory(path);
+    if (this.blameOn()) void this.store.loadBlame(path, at);
   }
 
   protected abbrev(sha: string): string {
