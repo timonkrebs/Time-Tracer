@@ -76,12 +76,20 @@ async function ensureBuffer(): Promise<void> {
 /** isomorphic-git is ~300 kB — load it only when a local repo is opened. */
 let gitModule: Promise<GitApi> | null = null;
 export function loadGit(): Promise<GitApi> {
-  gitModule ??= (async () => {
-    await ensureBuffer();
-    const m = await import('isomorphic-git');
-    return (m as { default?: GitApi }).default ?? (m as unknown as GitApi);
-  })();
+  gitModule ??= importGit().catch(() => {
+    gitModule = null; // the next attempt may succeed
+    throw new RepoProviderError(
+      'The part of Time Tracer that reads local folders could not be loaded. Check your connection, then reload the page.',
+      'network',
+    );
+  });
   return gitModule;
+}
+
+async function importGit(): Promise<GitApi> {
+  await ensureBuffer();
+  const m = await import('isomorphic-git');
+  return (m as { default?: GitApi }).default ?? (m as unknown as GitApi);
 }
 
 interface ReadCommitResult {
