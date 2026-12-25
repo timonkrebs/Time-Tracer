@@ -2,15 +2,19 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { FileState } from '../../core/models';
+import { splitLines } from '../../core/util/diff';
 import { FileView } from './file-view';
 
-function textState(lineCount: number): FileState {
-  const text = Array.from({ length: lineCount }, (_, i) => `line ${i + 1}`).join('\n');
+function fileState(text: string): FileState {
   return {
     status: 'ready',
     path: 'big.ts',
     file: { kind: 'text', path: 'big.ts', sha: 's', size: text.length, text },
   };
+}
+
+function textState(lineCount: number): FileState {
+  return fileState(Array.from({ length: lineCount }, (_, i) => `line ${i + 1}`).join('\n'));
 }
 
 function blameRowCount(fixture: ComponentFixture<FileView>): number {
@@ -47,4 +51,20 @@ describe('FileView blame virtualization', () => {
     // A tiny fraction of the file is in the DOM, not all 5000 rows.
     expect(rendered).toBeLessThan(300);
   });
+
+  // Blame is computed on `splitLines` and matched to the rows by line number.
+  for (const [name, text] of [
+    ['LF', 'a\nb\n'],
+    ['CRLF', 'a\r\nb\r\n'],
+    ['CRLF applied twice', 'a\r\r\nb\r\r\n'],
+    ['a stray CR inside a line', 'a\rb\nc\n'],
+    ['no newline at the end', 'a\nb'],
+  ]) {
+    it(`shows the same lines as the analysis counts: ${name}`, async () => {
+      fixture.componentRef.setInput('state', fileState(text));
+      await fixture.whenStable();
+
+      expect(blameRowCount(fixture)).toBe(splitLines(text).length);
+    });
+  }
 });

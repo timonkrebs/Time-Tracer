@@ -52,10 +52,14 @@ const SIZE_GUARD = 25_000_000;
  * diff degrades to a full replace, blame mis-attributes every line, and the
  * split view lines nothing up — some hosts serve blobs CRLF and/or BOM-prefixed
  * while others serve the same content as bare LF.
+ *
+ * Only a line feed ends a line, as in git and in the file view. Breaking at a
+ * lone CR as well would shift the number of every line after it, and blame
+ * would land on the wrong rows.
  */
 export function splitLines(text: string): string[] {
   if (text === '') return [];
-  const normalized = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, '\n');
+  const normalized = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n/g, '\n');
   const trimmed = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
   return trimmed.split('\n');
 }
