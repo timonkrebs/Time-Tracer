@@ -199,7 +199,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('github')"
-                  (input)="saveToken('github', $event)"
+                  (change)="saveToken('github', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Raises the limit from 60 to 5,000 requests/hour; private repos need the
@@ -242,7 +242,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('gitlab')"
-                  (input)="saveToken('gitlab', $event)"
+                  (change)="saveToken('gitlab', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private projects and raises limits; create one with the
@@ -287,7 +287,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('bitbucket')"
-                  (input)="saveToken('bitbucket', $event)"
+                  (change)="saveToken('bitbucket', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private repositories — a repository/workspace access token (sent as
@@ -326,7 +326,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('azd')"
-                  (input)="saveToken('azd', $event)"
+                  (change)="saveToken('azd', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private projects — create it with the
@@ -457,7 +457,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [disabled]="!customHost().trim()"
                   [value]="draftFor(customTokenKey())"
-                  (input)="saveCustomToken($event)"
+                  (change)="saveCustomToken($event)"
                 />
               </div>
               @if (customError()) {
@@ -627,9 +627,11 @@ export class LoaderPage {
   }
 
   /**
-   * Persists a token as it is typed. Only a non-empty entry replaces the
-   * stored token; removal is explicit (via {@link clearToken}), so emptying a
-   * write-only field can never silently drop an already-saved token.
+   * Persists a token once it is entered (on leaving the field or Enter) — not
+   * per keystroke, which would store half-typed tokens over a saved one. Only a
+   * non-empty entry replaces the stored token; removal is explicit (via
+   * {@link clearToken}), so emptying a write-only field can never silently drop
+   * an already-saved token.
    */
   protected saveToken(provider: TokenProviderId, event: Event): void {
     const value = (event.target as HTMLInputElement).value;

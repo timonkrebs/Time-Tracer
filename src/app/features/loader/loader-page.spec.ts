@@ -57,6 +57,21 @@ describe('LoaderPage', () => {
     return element;
   }
 
+  /** Types into a field the way a user does: one `input` event per state. */
+  async function type(input: HTMLInputElement, ...states: string[]): Promise<void> {
+    for (const state of states) {
+      input.value = state;
+      input.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+    }
+  }
+
+  /** Leaves a field (or presses Enter): the browser fires `change` for new text. */
+  async function commit(input: HTMLInputElement): Promise<void> {
+    input.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+  }
+
   it('navigates to the viewer for a valid repository URL', async () => {
     enter('https://github.com/angular/angular/tree/main/packages');
     await submit();
@@ -218,16 +233,54 @@ describe('LoaderPage', () => {
     const element = await openTokens();
 
     const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
-    githubInput.value = ' ghp_secret ';
-    githubInput.dispatchEvent(new Event('input'));
+    await type(githubInput, ' ghp_secret ');
+    await commit(githubInput);
     const azdInput = element.querySelector<HTMLInputElement>('#azd-token')!;
-    azdInput.value = 'azd-pat';
-    azdInput.dispatchEvent(new Event('input'));
+    await type(azdInput, 'azd-pat');
+    await commit(azdInput);
 
     const tokens = TestBed.inject(AccessTokens);
     expect(tokens.tokenFor('github')).toBe('ghp_secret');
     expect(tokens.tokenFor('azd')).toBe('azd-pat');
     expect(localStorage.getItem('time-tracer.token.github')).toBe('ghp_secret');
+  });
+
+  it('stores no half-typed token: typing and deleting it again leaves nothing behind', async () => {
+    const element = await openTokens();
+
+    const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
+    await type(githubInput, 'g', 'gh', 'ghp', 'gh', 'g', '');
+
+    expect(TestBed.inject(AccessTokens).tokenFor('github')).toBe('');
+    expect(localStorage.getItem('time-tracer.token.github')).toBeNull();
+    expect(element.querySelector('[aria-label="Clear GitHub token"]')).toBeNull();
+  });
+
+  it('keeps the stored token when a replacement is typed and deleted again', async () => {
+    const tokens = TestBed.inject(AccessTokens);
+    tokens.setToken('github', 'ghp_stored');
+    const element = await openTokens();
+
+    await type(element.querySelector<HTMLInputElement>('#github-token')!, 'g', '');
+
+    expect(tokens.tokenFor('github')).toBe('ghp_stored');
+  });
+
+  it('stores the token of a self-hosted instance under its origin once it is typed', async () => {
+    const element = fixture.nativeElement as HTMLElement;
+    Array.from(element.querySelectorAll('button'))
+      .find((b) => (b.textContent ?? '').includes('Self-hosted'))!
+      .click();
+    await fixture.whenStable();
+    await type(element.querySelector<HTMLInputElement>('#custom-host')!, 'git.example.com');
+
+    const input = element.querySelector<HTMLInputElement>('#custom-token')!;
+    await type(input, 's', '');
+    expect(localStorage.getItem('time-tracer.token.https://git.example.com')).toBeNull();
+
+    await type(input, 'secret');
+    await commit(input);
+    expect(localStorage.getItem('time-tracer.token.https://git.example.com')).toBe('secret');
   });
 
   it('never renders a stored token back into the field, yet keeps it usable', async () => {
@@ -254,9 +307,8 @@ describe('LoaderPage', () => {
 
     // Emptying a write-only field must not silently drop the saved token.
     const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
-    githubInput.value = '';
-    githubInput.dispatchEvent(new Event('input'));
-    await fixture.whenStable();
+    await type(githubInput, '');
+    await commit(githubInput);
     expect(tokens.tokenFor('github')).toBe('ghp_stored');
 
     const clear = element.querySelector<HTMLButtonElement>('[aria-label="Clear GitHub token"]')!;
