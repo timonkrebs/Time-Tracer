@@ -184,3 +184,9 @@ folder while it is open in Time Tracer serves stale (but internally consistent) 
 until the folder is re-picked or reconnected, which creates a fresh `FsLike` and thereby
 fresh caches. Within `.git/objects` this is additionally backed by git's own guarantee:
 object files are content-addressed and immutable.
+
+**Update, December 2026:** the assumption no longer holds for `git gc`, which moves objects to
+other files: a failed read is repeated once with fresh listings (`FsLike.refresh`). A branch keeps
+the commit it had when it was first asked for, so files and history stay consistent, and "Reload
+folder" is the way to see new commits. Directory listings are now kept for all folders together,
+because their object id says what is in them; reopening a folder reuses them.

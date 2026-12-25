@@ -48,11 +48,19 @@ export interface GitProvider {
   /**
    * Splits the combined `<ref>/<path>` tail of a tree/blob URL by matching it
    * against the repository's actual branches and tags, so refs containing `/`
-   * (e.g. `feature/foo`) resolve correctly. Best-effort: resolves to null
-   * (never rejects) when nothing matches or the lookup fails, in which case
-   * callers keep their existing first-segment split.
+   * (e.g. `feature/foo`) resolve correctly. Resolves to null when nothing
+   * matches, in which case callers keep their existing first-segment split;
+   * rejects when the refs could not be read.
    */
   resolveRefPath?(slug: RepoSlug, refAndPath: string): Promise<RefResolution | null>;
+
+  /**
+   * What `slug` is read from, where that can change under the same name: a local
+   * folder that was picked or connected again. The object is only an identity —
+   * a different one means that whatever was loaded before is out of date. Null
+   * while nothing is connected.
+   */
+  sourceOf?(slug: RepoSlug): object | null;
 
   getMetadata(slug: RepoSlug): Promise<RepoMetadata>;
 
@@ -80,7 +88,9 @@ export interface GitProvider {
   /**
    * Content of `path` as it was at `ref` (typically a historical commit sha).
    * Rejects with kind `not-found` when the path does not exist at that ref —
-   * e.g. before the file was added or after the commit that deleted it.
+   * e.g. before the file was added or after the commit that deleted it — and
+   * with any other kind when it could not be read. (Only when a host hides the
+   * whole repository is it `not-found`, too; `RepoStore` checks for that.)
    */
   getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile>;
 

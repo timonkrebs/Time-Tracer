@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import git from 'isomorphic-git';
 
 import { RepoSlug } from '../../models';
-import { FsLike } from './fsa-fs';
+import { FsLike, createFsaFs, fsError } from './fsa-fs';
 import { createMemFs } from './mem-fs';
 import { LocalGitProvider, authorTime } from './local-provider';
 import { LocalRepos } from './local-repos';
@@ -43,6 +43,11 @@ describe('LocalGitProvider', () => {
 
     TestBed.inject(LocalRepos).register('demo', fs);
     provider = TestBed.inject(LocalGitProvider);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('reads metadata from HEAD', async () => {
@@ -187,7 +192,7 @@ describe('LocalGitProvider', () => {
   });
 
   it('walks a path history once and serves later pages from cache', async () => {
-    const logSpy = vi.spyOn(git, 'log');
+    const reads = vi.spyOn(git, 'readCommit');
     const page1 = await provider.listCommits(slug, {
       ref: 'main',
       path: 'hello.txt',
@@ -203,57 +208,96 @@ describe('LocalGitProvider', () => {
 
     expect(page1.map((c) => c.sha)).toEqual([c3, c2]);
     expect(page2.map((c) => c.sha)).toEqual([c1]);
-    // The full path-filtered walk happens once; the second page is a cache slice
-    // rather than another whole-history walk (the old quadratic "Load all").
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    logSpy.mockRestore();
+    // The history is walked once; the second page is a cache slice rather than
+    // another whole-history walk (the old quadratic "Load all").
+    expect(reads).toHaveBeenCalledTimes(3);
+    reads.mockRestore();
   });
 
   it('paginates unfiltered history and reuses the grown cache', async () => {
-    const logSpy = vi.spyOn(git, 'log');
+    const reads = vi.spyOn(git, 'readCommit');
     const page1 = await provider.listCommits(slug, { ref: 'main', perPage: 2, page: 1 });
     const page2 = await provider.listCommits(slug, { ref: 'main', perPage: 2, page: 2 });
     expect(page1.map((c) => c.sha)).toEqual([c3, c2]);
     expect(page2.map((c) => c.sha)).toEqual([c1]);
 
     // A page already covered by the cache is served without another walk.
-    const calls = logSpy.mock.calls.length;
+    const calls = reads.mock.calls.length;
     const again = await provider.listCommits(slug, { ref: 'main', perPage: 2, page: 1 });
     expect(again.map((c) => c.sha)).toEqual([c3, c2]);
-    expect(logSpy.mock.calls.length).toBe(calls);
-    logSpy.mockRestore();
+    expect(reads.mock.calls.length).toBe(calls);
+    reads.mockRestore();
   });
 
-  it('serves a path history through the one-pass prime walk (no filepath log)', async () => {
-    const logSpy = vi.spyOn(git, 'log');
+  it('serves a path history through the one-pass prime walk', async () => {
+    const reads = vi.spyOn(git, 'readCommit');
     await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
-    // One full-history walk with no per-commit path resolution…
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    expect(logSpy.mock.calls[0][0]).not.toHaveProperty('filepath');
-    // …that also primes every other path and the unfiltered log.
+    // One full-history walk, that also primes every other path and the unfiltered log.
+    expect(reads).toHaveBeenCalledTimes(3);
     const greeting = await provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' });
     const all = await provider.listCommits(slug, { ref: 'main', perPage: 2, page: 2 });
     expect(greeting.map((c) => c.sha)).toEqual([c3]);
     expect(all.map((c) => c.sha)).toEqual([c1]);
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    logSpy.mockRestore();
+    expect(reads).toHaveBeenCalledTimes(3);
+    reads.mockRestore();
   });
 
   it('shares one prime walk across concurrent path-history requests', async () => {
-    const logSpy = vi.spyOn(git, 'log');
+    const reads = vi.spyOn(git, 'readCommit');
     const [hello, greeting] = await Promise.all([
       provider.listCommits(slug, { ref: 'main', path: 'hello.txt' }),
       provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' }),
     ]);
     expect(hello.map((c) => c.sha)).toEqual([c3, c2, c1]);
     expect(greeting.map((c) => c.sha)).toEqual([c3]);
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    logSpy.mockRestore();
+    expect(reads).toHaveBeenCalledTimes(3);
+    reads.mockRestore();
+  });
+
+  it('reads on in a folder that was left, but not while the open one is being read', async () => {
+    for (let i = 0; i < 150; i++) await fs.promises.writeFile(`/file-${i}.txt`, 'text');
+    await git.add({ fs, dir: '/', filepath: '.' });
+    await git.commit({ fs, dir: '/', message: 'c4: more files', author });
+
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const asked: string[] = [];
+    const folder = (repo: string): RepoSlug => {
+      const { readFile, stat } = fs.promises;
+      const promises: FsLike['promises'] = {
+        ...fs.promises,
+        readFile: (...args) => (asked.push(repo), readFile(...args)),
+        stat: (path) => {
+          clock++; // the size of every file takes a moment
+          vi.advanceTimersByTime(100); // and whoever waits looks again
+          return stat(path);
+        },
+      };
+      TestBed.inject(LocalRepos).register(repo, { promises });
+      return { ...slug, repo };
+    };
+    const left = folder('left');
+    const open = folder('open');
+
+    await provider.getMetadata(left);
+    const walk = provider.primeHistories(left, 'main');
+    await provider.getMetadata(open);
+    folder('open'); // connected anew, and still the open one
+    asked.length = 0;
+    await provider.getTree(open, 'main');
+    await provider.primeHistories(open, 'main');
+    expect(new Set(asked)).toEqual(new Set(['open']));
+
+    clock += 100;
+    vi.advanceTimersByTime(100);
+    await walk; // so it is there when the reader comes back
+    expect(asked).toContain('left');
   });
 
   it('cuts a path history from an earlier commit out of the primed one', async () => {
     await provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' }); // primes main
-    const logSpy = vi.spyOn(git, 'log');
+    const reads = vi.spyOn(git, 'readCommit');
     // Before c3 renamed it, greeting.txt was hello.txt.
     const before = await provider.listCommits(slug, { ref: c2, path: 'hello.txt' });
     const first = await provider.listCommits(slug, { ref: c1, path: 'hello.txt' });
@@ -261,8 +305,8 @@ describe('LocalGitProvider', () => {
     expect(before.map((c) => c.sha)).toEqual([c2, c1]);
     expect(first.map((c) => c.sha)).toEqual([c1]);
     expect(later).toEqual([]); // did not exist yet
-    expect(logSpy).not.toHaveBeenCalled();
-    logSpy.mockRestore();
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
   });
 
   it('walks a ref on its own when no primed history contains it', async () => {
@@ -271,17 +315,26 @@ describe('LocalGitProvider', () => {
     expect(all.map((c) => c.sha)).toEqual([c3, c2, c1]);
   });
 
+  it('reads no directory twice, not even when the folder is opened again', async () => {
+    await provider.listCommits(slug, { path: 'hello.txt' });
+    const readTree = vi.spyOn(git, 'readTree');
+
+    TestBed.inject(LocalRepos).register('demo', { promises: fs.promises });
+    const commits = await provider.listCommits(slug, { path: 'hello.txt' });
+
+    expect(commits.map((c) => c.sha)).toEqual([c3, c2, c1]);
+    expect(readTree).not.toHaveBeenCalled();
+    readTree.mockRestore();
+  });
+
   it('extends an unfiltered walk by at least doubling (paging stays linear)', async () => {
-    const logSpy = vi.spyOn(git, 'log');
-    await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 1 });
-    await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 2 });
-    await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 3 });
-    const depths = logSpy.mock.calls.map(([options]) => (options as { depth?: number }).depth);
-    expect(depths).toEqual([1, 2, 4]);
-    // The third walk overshot the 3-commit history, so the log is complete now.
-    await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 1 });
-    expect(logSpy).toHaveBeenCalledTimes(3);
-    logSpy.mockRestore();
+    for (let n = 4; n <= 16; n++) await git.commit({ fs, dir: '/', message: `c${n}`, author });
+    const reads = vi.spyOn(git, 'readCommit');
+    for (let page = 1; page <= 16; page++) {
+      await provider.listCommits(slug, { ref: 'main', perPage: 1, page });
+    }
+    expect(reads).toHaveBeenCalledTimes(1 + 2 + 4 + 8 + 16);
+    reads.mockRestore();
   });
 
   it('primeHistories precomputes every path history in one pass (nested dirs)', async () => {
@@ -295,8 +348,8 @@ describe('LocalGitProvider', () => {
 
     await provider.primeHistories(slug, 'main');
 
-    // After priming, every path is served from cache — no per-file log walks.
-    const logSpy = vi.spyOn(git, 'log');
+    // After priming, every path is served from cache — no per-file walks.
+    const reads = vi.spyOn(git, 'readCommit');
     const nested = await provider.listCommits(slug, { ref: 'main', path: 'src/lib/util.ts' });
     const hello = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
     const greeting = await provider.listCommits(slug, { ref: 'main', path: 'greeting.txt' });
@@ -306,8 +359,8 @@ describe('LocalGitProvider', () => {
     expect(hello.map((c) => c.sha)).toEqual([c3, c2, c1]);
     expect(greeting.map((c) => c.sha)).toEqual([c3]);
     expect(missing).toEqual([]);
-    expect(logSpy).not.toHaveBeenCalled();
-    logSpy.mockRestore();
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
   });
 
   it('omits merges from a path history unless the path differs from every parent', async () => {
@@ -477,23 +530,23 @@ describe('LocalGitProvider', () => {
       });
 
       expect(await lastChange('work')).toBe(change);
-      const walk = vi.spyOn(git, 'log');
+      const reads = vi.spyOn(git, 'readCommit');
       expect(await lastChange(tip)).toBe(change);
       expect(await lastChange(root)).toBe(root);
-      expect(walk).not.toHaveBeenCalled();
-      walk.mockRestore();
+      expect(reads).not.toHaveBeenCalled();
+      reads.mockRestore();
       expect(await lastChange('v1')).toBe(change);
     });
   });
 
-  it('primeHistories matches per-file git.log and is idempotent', async () => {
+  it('primeHistories matches the history of a file and is idempotent', async () => {
     const direct = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
 
     await provider.primeHistories(slug, 'main');
-    const firstPass = vi.spyOn(git, 'log');
+    const reads = vi.spyOn(git, 'readCommit');
     await provider.primeHistories(slug, 'main'); // cached — must not walk again
-    expect(firstPass).not.toHaveBeenCalled();
-    firstPass.mockRestore();
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
 
     const primed = await provider.listCommits(slug, { ref: 'main', path: 'hello.txt' });
     expect(primed.map((c) => c.sha)).toEqual(direct.map((c) => c.sha));
@@ -638,6 +691,20 @@ describe('LocalGitProvider', () => {
     expect(await provider.getCommitFiles(slug, child)).toEqual([
       { path: 'mod.ts', status: 'removed' },
     ]);
+    // Its commit is in another repository, which does not make this clone a partial one.
+    await expect(provider.getFileAtRef(slug, 'mod.ts', child)).rejects.toMatchObject({
+      kind: 'not-found',
+    });
+  });
+
+  it('names another source once the folder is opened again', () => {
+    const source = provider.sourceOf(slug);
+    expect(source).toBeTruthy();
+    expect(provider.sourceOf(slug)).toBe(source);
+
+    TestBed.inject(LocalRepos).register('demo', { promises: fs.promises });
+    expect(provider.sourceOf(slug)).not.toBe(source);
+    expect(provider.sourceOf({ ...slug, repo: 'ghost' })).toBeNull();
   });
 
   it('fails with guidance when the folder is not connected', async () => {
@@ -645,4 +712,277 @@ describe('LocalGitProvider', () => {
       provider.getMetadata({ provider: 'local', owner: 'local', repo: 'ghost' }),
     ).rejects.toMatchObject({ kind: 'disconnected' });
   });
+
+  /** Where the object database keeps an object that is not in a pack. */
+  const looseFile = (oid: string): string => `/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+
+  // The history walks take a missing file for the beginning of its history, so
+  // whatever else goes wrong must not look like one.
+  describe('what could not be read is not reported as missing', () => {
+    /**
+     * Opens the folder, to be lost (moved, unplugged, permission withdrawn) after `reads`
+     * reads. Afresh each time: a provider never reads a directory twice.
+     */
+    function openUntil(reads: number): { lost(): boolean } {
+      TestBed.resetTestingModule();
+      provider = TestBed.inject(LocalGitProvider);
+      const guarded = Object.entries(fs.promises).map(([name, run]) => [
+        name,
+        (...args: unknown[]) =>
+          --reads < 0
+            ? Promise.reject(fsError('ENOENT', String(args[0])))
+            : (run as (...args: unknown[]) => unknown).apply(fs.promises, args),
+      ]);
+      TestBed.inject(LocalRepos).register('demo', { promises: Object.fromEntries(guarded) });
+      return { lost: () => reads < 0 };
+    }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['the branch', () => provider.getMetadata(slug)],
+      ['the branches', () => provider.listBranches(slug)],
+      ['the tags', () => provider.listTags(slug)],
+      ['the files', () => provider.getTree(slug, 'main')],
+      ['an earlier version', () => provider.getFileAtRef(slug, 'hello.txt', c1)],
+      ['the commits', () => provider.listCommits(slug, { ref: 'main' })],
+      [
+        'the history of a file',
+        () => provider.listCommits(slug, { ref: 'main', path: 'hello.txt' }),
+      ],
+      ['its last change', () => provider.lastChange(slug, 'hello.txt', c2)],
+      ['a commit', () => provider.getCommit(slug, c2)],
+      ['the files of a commit', () => provider.getCommitFiles(slug, c3)],
+    ])('says so when the folder is lost while reading %s', async (_, ask) => {
+      await git.tag({ fs, dir: '/', ref: 'v1', object: c1 });
+      openUntil(Infinity);
+      const answer = await ask();
+      for (let reads = 0; ; reads++) {
+        const folder = openUntil(reads);
+        const result = await ask().catch((error) => error.kind);
+        if (!folder.lost()) return expect(result).toEqual(answer);
+        // Once everything is read, losing the folder does no harm.
+        if (result !== 'disconnected') expect(result).toEqual(answer);
+      }
+    });
+
+    it('says so when a version is left out of a partial clone', async () => {
+      const { oid } = await git.hashBlob({ object: 'one\n' });
+      await fs.promises.unlink(looseFile(oid));
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toMatchObject({
+        kind: 'unknown',
+        message: expect.stringContaining('partial clone'),
+      });
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).resolves.toBeDefined();
+    });
+
+    it('knows an unknown commit and an unknown branch', async () => {
+      const unknown = 'deadbeef'.repeat(5);
+      const message = 'Commit deadbee was not found in this repository.';
+      await expect(provider.getCommit(slug, unknown)).rejects.toThrow(message);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', unknown)).rejects.toThrow(message);
+      await expect(provider.lastChange(slug, 'hello.txt', unknown)).rejects.toThrow(message);
+      await expect(provider.getTree(slug, 'gone')).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message: 'Ref "gone" was not found in this repository.',
+      });
+      await git.branch({ fs, dir: '/', ref: 'gone' }); // it may be created later
+      await expect(provider.getTree(slug, 'gone')).resolves.toBeDefined();
+    });
+  });
+
+  it('knows that a path was a directory, or lay below a file, at another commit', async () => {
+    await fs.promises.writeFile('/docs/guide.md', 'a guide\n');
+    await git.add({ fs, dir: '/', filepath: 'docs/guide.md' });
+    const c4 = await git.commit({ fs, dir: '/', message: 'c4: add docs', author });
+
+    await expect(provider.getFileAtRef(slug, 'docs/guide.md', c4)).resolves.toBeDefined();
+    for (const path of ['docs', 'greeting.txt/guide.md', 'docs/guide.md/deeper']) {
+      await expect(provider.getFileAtRef(slug, path, c4)).rejects.toMatchObject({
+        kind: 'not-found',
+      });
+    }
+  });
+
+  it('keeps to the commit that was opened when its branch moves on', async () => {
+    await provider.getTree(slug, 'main');
+
+    await fs.promises.writeFile('/greeting.txt', 'committed in the terminal\n');
+    await git.add({ fs, dir: '/', filepath: 'greeting.txt' });
+    const c4 = await git.commit({ fs, dir: '/', message: 'c4', author });
+
+    const newest = async (path?: string): Promise<string> =>
+      (await provider.listCommits(slug, { ref: 'main', path }))[0].sha;
+    expect([await newest(), await newest('greeting.txt')]).toEqual([c3, c3]);
+    expect((await provider.lastChange(slug, 'greeting.txt', 'main'))?.sha).toBe(c3);
+
+    TestBed.inject(LocalRepos).register('demo', { promises: fs.promises }); // reloaded
+    expect([await newest(), await newest('greeting.txt')]).toEqual([c4, c4]);
+  });
+
+  it('lists the commits in the order of `git log`, whatever their dates are', async () => {
+    const commit = (message: string, timestamp: number, parent: string[]): Promise<string> =>
+      git.commit({ fs, dir: '/', message, author: { ...author, timestamp }, parent });
+    const noon = 2_000_000_000;
+    const base = await commit('base', noon, [c3]);
+    const slow = await commit('made on a machine whose clock is slow', noon - 60, [base]);
+    const one = await commit('one', noon + 60, [base]);
+    const two = await commit('two, at the same time', noon + 60, [base]);
+    const tip = await commit('merge', noon + 120, [one, two, slow]);
+
+    const listed = async (perPage: number, page: number): Promise<string[]> =>
+      (await provider.listCommits(slug, { ref: tip, perPage, page })).map(({ sha }) => sha);
+    const expected = [tip, one, two, base, slow, c3, c2, c1]; // `base` only once
+    expect(await listed(6, 1)).toEqual(expected.slice(0, 6));
+    expect(await listed(6, 2)).toEqual(expected.slice(6));
+  });
+
+  describe('with the objects in a pack', () => {
+    /** Moves the objects into a pack, as `git gc` does. `lost` is in none, as in a partial clone. */
+    async function pack(lost?: string): Promise<void> {
+      const oids: string[] = [];
+      for (const dir of await fs.promises.readdir('/.git/objects')) {
+        if (dir.length !== 2) continue;
+        for (const rest of await fs.promises.readdir(`/.git/objects/${dir}`)) oids.push(dir + rest);
+      }
+      const packed = oids.filter((oid) => oid !== lost);
+      const { filename } = await git.packObjects({ fs, dir: '/', oids: packed, write: true });
+      await git.indexPack({ fs, dir: '/', filepath: `.git/objects/pack/${filename}` });
+      for (const oid of oids) await fs.promises.unlink(looseFile(oid));
+    }
+
+    /** Opens the folder, with the first `failures` reads of a pack index failing. */
+    function openPacked(failures: number): { indexReads(): number } {
+      let reads = 0;
+      const readFile: FsLike['promises']['readFile'] = async (path, options) => {
+        if (path.endsWith('.idx') && ++reads <= failures) throw fsError('ENOENT', path);
+        return fs.promises.readFile(path, options);
+      };
+      const lstat = (path: string) => fs.promises.stat(path);
+      TestBed.inject(LocalRepos).register('demo', {
+        promises: { ...fs.promises, lstat, readFile },
+      });
+      return { indexReads: () => reads };
+    }
+
+    it('finds those that `git gc` moves there while the folder is open', async () => {
+      TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(fs)));
+      // Looks through the packs, of which there are none yet.
+      await expect(provider.getCommit(slug, 'deadbeef'.repeat(5))).rejects.toThrow();
+      await pack();
+
+      const version = await provider.getFileAtRef(slug, 'hello.txt', c1);
+      expect(version).toMatchObject({ kind: 'text', text: 'one\n' });
+    });
+
+    // Three commits and their trees are read, then the trees compared.
+    it.each([
+      ['after each step of 20 ms', 20, 10, 12],
+      ['after some steps of 4 ms', 4, 3, 6],
+    ])('lets the page draw and answer clicks during a long walk, %s', async (_, ms, min, max) => {
+      let clock = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));
+      await pack();
+      openPacked(0);
+
+      let running = true;
+      const walk = provider.primeHistories(slug, 'main').finally(() => (running = false));
+      let turns = 0;
+      for (; running; turns++) {
+        await new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = resolve;
+          port2.postMessage(null);
+        });
+      }
+      await walk;
+      expect(turns).toBeGreaterThanOrEqual(min);
+      expect(turns).toBeLessThanOrEqual(max);
+    });
+
+    it('goes on after an index that could not be read once', async () => {
+      await pack();
+      openPacked(1);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).resolves.toMatchObject({
+        text: 'one\n',
+      });
+    });
+
+    it('does not load the packs again for every object that is missing', async () => {
+      const { oid } = await git.hashBlob({ object: 'one\n' });
+      await pack(oid);
+      const folder = openPacked(0);
+      for (let i = 0; i < 3; i++) {
+        await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toThrow('partial clone');
+      }
+      expect(folder.indexReads()).toBe(1);
+    });
+  });
+
+  // Its oldest commits still name their parents, which `git clone --depth` left out.
+  describe('a shallow clone', () => {
+    it('begins with its oldest commit, and says that there is more', async () => {
+      await fs.promises.writeFile('/.git/shallow', `${c2}\n`);
+      await fs.promises.unlink(looseFile(c1));
+
+      const commits = await provider.listCommits(slug, { ref: 'main' });
+      expect(commits.map(({ sha, parentShas }) => [sha, parentShas])).toEqual([
+        [c3, [c2]],
+        [c2, [c1]],
+      ]);
+      expect(await provider.getCommitFiles(slug, c2)).toEqual([
+        { path: 'hello.txt', status: 'added' },
+      ]);
+      const message = expect.stringContaining('not part of this shallow clone');
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toMatchObject({
+        kind: 'not-found',
+        message,
+      });
+      await expect(provider.getTree(slug, c1)).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message,
+      });
+    });
+
+    it('goes on where the parent is there all the same, by way of another branch', async () => {
+      const ref = 'refs/heads/side';
+      const side = await git.commit({ fs, dir: '/', message: 'side', author, ref, parent: [c1] });
+      await fs.promises.writeFile('/.git/shallow', `${side}\n`);
+
+      expect(await provider.getCommitFiles(slug, side)).toEqual([
+        { path: 'greeting.txt', status: 'renamed', previousPath: 'hello.txt' },
+      ]);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).resolves.toBeDefined();
+    });
+
+    it('takes no other missing commit for one that was left out', async () => {
+      await fs.promises.writeFile('/.git/shallow', `${c1}\n`);
+      await fs.promises.unlink(looseFile(c2));
+
+      const message = `Commit ${c2.slice(0, 7)} was not found in this repository.`;
+      await expect(provider.getCommitFiles(slug, c3)).rejects.toThrow(message);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message,
+      });
+    });
+  });
 });
+
+/** A directory handle as the browser gives it, over an in-memory fs. */
+function handleOf(fs: FsLike, path = ''): FileSystemDirectoryHandle {
+  const child = async (name: string, type: 'file' | 'dir'): Promise<string> => {
+    const found = await fs.promises.stat(`${path}/${name}`).catch(() => null);
+    if (found?.type === type) return `${path}/${name}`;
+    throw Object.assign(new Error(name), { name: found ? 'TypeMismatchError' : 'NotFoundError' });
+  };
+  const handle = {
+    getDirectoryHandle: async (name: string) => handleOf(fs, await child(name, 'dir')),
+    getFileHandle: async (name: string) => {
+      const file = await child(name, 'file');
+      return { getFile: async () => new Blob([(await fs.promises.readFile(file)) as BlobPart]) };
+    },
+    async *keys() {
+      yield* await fs.promises.readdir(path || '/');
+    },
+  };
+  return handle as unknown as FileSystemDirectoryHandle;
+}

@@ -13,7 +13,6 @@ import {
   RepoTagList,
   RepoTree,
   TreeEntry,
-  toRepoProviderError,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { FileContent, findRenames } from '../../util/renames';
@@ -76,26 +75,39 @@ async function ensureBuffer(): Promise<void> {
 /** isomorphic-git is ~300 kB — load it only when a local repo is opened. */
 let gitModule: Promise<GitApi> | null = null;
 export function loadGit(): Promise<GitApi> {
-  gitModule ??= (async () => {
-    await ensureBuffer();
-    const m = await import('isomorphic-git');
-    return (m as { default?: GitApi }).default ?? (m as unknown as GitApi);
-  })();
+  gitModule ??= importGit().catch(() => {
+    gitModule = null; // the next attempt may succeed
+    throw new RepoProviderError(
+      'The part of Time Tracer that reads local folders could not be loaded. Check your connection, then reload the page.',
+      'network',
+    );
+  });
   return gitModule;
+}
+
+async function importGit(): Promise<GitApi> {
+  await ensureBuffer();
+  const m = await import('isomorphic-git');
+  return (m as { default?: GitApi }).default ?? (m as unknown as GitApi);
+}
+
+/** What a call into isomorphic-git needs to know about the repository. */
+interface GitRepo {
+  readonly fs: FsLike;
+  readonly dir: string;
+  readonly cache: object;
 }
 
 interface ReadCommitResult {
   oid: string;
   commit: {
     message: string;
+    /** The oid of the root tree. */
+    tree: string;
     parent: string[];
     author: { name: string; email: string; timestamp: number; timezoneOffset?: number };
+    committer: { timestamp: number };
   };
-}
-
-/** A {@link ReadCommitResult} that also carries the root tree oid `log` returns. */
-interface LogCommitResult extends ReadCommitResult {
-  commit: ReadCommitResult['commit'] & { tree: string };
 }
 
 /** One entry of a git tree, as returned by isomorphic-git's `readTree`. */
@@ -129,14 +141,28 @@ interface PrimedWalk {
   readonly sources: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
 }
 
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+
 /** Joins ref and path for the commit-log cache; NUL can't occur in either. */
 const CACHE_KEY_SEP = String.fromCharCode(0);
 const logCacheKey = (ref: string, path: string): string => `${ref}${CACHE_KEY_SEP}${path}`;
 
-/** Commits between macrotask yields during a prime walk — a fully cached
- * re-walk suspends only into microtasks, which would starve rendering. */
-const PRIME_YIELD_INTERVAL = 1024;
-const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+/** How many milliseconds the page may wait for its turn, see {@link LocalGitProvider.giveTurn}. */
+const MAX_WAIT = 10;
+
+/** After how many milliseconds without a read the open folder makes way for one that was left. */
+const QUIET = 100;
+
+/** Not with a timer: a tab in the background gets those only once a second. */
+const nextTask = (): Promise<void> =>
+  new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 
 /**
  * Reads repositories straight from a local folder (File System Access API)
@@ -151,12 +177,18 @@ export class LocalGitProvider implements GitProvider {
   private readonly repos = inject(LocalRepos);
 
   /**
+   * What each ref named when it was first asked for, per fs. A commit made in the
+   * terminal moves its branch while the folder is open: without this, the files
+   * would be those of one commit and the history that of another. A folder that is
+   * picked again or reconnected gets a fresh fs, and with it the refs of then.
+   */
+  private readonly refs = new WeakMap<FsLike, Map<string, Promise<string>>>();
+
+  /**
    * Commit-log walks memoised per filesystem, then per `<ref>\0<path>`.
-   * isomorphic-git's `log` can neither resume nor page — it re-walks from the
-   * tip on every call. The repo is read-only for the session, so the ordered
-   * walk is stable and safe to reuse. Keying by the fs object — a re-picked or
-   * reconnected folder gets a fresh one — keeps the cache from going stale; a
-   * WeakMap lets it die with the fs.
+   * {@link log} can neither resume nor page — it re-walks from the tip on every
+   * call. A ref keeps its commit (see {@link refs}), so the ordered
+   * walk is stable and safe to reuse; a WeakMap lets it die with the fs.
    */
   private readonly logCache = new WeakMap<FsLike, Map<string, CommitLogCache>>();
 
@@ -177,18 +209,19 @@ export class LocalGitProvider implements GitProvider {
 
   /**
    * Working-tree `stat` sizes per fs (`path → size`, null when absent from
-   * the working tree). The folder is read-only for the session, so repeated
-   * tree loads — branch switches, the rename search's per-sha trees — skip
-   * the two FS round trips per file after the first walk.
+   * the working tree), as of when the folder was opened. Repeated tree loads —
+   * branch switches, the rename search's per-sha trees — skip the two FS round
+   * trips per file after the first walk.
    */
   private readonly workingSizes = new WeakMap<FsLike, Map<string, number | null>>();
 
   /**
-   * Tree entries by oid, per fs. Tree oids are content-addressed and immutable,
-   * so a walk that revisits the same subtree across adjacent commits (the common
-   * case) reads it once instead of re-parsing it. Dies with the fs via WeakMap.
+   * Tree entries by oid. Tree oids are content-addressed and immutable, so a
+   * walk that revisits the same subtree across adjacent commits (the common
+   * case) reads it once instead of re-parsing it. That holds for any folder: one
+   * that is opened again, to see new commits, only has to read what is new.
    */
-  private readonly treeCache = new WeakMap<FsLike, Map<string, readonly TreeChild[]>>();
+  private readonly treeCache = new Map<string, readonly TreeChild[]>();
 
   /**
    * isomorphic-git's own object cache, per fs. Without it every `readBlob`/
@@ -200,10 +233,203 @@ export class LocalGitProvider implements GitProvider {
    */
   private readonly gitCaches = new WeakMap<FsLike, object>();
 
+  /** See {@link leftOut}, per fs. */
+  private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
+
+  /** The name of the folder that was opened last, and when it was last read. */
+  private opened: string | null = null;
+  private openedReadAt = 0;
+
+  /** When the page last had a turn. */
+  private lastTurn = 0;
+
+  /**
+   * Comes before every read. Lets the page draw and answer clicks when it has waited for
+   * long: what comes from a pack or from memory is there without a real pause, so a walk
+   * through the history would freeze the page until it is done.
+   *
+   * That walk goes on when the reader opens another folder, for they may come back. But
+   * it waits as long as the open one is being read, which has to ask the disk many small
+   * questions and would wait for the walk at each of them.
+   */
+  private async giveTurn(fs: FsLike): Promise<void> {
+    const now = performance.now();
+    // By name, for a folder that is connected anew is read through another fs.
+    const isLeft = () => this.opened !== null && this.repos.fsFor(this.opened) !== fs;
+    if (!isLeft()) this.openedReadAt = now;
+    while (isLeft() && performance.now() - this.openedReadAt < QUIET) {
+      await new Promise((resolve) => setTimeout(resolve, QUIET));
+    }
+    if (now - this.lastTurn < MAX_WAIT) return;
+    await nextTask();
+    this.lastTurn = performance.now();
+  }
+
   private gitCache(fs: FsLike): object {
     let cache = this.gitCaches.get(fs);
     if (!cache) this.gitCaches.set(fs, (cache = {}));
     return cache;
+  }
+
+  /**
+   * The one way into isomorphic-git. The library passes off as missing whatever it
+   * could not read: a withdrawn permission, an unplugged drive and a pack that `git
+   * gc` has just replaced all look like an object that does not exist. So a failed
+   * call is repeated once with nothing remembered about the object files, and its
+   * error only stands while the folder itself can be read.
+   *
+   * `notFound` is what to say when the caller has asked for something by name that
+   * does not exist. Any other missing object is a hole in the clone.
+   */
+  private async read<T>(
+    fs: FsLike,
+    call: (git: GitApi, repo: GitRepo) => Promise<T>,
+    notFound?: string,
+  ): Promise<T> {
+    const git = await loadGit();
+    await this.giveTurn(fs);
+    for (let repeated = false; ; repeated = true) {
+      const cache = this.gitCache(fs);
+      try {
+        return await call(git, { fs, dir: '/', cache });
+      } catch (error) {
+        await this.checkFolder(fs);
+        const { name } = error as Error;
+        if (repeated || name === 'ObjectTypeError') throw gitError(error, notFound);
+        fs.refresh?.();
+        // A pack index that could not be read stays in the cache as a failure. A sound
+        // cache is kept, or else every pack would have to be loaded again.
+        if (name !== 'NotFoundError' && this.gitCache(fs) === cache) this.gitCaches.delete(fs);
+      }
+    }
+  }
+
+  /** {@link read} for branches and tags: the library passes over those it cannot read. */
+  private async readRefs<T>(
+    fs: FsLike,
+    call: (git: GitApi, repo: GitRepo) => Promise<T>,
+    notFound?: string,
+  ): Promise<T> {
+    const answer = await this.read(fs, call, notFound);
+    await this.checkFolder(fs);
+    return answer;
+  }
+
+  /** Rejects when the folder can no longer be read. */
+  private async checkFolder(fs: FsLike): Promise<void> {
+    try {
+      await fs.promises.stat('/.git/HEAD');
+    } catch {
+      throw new RepoProviderError(
+        'This folder can no longer be read: it was moved, its drive is not connected, or its permission was withdrawn. Reconnect or reload it once that is solved. If it was moved, you can then choose its new place.',
+        'disconnected',
+      );
+    }
+  }
+
+  /** The commit (or annotated tag) that `ref` names, see {@link refs}. */
+  private resolve(fs: FsLike, ref: string): Promise<string> {
+    if (SHA_PATTERN.test(ref)) return Promise.resolve(ref);
+    let known = this.refs.get(fs);
+    if (!known) this.refs.set(fs, (known = new Map()));
+    const refs = known;
+    let oid = refs.get(ref);
+    if (!oid) {
+      oid = this.readRefs(
+        fs,
+        (git, repo) => git.resolveRef({ ...repo, ref }),
+        `Ref "${ref}" was not found in this repository.`,
+      );
+      refs.set(ref, oid);
+      oid.catch(() => refs.delete(ref));
+    }
+    return oid;
+  }
+
+  private async commitAt(fs: FsLike, ref: string): Promise<ReadCommitResult> {
+    const oid = await this.resolve(fs, ref);
+    return this.read(
+      fs,
+      (git, repo) => git.readCommit({ ...repo, oid }),
+      `Commit ${oid.slice(0, 7)} was not found in this repository.`,
+    );
+  }
+
+  /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
+  private async commitIfCloned(fs: FsLike, ref: string): Promise<ReadCommitResult | null> {
+    try {
+      return await this.commitAt(fs, ref);
+    } catch (error) {
+      const missing = (error as RepoProviderError).kind === 'invalid-ref';
+      if (missing && (await this.leftOut(fs)).has(ref)) return null;
+      throw error;
+    }
+  }
+
+  /** The commits at which a shallow clone (`git clone --depth`) ends, else none. */
+  private async oldestCloned(fs: FsLike): Promise<ReadonlySet<string>> {
+    const list = (await fs.promises.readFile('/.git/shallow', 'utf8').catch(() => '')) as string;
+    return new Set(list.split('\n').filter((line) => line !== ''));
+  }
+
+  /**
+   * The parents that the oldest commits of a shallow clone still name. The clone was
+   * made without them, unless another branch brought one along.
+   */
+  private async leftOut(fs: FsLike): Promise<ReadonlySet<string>> {
+    let parents = this.leftOutParents.get(fs);
+    if (!parents) {
+      const oldest = [...(await this.oldestCloned(fs))];
+      const commits = await Promise.all(oldest.map((oid) => this.commitAt(fs, oid)));
+      parents = new Set(commits.flatMap(({ commit }) => commit.parent));
+      // No parents can also mean that the file could not be read.
+      if (parents.size > 0) this.leftOutParents.set(fs, parents);
+    }
+    return parents;
+  }
+
+  /**
+   * At most `depth` of the commits reachable from `ref`, in the order of `git log`.
+   * The library's own log goes through a part of the history again whenever a commit
+   * is dated before its parent, which can take forever.
+   */
+  private async log(fs: FsLike, ref: string, depth = Infinity): Promise<ReadCommitResult[]> {
+    const oldest = await this.oldestCloned(fs);
+    const open = [await this.commitAt(fs, ref)]; // by date, the newest last
+    const met = new Set([open[0].oid]);
+    const log: ReadCommitResult[] = [];
+    for (let next = open.pop(); next; next = open.pop()) {
+      log.push(next);
+      if (log.length === depth) break;
+      if (oldest.has(next.oid)) continue;
+      for (const oid of next.commit.parent) {
+        if (met.has(oid)) continue;
+        met.add(oid);
+        const parent = await this.read(fs, (git, repo) => git.readCommit({ ...repo, oid }));
+        const date = parent.commit.committer.timestamp;
+        const later = open.findIndex(({ commit }) => commit.committer.timestamp >= date);
+        open.splice(later < 0 ? open.length : later, 0, parent);
+      }
+    }
+    return log;
+  }
+
+  private async readBlob(fs: FsLike, oid: string): Promise<Uint8Array> {
+    return (await this.read(fs, (git, repo) => git.readBlob({ ...repo, oid }))).blob;
+  }
+
+  /**
+   * The blob at `path` below a tree, null when there is no such file. Only trees
+   * that were read decide this, because the history walks take a missing file for
+   * the beginning of its history.
+   */
+  private async blobAt(fs: FsLike, tree: string, path: string): Promise<string | null> {
+    let entry: Omit<TreeChild, 'path'> | undefined = { oid: tree, type: 'tree' };
+    for (const name of path.split('/')) {
+      if (entry?.type !== 'tree') return null;
+      entry = (await this.readTreeCached(fs, entry.oid)).find((child) => child.path === name);
+    }
+    return entry?.type === 'blob' ? entry.oid : null;
   }
 
   /** Local repos are opened via the folder picker, never via URL input. */
@@ -219,89 +445,68 @@ export class LocalGitProvider implements GitProvider {
     return this.repos.fsFor(slug.repo);
   }
 
+  sourceOf(slug: RepoSlug): object | null {
+    return this.repos.isConnected(slug.repo) ? this.fs(slug) : null;
+  }
+
   async getMetadata(slug: RepoSlug): Promise<RepoMetadata> {
     const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const branch = await git.currentBranch({ fs, dir: '/', fullname: false });
-      return {
-        owner: 'local',
-        name: slug.repo,
-        fullName: slug.repo,
-        description: null,
-        defaultBranch: branch ?? 'HEAD',
-        htmlUrl: '',
-        starCount: 0,
-        isFork: false,
-      };
-    } catch (error) {
-      throw this.mapError(error, 'Could not read the local repository.');
-    }
+    this.opened = slug.repo; // what the store asks for first
+    const branch = await this.read(fs, (git, repo) => git.currentBranch(repo));
+    return {
+      owner: 'local',
+      name: slug.repo,
+      fullName: slug.repo,
+      description: null,
+      defaultBranch: branch ?? 'HEAD',
+      htmlUrl: '',
+      starCount: 0,
+      isFork: false,
+    };
   }
 
   async listBranches(slug: RepoSlug): Promise<RepoBranchList> {
-    const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const names = await git.listBranches({ fs, dir: '/' });
-      return { names, truncated: false };
-    } catch (error) {
-      throw this.mapError(error, 'Could not read the branches of the local repository.');
-    }
+    const names = await this.readRefs(this.fs(slug), (git, repo) => git.listBranches(repo));
+    return { names, truncated: false };
   }
 
   async listTags(slug: RepoSlug): Promise<RepoTagList> {
     const fs = this.fs(slug);
-    const cache = this.gitCache(fs);
-    try {
-      const git = await loadGit();
-      // listTags returns names alphabetically — useless as a recency cut
-      // ("v9.9" sorts after "v10.0"). Resolve the targets (bounded for
-      // pathological repos), then keep the newest-tagged commits, so the
-      // chips cover the recent graph window like the hosted providers do.
-      const names = await git.listTags({ fs, dir: '/' });
-      const resolvable = names.slice(0, MAX_TAG_RESOLVES);
-      const resolved: { name: string; sha: string; when: number }[] = [];
-      for (const name of resolvable) {
-        try {
-          const oid = await git.resolveRef({ fs, dir: '/', ref: `refs/tags/${name}` });
-          // readCommit peels annotated tags; the returned oid is the commit's.
-          const { oid: commitOid, commit } = await git.readCommit({ fs, dir: '/', oid, cache });
-          resolved.push({ name, sha: commitOid, when: commit.author?.timestamp ?? 0 });
-        } catch {
-          // Git allows tagging trees and blobs; readCommit rejects those.
-          // A non-commit (or broken) tag has no place on a commit graph —
-          // skip it instead of losing every other tag with it.
-        }
+    // listTags returns names alphabetically — useless as a recency cut
+    // ("v9.9" sorts after "v10.0"). Resolve the targets (bounded for
+    // pathological repos), then keep the newest-tagged commits, so the
+    // chips cover the recent graph window like the hosted providers do.
+    const names = await this.readRefs(fs, (git, repo) => git.listTags(repo));
+    const resolvable = names.slice(0, MAX_TAG_RESOLVES);
+    const resolved: { name: string; sha: string; when: number }[] = [];
+    for (const name of resolvable) {
+      try {
+        // Reading a commit peels annotated tags; the returned oid is the commit's.
+        const { oid, commit } = await this.commitAt(fs, `refs/tags/${name}`);
+        resolved.push({ name, sha: oid, when: commit.author?.timestamp ?? 0 });
+      } catch (error) {
+        if ((error as RepoProviderError).kind === 'disconnected') throw error;
+        // Git allows tagging trees and blobs, which cannot be read as a commit.
+        // A non-commit (or broken) tag has no place on a commit graph —
+        // skip it instead of losing every other tag with it.
       }
-      resolved.sort((a, b) => b.when - a.when);
-      const tags: RepoTag[] = resolved.slice(0, MAX_TAGS).map(({ name, sha }) => ({ name, sha }));
-      return {
-        tags,
-        truncated: names.length > resolvable.length || resolved.length > tags.length,
-      };
-    } catch (error) {
-      throw this.mapError(error, 'Could not read the tags of the local repository.');
     }
+    resolved.sort((a, b) => b.when - a.when);
+    const tags: RepoTag[] = resolved.slice(0, MAX_TAGS).map(({ name, sha }) => ({ name, sha }));
+    return {
+      tags,
+      truncated: names.length > resolvable.length || resolved.length > tags.length,
+    };
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
     const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const commitOid = await git.resolveRef({ fs, dir: '/', ref });
-      const { commit } = await git.readCommit({
-        fs,
-        dir: '/',
-        oid: commitOid,
-        cache: this.gitCache(fs),
-      });
-      const gate = new Semaphore(TREE_WALK_CONCURRENCY);
-      const entries = await this.walkTree(git, fs, commit.tree, '', gate);
-      return { entries: await this.withSizes(fs, entries), truncated: false };
-    } catch (error) {
-      throw this.mapError(error, `Ref "${ref}" was not found in this repository.`, 'invalid-ref');
-    }
+    const at = await this.commitIfCloned(fs, ref);
+    if (!at) throw new RepoProviderError(notCloned(ref), 'invalid-ref');
+    const gate = new Semaphore(TREE_WALK_CONCURRENCY);
+    const entries = await this.withSizes(fs, await this.walkTree(fs, at.commit.tree, '', gate));
+    await this.checkFolder(fs); // a size that could not be read looks like a deleted file
+    return { entries, truncated: false };
   }
 
   /**
@@ -329,6 +534,7 @@ export class LocalGitProvider implements GitProvider {
     const worker = async (): Promise<void> => {
       while (next < pending.length) {
         const entry = pending[next++];
+        await this.giveTurn(fs);
         try {
           const stat = await fs.promises.stat(entry.path);
           sizes.set(entry.path, stat.isFile() ? stat.size : null);
@@ -359,17 +565,16 @@ export class LocalGitProvider implements GitProvider {
    * later prime/rename search reuses them for free.
    */
   private async walkTree(
-    git: GitApi,
     fs: FsLike,
     treeOid: string,
     prefix: string,
     gate: Semaphore,
   ): Promise<TreeEntry[]> {
-    const children = await gate.run(() => this.readTreeCached(git, fs, treeOid));
+    const children = await gate.run(() => this.readTreeCached(fs, treeOid));
     const parts = children.map((entry): TreeEntry[] | Promise<TreeEntry[]> => {
       const path = prefix ? `${prefix}/${entry.path}` : entry.path;
       if (entry.type === 'tree') {
-        return this.walkTree(git, fs, entry.oid, path, gate).then((sub) => [
+        return this.walkTree(fs, entry.oid, path, gate).then((sub) => [
           { path, name: entry.path, kind: 'dir', sha: entry.oid },
           ...sub,
         ]);
@@ -381,40 +586,22 @@ export class LocalGitProvider implements GitProvider {
   }
 
   async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {
-    const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const { blob } = await git.readBlob({
-        fs,
-        dir: '/',
-        oid: entry.sha,
-        cache: this.gitCache(fs),
-      });
-      return this.toRepoFile(entry.path, entry.sha, blob);
-    } catch (error) {
-      throw this.mapError(error, `File "${entry.path}" was not found.`);
-    }
+    const blob = await this.readBlob(this.fs(slug), entry.sha);
+    return this.toRepoFile(entry.path, entry.sha, blob);
   }
 
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
     const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const commitOid = await git.resolveRef({ fs, dir: '/', ref });
-      const { blob, oid } = await git.readBlob({
-        fs,
-        dir: '/',
-        oid: commitOid,
-        filepath: path,
-        cache: this.gitCache(fs),
-      });
-      return this.toRepoFile(path, oid, blob);
-    } catch (error) {
-      throw this.mapError(
-        error,
+    const at = await this.commitIfCloned(fs, ref);
+    if (!at) throw new RepoProviderError(notCloned(ref), 'not-found');
+    const oid = await this.blobAt(fs, at.commit.tree, path);
+    if (!oid) {
+      throw new RepoProviderError(
         `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`,
+        'not-found',
       );
     }
+    return this.toRepoFile(path, oid, await this.readBlob(fs, oid));
   }
 
   private toRepoFile(path: string, sha: string, blob: Uint8Array): RepoFile {
@@ -434,12 +621,8 @@ export class LocalGitProvider implements GitProvider {
     const fs = this.fs(slug);
     const perPage = options.perPage ?? 30;
     const page = options.page ?? 1;
-    try {
-      const commits = await this.commitLog(fs, options.ref ?? 'HEAD', options.path, page * perPage);
-      return commits.slice((page - 1) * perPage, page * perPage);
-    } catch (error) {
-      throw this.mapError(error, 'No commit history found for this ref or path.');
-    }
+    const commits = await this.commitLog(fs, options.ref ?? 'HEAD', options.path, page * perPage);
+    return commits.slice((page - 1) * perPage, page * perPage);
   }
 
   /**
@@ -456,7 +639,7 @@ export class LocalGitProvider implements GitProvider {
    * the ref and every later one (and every later page) is a cache slice.
    *
    * An unfiltered walk grows the cached prefix on demand; each extension at
-   * least doubles the depth because `log` cannot resume — it re-walks from the
+   * least doubles the depth because {@link log} cannot resume — it re-walks from the
    * tip on every call, and per-page growth would make paging the whole history
    * (the Age and co-change walks) quadratic in commits.
    */
@@ -488,16 +671,8 @@ export class LocalGitProvider implements GitProvider {
       return history;
     }
 
-    const git = await loadGit();
     const depth = Math.max(wanted, cached ? cached.commits.length * 2 : 0);
-    const log = (await git.log({
-      fs,
-      dir: '/',
-      ref,
-      cache: this.gitCache(fs),
-      depth,
-    })) as ReadCommitResult[];
-    const commits = log.map(mapCommit);
+    const commits = (await this.log(fs, ref, depth)).map(mapCommit);
     perFs.set(key, { commits, complete: commits.length < depth });
     return commits;
   }
@@ -516,8 +691,7 @@ export class LocalGitProvider implements GitProvider {
     const logs = this.logCache.get(fs);
     const primed = this.primedRefs.get(fs);
     if (!logs || !primed) return null;
-    const git = await loadGit();
-    const start = await git.resolveRef({ fs, dir: '/', ref });
+    const start = await this.resolve(fs, ref);
     for (const [tip, walk] of primed) {
       const reachable = reachableFrom(start, walk.commits);
       if (reachable.size === 0) continue;
@@ -532,18 +706,14 @@ export class LocalGitProvider implements GitProvider {
    * an edit that a merge discarded, or that two branches made alike.
    */
   async lastChange(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null> {
-    try {
-      const walk = await this.walkWith(this.fs(slug), ref);
-      let at: CommitInfo | undefined = walk.commits.get(ref) ?? walk.tip;
-      while (at) {
-        const source = walk.sources.get(at.sha)?.get(path);
-        if (source === null) return at;
-        at = walk.commits.get(source ?? at.parentShas[0]);
-      }
-      return null;
-    } catch (error) {
-      throw this.mapError(error, 'No commit history found for this ref or path.');
+    const walk = await this.walkWith(this.fs(slug), ref);
+    let at: CommitInfo | undefined = walk.commits.get(ref) ?? walk.tip;
+    while (at) {
+      const source = walk.sources.get(at.sha)?.get(path);
+      if (source === null) return at;
+      at = walk.commits.get(source ?? at.parentShas[0]);
     }
+    return null;
   }
 
   /** A prime walk that has come across the commit `ref` names. */
@@ -569,8 +739,8 @@ export class LocalGitProvider implements GitProvider {
    * prune a side branch whose edit a merge discarded — that pruning needs
    * per-path graph state and would forfeit the one-pass walk, and the
    * discarded edit is still a real version of the file worth travelling to.
-   * Idempotent and cached per fs+ref; safe because the repo is read-only for
-   * the session.
+   * Idempotent and cached per fs+ref; safe because a ref keeps its commit
+   * while the folder is open (see {@link refs}).
    */
   async primeHistories(slug: RepoSlug, ref: string): Promise<void> {
     await this.ensurePrimed(this.fs(slug), ref);
@@ -593,17 +763,9 @@ export class LocalGitProvider implements GitProvider {
   }
 
   private async primeAllHistories(fs: FsLike, ref: string): Promise<PrimedWalk> {
-    const git = await loadGit();
-    const log = (await git.log({
-      fs,
-      dir: '/',
-      ref,
-      cache: this.gitCache(fs),
-    })) as LogCommitResult[];
+    const log = await this.log(fs, ref);
     const infos = log.map(mapCommit);
     const treeOf = new Map(log.map((entry) => [entry.oid, entry.commit.tree]));
-    const readTree = (oid: string): Promise<readonly TreeChild[]> =>
-      this.readTreeCached(git, fs, oid);
 
     // The log is newest-first, so appending keeps each path's history newest-first.
     const histories = new Map<string, CommitInfo[]>();
@@ -613,7 +775,7 @@ export class LocalGitProvider implements GitProvider {
       const parents = entry.commit.parent;
       const firstParentTree = parents[0] ? (treeOf.get(parents[0]) ?? null) : null;
       const changed: TreeChange[] = [];
-      await this.diffTrees(readTree, firstParentTree, entry.commit.tree, '', changed);
+      await this.diffTrees(fs, firstParentTree, entry.commit.tree, '', changed);
       let touched: readonly TreeChange[] = changed;
       const sourceOf = new Map<string, string | null>(changed.map(({ path }) => [path, null]));
       if (changed.length > 0) sources.set(entry.oid, sourceOf);
@@ -626,7 +788,7 @@ export class LocalGitProvider implements GitProvider {
         for (let p = 1; p < parents.length && keep.size > 0; p++) {
           const parentTree = treeOf.get(parents[p]) ?? null;
           const other: TreeChange[] = [];
-          await this.diffTrees(readTree, parentTree, entry.commit.tree, '', other);
+          await this.diffTrees(fs, parentTree, entry.commit.tree, '', other);
           const differing = new Set(other.map((change) => change.path));
           for (const path of keep.keys()) {
             if (differing.has(path)) continue;
@@ -641,7 +803,7 @@ export class LocalGitProvider implements GitProvider {
         if (!arr) histories.set(change.path, (arr = []));
         arr.push(infos[i]);
       }
-      if (i % PRIME_YIELD_INTERVAL === PRIME_YIELD_INTERVAL - 1) await yieldToEventLoop();
+      await this.giveTurn(fs); // a walk through known trees reads nothing
     }
 
     let perFs = this.logCache.get(fs);
@@ -663,19 +825,13 @@ export class LocalGitProvider implements GitProvider {
     return walk;
   }
 
-  /** A tree's entries, memoised per fs+oid (see {@link treeCache}). */
-  private async readTreeCached(
-    git: GitApi,
-    fs: FsLike,
-    oid: string,
-  ): Promise<readonly TreeChild[]> {
-    let perFs = this.treeCache.get(fs);
-    if (!perFs) this.treeCache.set(fs, (perFs = new Map()));
-    let entries = perFs.get(oid);
+  /** A tree's entries, memoised by oid (see {@link treeCache}). */
+  private async readTreeCached(fs: FsLike, oid: string): Promise<readonly TreeChild[]> {
+    let entries = this.treeCache.get(oid);
     if (!entries) {
-      entries = (await git.readTree({ fs, dir: '/', oid, cache: this.gitCache(fs) }))
-        .tree as TreeChild[];
-      perFs.set(oid, entries);
+      const { tree } = await this.read(fs, (git, repo) => git.readTree({ ...repo, oid }));
+      entries = tree as TreeChild[];
+      this.treeCache.set(oid, entries);
     }
     return entries;
   }
@@ -687,7 +843,7 @@ export class LocalGitProvider implements GitProvider {
    * A null tree means "absent" (root commit, or an added/removed subtree).
    */
   private async diffTrees(
-    readTree: (oid: string) => Promise<readonly TreeChild[]>,
+    fs: FsLike,
     aTree: string | null,
     bTree: string | null,
     prefix: string,
@@ -695,8 +851,8 @@ export class LocalGitProvider implements GitProvider {
   ): Promise<void> {
     if (aTree === bTree) return;
     const before = new Map<string, TreeChild>();
-    if (aTree) for (const e of await readTree(aTree)) before.set(e.path, e);
-    const after = bTree ? await readTree(bTree) : [];
+    if (aTree) for (const e of await this.readTreeCached(fs, aTree)) before.set(e.path, e);
+    const after = bTree ? await this.readTreeCached(fs, bTree) : [];
 
     for (const e of after) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;
@@ -705,11 +861,11 @@ export class LocalGitProvider implements GitProvider {
       if (e.type === 'tree') {
         // A blob replaced by a directory: the old blob is gone, its files are new.
         if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
-        await this.diffTrees(readTree, prev?.type === 'tree' ? prev.oid : null, e.oid, path, out);
+        await this.diffTrees(fs, prev?.type === 'tree' ? prev.oid : null, e.oid, path, out);
       } else if (e.type === 'blob') {
         if (prev?.type === 'tree') {
           // A directory replaced by a blob: its files are gone, the blob is new.
-          await this.diffTrees(readTree, prev.oid, null, path, out);
+          await this.diffTrees(fs, prev.oid, null, path, out);
           out.push({ path, status: 'added', oid: e.oid });
         } else if (!prev || prev.type !== 'blob') {
           out.push({ path, status: 'added', oid: e.oid }); // new blob (or a gitlink turned into a file)
@@ -721,91 +877,75 @@ export class LocalGitProvider implements GitProvider {
         // emitted. But if it replaced a tracked blob or directory, that prior
         // content is gone — still record its removal.
         if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
-        else if (prev?.type === 'tree') await this.diffTrees(readTree, prev.oid, null, path, out);
+        else if (prev?.type === 'tree') await this.diffTrees(fs, prev.oid, null, path, out);
       }
     }
     // Whatever is left in `before` was removed by this commit.
     for (const e of before.values()) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;
-      if (e.type === 'tree') await this.diffTrees(readTree, e.oid, null, path, out);
+      if (e.type === 'tree') await this.diffTrees(fs, e.oid, null, path, out);
       else if (e.type === 'blob') out.push({ path, status: 'removed', oid: e.oid });
       // a removed gitlink (submodule) is likewise skipped.
     }
   }
 
   async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
-    const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const result = (await git.readCommit({
-        fs,
-        dir: '/',
-        oid: sha,
-        cache: this.gitCache(fs),
-      })) as ReadCommitResult;
-      return mapCommit(result);
-    } catch (error) {
-      throw this.mapError(error, `Commit ${sha.slice(0, 7)} was not found in this repository.`);
-    }
+    return mapCommit(await this.commitAt(this.fs(slug), sha));
   }
 
   async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
     const fs = this.fs(slug);
-    try {
-      const git = await loadGit();
-      const cache = this.gitCache(fs);
-      const { commit } = await git.readCommit({ fs, dir: '/', oid: sha, cache });
-      const parentOid = commit.parent[0];
-      // Diff the two root trees with oid pruning (identical subtrees are skipped),
-      // so the cost is proportional to what the commit changed — not to the whole
-      // tree, as a full `git.walk` of both trees would be. This is the per-commit
-      // primitive the co-change and Age walks call for every commit.
-      const parentTree = parentOid
-        ? (await git.readCommit({ fs, dir: '/', oid: parentOid, cache })).commit.tree
-        : null;
-      const readTree = (oid: string): Promise<readonly TreeChild[]> =>
-        this.readTreeCached(git, fs, oid);
-      const changes: TreeChange[] = [];
-      await this.diffTrees(readTree, parentTree, commit.tree, '', changes);
+    const { commit } = await this.commitAt(fs, sha);
+    const parentOid = commit.parent[0];
+    // Diff the two root trees with oid pruning (identical subtrees are skipped),
+    // so the cost is proportional to what the commit changed — not to the whole
+    // tree, as a full `git.walk` of both trees would be. This is the per-commit
+    // primitive the co-change and Age walks call for every commit.
+    const parent = parentOid ? await this.commitIfCloned(fs, parentOid) : null;
+    const parentTree = parent?.commit.tree ?? null;
+    const changes: TreeChange[] = [];
+    await this.diffTrees(fs, parentTree, commit.tree, '', changes);
 
-      const renames = await findRenames(
-        changes.filter(({ status }) => status === 'removed'),
-        changes.filter(({ status }) => status === 'added'),
-        async (oid) => {
-          const { blob } = await git.readBlob({ fs, dir: '/', oid, cache });
-          const comparable = blob.length <= MAX_FILE_SIZE_BYTES && !isProbablyBinary(blob);
-          return comparable ? bytesToUtf8(blob) : null;
-        },
-      );
-      const vacated = new Set(renames.values());
-      return changes
-        .filter(({ path, status }) => status !== 'removed' || !vacated.has(path))
-        .map(({ path, status }) => {
-          const previousPath = renames.get(path);
-          return previousPath ? { path, status: 'renamed', previousPath } : { path, status };
-        });
-    } catch (error) {
-      throw this.mapError(error, `Commit ${sha.slice(0, 7)} was not found in this repository.`);
-    }
+    const renames = await findRenames(
+      changes.filter(({ status }) => status === 'removed'),
+      changes.filter(({ status }) => status === 'added'),
+      async (oid) => {
+        const blob = await this.readBlob(fs, oid);
+        const comparable = blob.length <= MAX_FILE_SIZE_BYTES && !isProbablyBinary(blob);
+        return comparable ? bytesToUtf8(blob) : null;
+      },
+    );
+    const vacated = new Set(renames.values());
+    return changes
+      .filter(({ path, status }) => status !== 'removed' || !vacated.has(path))
+      .map(({ path, status }) => {
+        const previousPath = renames.get(path);
+        return previousPath ? { path, status: 'renamed', previousPath } : { path, status };
+      });
   }
 
   /** Local repositories have no web pendant. */
   webLinks(): RepoWebLinks | null {
     return null;
   }
+}
 
-  private mapError(
-    error: unknown,
-    notFoundMessage: string,
-    notFoundKind: 'not-found' | 'invalid-ref' = 'not-found',
-  ): RepoProviderError {
-    if (error instanceof RepoProviderError) return error;
-    const name = (error as { code?: string; name?: string }).name ?? '';
-    if (name === 'NotFoundError' || name === 'ResolveRefError') {
-      return new RepoProviderError(notFoundMessage, notFoundKind);
-    }
-    return toRepoProviderError(error);
+/** Why git cannot give an answer, when the folder itself is fine (see `read`). */
+function gitError(error: unknown, notFound?: string): RepoProviderError {
+  const { name, message, data } = error as Error & { data?: { what?: string; message?: string } };
+  if (name !== 'NotFoundError') {
+    const reason = data?.message ?? message; // without the library's call for a bug report
+    return new RepoProviderError(`This repository could not be read: ${reason}`, 'unknown');
   }
+  if (notFound) return new RepoProviderError(notFound, 'invalid-ref');
+  return new RepoProviderError(
+    `The git object ${data?.what?.slice(0, 7)} is missing in this folder. A partial clone (git clone --filter) leaves objects out; "git fetch --refetch --no-filter" completes it.`,
+    'unknown',
+  );
+}
+
+function notCloned(sha: string): string {
+  return `Commit ${sha.slice(0, 7)} is not part of this shallow clone. "git fetch --unshallow" brings in the whole history.`;
 }
 
 /** Those of `commits` that `start` has in its history, itself included. */

@@ -3,14 +3,14 @@
  * (File System Access API), shaped for isomorphic-git's reading operations.
  * Write operations reject with EROFS — Time Tracer never mutates a repo.
  *
- * `.git/objects/` is treated as immutable for the session (it is
- * content-addressed, and the repo is read-only while open), which unlocks the
- * caching isomorphic-git itself never does: every object read it performs
- * first probes the loose-object path and then re-lists `objects/pack` — two
- * File System Access round trips per object, per read — and loose objects are
- * re-fetched and re-inflated on every access because the library has no
- * oid-level object cache. The listing cache, the negative lookup cache and the
- * bounded loose-object byte cache below remove exactly those round trips.
+ * `.git/objects/` is content-addressed: an object never changes, it can only
+ * move to another file (see {@link FsLike.refresh}). That unlocks the caching
+ * isomorphic-git itself never does: every object read it performs first probes
+ * the loose-object path and then re-lists `objects/pack` — two File System
+ * Access round trips per object, per read — and loose objects are re-fetched
+ * and re-inflated on every access because the library has no oid-level object
+ * cache. The listing cache, the negative lookup cache and the bounded
+ * loose-object byte cache below remove exactly those round trips.
  */
 
 export interface FsLike {
@@ -27,6 +27,8 @@ export interface FsLike {
     rename(oldPath: string, newPath: string): Promise<void>;
     symlink(target: string, path: string): Promise<void>;
   };
+  /** Forgets which object files there are, as `git gc` moves the objects into other files. */
+  refresh?(): void;
 }
 
 export interface FsStats {
@@ -71,7 +73,7 @@ function splitPath(path: string): string[] {
   return path.split('/').filter((segment) => segment.length > 0 && segment !== '.');
 }
 
-/** The content-addressed object store — immutable while the repo is open. */
+/** The content-addressed object store. */
 const OBJECTS_DIR = '.git/objects';
 /** Pack directory — excluded from the byte cache; isomorphic-git keeps its own
  * copy of every pack and pack index it has opened. */
@@ -81,7 +83,7 @@ const LOOSE_CACHE_MAX_FILE = 1_048_576; // 1 MB
 /** Total byte budget of the loose-object cache (oldest evicted first). */
 const LOOSE_CACHE_BUDGET = 64 * 1_048_576; // 64 MB
 
-/** Whether a normalised key lies in the object store (cacheable for the session). */
+/** Whether a normalised key lies in the object store (cacheable until a refresh). */
 function inObjectStore(key: string): boolean {
   return key === OBJECTS_DIR || key.startsWith(`${OBJECTS_DIR}/`);
 }
@@ -164,6 +166,10 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
   };
 
   return {
+    refresh(): void {
+      missingObjectPaths.clear();
+      objectListings.clear();
+    },
     promises: {
       async readFile(path: string, options?: unknown): Promise<Uint8Array | string> {
         const key = splitPath(path).join('/');
@@ -196,7 +202,9 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       },
       async stat(path: string): Promise<FsStats> {
         const segments = splitPath(path);
-        if (segments.length === 0) return makeStats('dir', 0, 0);
+        // The library looks for `.git` ahead of every single object it reads. Other
+        // directories may give way to a file: a branch `a/b` to one that is called `a`.
+        if (segments.join('/') === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
         try {
           const file = await fileOf(path);
           return makeStats('file', file.size, file.lastModified);

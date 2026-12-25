@@ -279,6 +279,14 @@ function traceFields(run: ChangeRun | undefined): {
             <span class="font-mono">{{ abbrev(s.commit.sha) }}</span>
           </span>
         </div>
+        @if (blameNotice(); as message) {
+          <div
+            role="alert"
+            class="shrink-0 border-b border-amber-400/20 bg-amber-400/5 px-4 py-1 text-[11px] text-amber-300/90"
+          >
+            {{ message }}
+          </div>
+        }
         <div class="flex min-h-0 flex-1">
           <!--
             Before (old) side. Its own scroller so long lines scroll sideways;
@@ -579,8 +587,6 @@ export class DiffView {
   readonly blameActive = input(false);
   /** Highlights the History toggle while the panel is open. */
   readonly historyActive = input(false);
-  /** False when the file has no earlier version (created by this commit). */
-  readonly beforeAvailable = input(true);
 
   readonly retry = output<void>();
   readonly historyToggle = output<void>();
@@ -630,9 +636,7 @@ export class DiffView {
     // *selected file's* own timeline. A comparison against another file (the
     // rename/origin "Diff") has an unrelated before side, so those actions
     // would target the wrong file at the wrong lines — hide them there.
-    return (
-      s?.status === 'ready' && s.baseSha !== null && this.beforeAvailable() && !this.comparingPath()
-    );
+    return s?.status === 'ready' && s.basePath !== null && !this.comparingPath();
   });
 
   /** Predecessor path when the diff compares against one, else null. */
@@ -641,6 +645,11 @@ export class DiffView {
     if (s?.status !== 'ready') return null;
     return s.basePath && s.basePath !== this.path() ? s.basePath : null;
   });
+
+  /** Why a side shows no annotations, or not all of them. */
+  protected readonly blameNotice = computed(
+    () => this.rightBlame()?.message ?? this.leftBlame()?.message ?? null,
+  );
 
   protected readonly blameComputing = computed(
     () =>

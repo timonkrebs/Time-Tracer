@@ -152,7 +152,7 @@ export class GithubProvider implements GitProvider {
    * Disambiguates the `<ref>/<path>` tail of a tree/blob URL: lists all
    * branches (then tags) starting with the first segment via the cheap
    * `matching-refs` endpoint and picks the longest one that prefixes the
-   * combined string. Resolves to null on no match or any API failure.
+   * combined string.
    */
   async resolveRefPath(slug: RepoSlug, refAndPath: string): Promise<RefResolution | null> {
     const firstSegment = refAndPath.split('/', 1)[0];
@@ -164,8 +164,10 @@ export class GithubProvider implements GitProvider {
           `/repos/${enc(slug.owner)}/${enc(slug.repo)}/git/matching-refs/${namespace}/${enc(firstSegment)}`,
           { notFound: `No refs matching "${firstSegment}" were found.` },
         );
-      } catch {
-        return null;
+      } catch (error) {
+        // The viewer says it better when there is no such repository.
+        if ((error as RepoProviderError).kind === 'not-found') return null;
+        throw error;
       }
       const qualifier = `refs/${namespace}/`;
       let best: string | null = null;
@@ -263,7 +265,7 @@ export class GithubProvider implements GitProvider {
       },
     );
     if (Array.isArray(data) || data.type !== 'file') {
-      throw new RepoProviderError(`"${path}" is not a file at this commit.`, 'unknown');
+      throw new RepoProviderError(`"${path}" is not a file at this commit.`, 'not-found');
     }
     if (data.size > MAX_FILE_SIZE_BYTES) {
       return { kind: 'too-large', path, sha: data.sha, size: data.size };
@@ -412,8 +414,10 @@ export class GithubProvider implements GitProvider {
 
     if (response.status === 401) {
       throw new RepoProviderError(
-        'GitHub rejected the personal access token — check it on the start page, or clear it to browse anonymously.',
-        'unknown',
+        token
+          ? 'GitHub rejected the personal access token — check it on the start page, or clear it to browse anonymously.'
+          : 'GitHub requires authentication — add a personal access token on the start page.',
+        'unauthorized',
       );
     }
 

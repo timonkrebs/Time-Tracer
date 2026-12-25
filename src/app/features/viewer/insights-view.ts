@@ -577,6 +577,13 @@ interface Quadrant {
             role="status"
           >
             Stopped early — showing partial insights from the commits loaded so far. {{ note }}
+            <button
+              type="button"
+              class="font-medium underline underline-offset-2 transition hover:text-amber-100"
+              (click)="tryAgain()"
+            >
+              Try again
+            </button>
           </div>
         }
         @if (analysisRunning()) {
@@ -2612,14 +2619,18 @@ export class InsightsView {
   /** Whether the overview stopped at its commit limit, so there is more to read. */
   protected readonly canLoadAll = computed(() => {
     const s = this.state();
-    return (
-      !!s &&
-      s === this.shown() &&
-      s.status === 'ready' &&
-      !s.incomplete &&
-      this.partialNote() !== ''
-    );
+    if (!s || s !== this.shown() || s.status !== 'ready') return false;
+    const { complete, commits, limit } = s.history.scope;
+    return !complete && commits === limit;
   });
+  /** Repeats the walk behind the figures on screen after it was stopped. */
+  protected tryAgain(): void {
+    const { focus, limit, commits } = this.shown()!.history.scope;
+    if (focus) this.focusFile.emit(focus);
+    // An overview that is complete up to its limit was kept by a "Load all" that got nowhere.
+    else if (limit === null || commits === limit) this.loadAll.emit();
+    else this.analyze.emit();
+  }
   /** Says that the overview does not cover the whole history, '' when it does. */
   protected readonly partialNote = computed(() => {
     const s = this.state();
@@ -3381,7 +3392,9 @@ export class InsightsView {
         '#22d3ee',
       );
     }
-    const report = this.survival()?.report;
+    // A walk that is running or has failed knows only a part of the history.
+    const survival = this.survival();
+    const report = survival?.status === 'ready' ? survival.report : null;
     if (report && report.aliveLines > 0) {
       // The oldest cohort that still has lines alive at the tip — not just the
       // oldest cohort ever observed (whose lines may all have since died).

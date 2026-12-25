@@ -107,8 +107,9 @@ export class BitbucketServerProvider implements GitProvider {
         { notFound: 'No default branch.' },
       );
       if (branch.displayId) defaultBranch = branch.displayId;
-    } catch {
+    } catch (error) {
       // Older instances or empty repos may lack a default branch — fall back.
+      if (error instanceof RepoProviderError && error.kind !== 'not-found') throw error;
     }
     return {
       owner: slug.owner,
@@ -359,7 +360,7 @@ export class BitbucketServerProvider implements GitProvider {
         auth
           ? 'The Bitbucket server rejected the access token — check that it is valid and has Repository Read.'
           : 'The Bitbucket server denied anonymous access — add an access token on the start page.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 404) {

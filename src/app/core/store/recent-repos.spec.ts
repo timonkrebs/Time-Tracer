@@ -43,6 +43,13 @@ describe('RecentRepos', () => {
     expect(recents.entries()).toHaveLength(3);
   });
 
+  it('keeps local folders apart whose names differ only in case', () => {
+    const recents = new RecentRepos();
+    recents.record(repo({ owner: 'local', repo: 'App', provider: 'local' }));
+    recents.record(repo({ owner: 'local', repo: 'app', provider: 'local' }));
+    expect(recents.entries().map((e) => e.repo)).toEqual(['app', 'App']);
+  });
+
   it('removes an entry', () => {
     const recents = new RecentRepos();
     recents.record(repo({ owner: 'o', repo: 'keep' }));

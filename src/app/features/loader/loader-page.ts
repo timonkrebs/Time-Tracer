@@ -1,11 +1,18 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { Router } from '@angular/router';
 
-import { AccessTokens, TokenProviderId, hostKey } from '../../core/git/access-tokens';
+import { AccessTokens } from '../../core/git/access-tokens';
 import { GitProvider, ProviderRegistry } from '../../core/git/git-provider';
 import { normalizeInstanceHost } from '../../core/git/host-url';
 import { LocalRepos, supportsLocalRepos } from '../../core/git/local/local-repos';
-import { ParsedRepoUrl } from '../../core/models';
+import { ParsedRepoUrl, toRepoProviderError } from '../../core/models';
 import { RecentRepos, RecentRepo } from '../../core/store/recent-repos';
 import { ThemeToggle } from '../shared/theme-toggle';
 
@@ -199,7 +206,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('github')"
-                  (input)="saveToken('github', $event)"
+                  (input)="typeToken('github', $event)"
+                  (change)="saveToken('github', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Raises the limit from 60 to 5,000 requests/hour; private repos need the
@@ -242,7 +250,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('gitlab')"
-                  (input)="saveToken('gitlab', $event)"
+                  (input)="typeToken('gitlab', $event)"
+                  (change)="saveToken('gitlab', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private projects and raises limits; create one with the
@@ -287,7 +296,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('bitbucket')"
-                  (input)="saveToken('bitbucket', $event)"
+                  (input)="typeToken('bitbucket', $event)"
+                  (change)="saveToken('bitbucket', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private repositories — a repository/workspace access token (sent as
@@ -326,7 +336,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('azd')"
-                  (input)="saveToken('azd', $event)"
+                  (input)="typeToken('azd', $event)"
+                  (change)="saveToken('azd', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
                   Unlocks private projects — create it with the
@@ -457,7 +468,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [disabled]="!customHost().trim()"
                   [value]="draftFor(customTokenKey())"
-                  (input)="saveCustomToken($event)"
+                  (input)="typeToken(customTokenKey(), $event)"
+                  (change)="saveToken(customTokenKey(), $event)"
                 />
               </div>
               @if (customError()) {
@@ -549,6 +561,7 @@ export class LoaderPage {
   private readonly localRepos = inject(LocalRepos);
   protected readonly recents = inject(RecentRepos);
   protected readonly tokens = inject(AccessTokens);
+  private readonly destroyRef = inject(DestroyRef);
 
   constructor() {
     // Read stored handles for local Recents up front: a Recent click then
@@ -600,11 +613,14 @@ export class LoaderPage {
   protected readonly customHost = signal('');
   protected readonly customRepo = signal('');
   protected readonly customError = signal<string | null>(null);
-  /** Token key the custom form reads/writes — the instance origin. */
-  protected readonly customTokenKey = computed(() => {
-    const host = this.customHost().trim();
-    return host ? hostKey(host) : '';
-  });
+  /**
+   * Token key the custom form reads/writes — the origin of the instance it would open.
+   * A token belongs to the address it was entered for: the field is empty for another
+   * one, so that no instance is sent the token of a different one.
+   */
+  protected readonly customTokenKey = computed(
+    () => normalizeInstanceHost(this.customHost()) ?? '',
+  );
   protected readonly customRepoPlaceholder = computed(() =>
     this.customFlavor() === 'bitbucket-server'
       ? 'PROJECT/repo or a browse URL'
@@ -627,14 +643,22 @@ export class LoaderPage {
   }
 
   /**
-   * Persists a token as it is typed. Only a non-empty entry replaces the
-   * stored token; removal is explicit (via {@link clearToken}), so emptying a
-   * write-only field can never silently drop an already-saved token.
+   * Persists a token once it is entered (on leaving the field or Enter) — not
+   * per keystroke, which would store half-typed tokens over a saved one. Only a
+   * non-empty entry replaces the stored token; removal is explicit (via
+   * {@link clearToken}), so emptying a write-only field can never silently drop
+   * an already-saved token. Without a key, for want of a valid address, nothing is
+   * stored.
    */
-  protected saveToken(provider: TokenProviderId, event: Event): void {
+  protected saveToken(key: string, event: Event): void {
     const value = (event.target as HTMLInputElement).value;
-    this.setDraft(provider, value);
-    if (value.trim()) this.tokens.setToken(provider, value);
+    this.setDraft(key, value);
+    if (key && value.trim()) this.tokens.setToken(key, value);
+  }
+
+  /** Keeps the draft in step with its field, so that "Clear" or another address empties it. */
+  protected typeToken(key: string, event: Event): void {
+    this.setDraft(key, (event.target as HTMLInputElement).value);
   }
 
   /** Removes a stored token and clears its field. */
@@ -664,6 +688,7 @@ export class LoaderPage {
       );
       return;
     }
+    this.error.set(null);
     await this.navigateTo(provider, parsed, 'url');
   }
 
@@ -712,7 +737,7 @@ export class LoaderPage {
 
     // The URL parser splits `tree/<ref>/<path>` at the first segment, which is
     // wrong for refs containing `/` (e.g. `feature/foo`). Let the provider
-    // re-split against the repo's actual refs; on failure keep the naive split.
+    // re-split against the repo's actual refs.
     let { ref, path } = parsed;
     if (ref && path && provider.resolveRefPath && !COMMIT_SHA_PATTERN.test(ref)) {
       this.busyAction.set(action);
@@ -727,11 +752,15 @@ export class LoaderPage {
           `${ref}/${path}`,
         );
         if (resolved) ({ ref, path } = resolved);
-      } catch {
-        // Best-effort only — proceed with the naive split.
+      } catch (error) {
+        // Opening a guess would leave an address that names the wrong branch.
+        const message = toRepoProviderError(error).message;
+        (action === 'custom' ? this.customError : this.error).set(message);
+        return;
       } finally {
         this.busyAction.set(null);
       }
+      if (this.destroyRef.destroyed) return; // the page was left meanwhile
     }
 
     const queryParams: Record<string, string> = {};
@@ -751,15 +780,6 @@ export class LoaderPage {
   protected onCustomRepoInput(event: Event): void {
     this.customRepo.set((event.target as HTMLInputElement).value);
     this.customError.set(null);
-  }
-
-  /** Persists the custom instance's token under its host key (write-only). */
-  protected saveCustomToken(event: Event): void {
-    const key = this.customTokenKey();
-    if (!key) return;
-    const value = (event.target as HTMLInputElement).value;
-    this.setDraft(key, value);
-    if (value.trim()) this.tokens.setToken(key, value);
   }
 
   /** Hostname of an instance origin, for compact display. */
@@ -803,7 +823,7 @@ export class LoaderPage {
       void this.localRepos
         .reconnect(recent.repo)
         .catch(() => false)
-        .then(() => this.router.navigate(['/local', recent.repo]))
+        .then(() => !this.destroyRef.destroyed && this.router.navigate(['/local', recent.repo]))
         .finally(() => this.busyAction.set(null));
       return;
     }
