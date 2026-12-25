@@ -43,10 +43,10 @@ renames — see the feature list and roadmap below for what's done and what's ne
 - **Open local repositories** like vscode.dev: pick a folder with the File System Access API and
   Time Tracer parses its `.git` directly in the browser with isomorphic-git — full tree, history,
   diffs, blame and rename candidates, completely offline and read-only. Folder handles persist
-  across reloads (IndexedDB); a one-click "Reconnect folder" re-grants permission. "Reload folder"
-  next to the branch shows the commits made since the folder was opened. Two folders of the same
-  name stay apart (`app` and `app (2)`). Local repositories also unlock the **Age** tab (code
-  survival & cohorts), which walks the whole history.
+  across reloads (IndexedDB); a one-click "Reconnect folder" re-grants permission, and asks for the
+  new place of a folder that was moved. "Reload folder" next to the branch shows the commits made
+  since the folder was opened. Two folders of the same name stay apart (`app` and `app (2)`). Local
+  repositories also unlock the **Age** tab (code survival & cohorts), which walks the whole history.
 - **Desktop-first split-pane viewer**: resizable file tree (drag the divider, double-click to
   reset, or collapse it entirely with the header toggle — remembered while you browse, and
   re-revealed whenever you open another repository) next to a file view with a line-number

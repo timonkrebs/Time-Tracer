@@ -11,18 +11,18 @@ but was not triggered.
 ## The short version
 
 The foundation is good: strict TypeScript without a single `any` or `ts-ignore`, no circular imports,
-more than 1,250 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
+more than 1,300 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
 
 The complexity sits in three files, and they keep growing:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,962 lines |
-| `insights-view.ts` | 4,040 lines | 4,202 lines | 4,200 lines |
-| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 1,930 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,970 lines |
+| `insights-view.ts` | 4,040 lines | 4,202 lines | 4,215 lines |
+| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 1,875 lines |
 
-Together they hold 36 % of the production code, and 73 % of all commits to `src` change at least one
-of them. Most findings below come from five causes:
+Together they hold 36 % of the production code, and about 70 % of all commits to `src` change at least
+one of them. Most findings below come from five causes:
 
 1. **One value with two meanings.** An empty parent list also means "unknown", and "no answer" also
    means "the request failed". This is where wrong results come from (M22, M28).
@@ -40,7 +40,7 @@ of them. Most findings below come from five causes:
 ### C7 — Opening one file can use half of GitHub's anonymous budget ❓
 
 - [ ] open
-- **Where:** blame is on by default (`viewer-page.ts:799`) and requests one file version per commit.
+- **Where:** blame is on by default (`viewer-page.ts:797`) and requests one file version per commit.
 - **Why:** measured: a file with 30 or more commits costs 31 of the 60 requests per hour. In a live run
   on this repository GitHub answered "rate limit exceeded" while the first file was still opening (on an
   address shared with others). The README says normal browsing "stays well within the budget".
@@ -51,8 +51,8 @@ of them. Most findings below come from five causes:
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 199 members, 11 cancellation counters and 32 signals.
-  `loadRepo` resets 36 things by hand; `computeSurvival` alone is 434 lines.
+- **Where:** `repo-store.ts`: one class with 197 members, 11 cancellation counters and 31 signals.
+  `loadRepo` resets 35 things by hand; `computeSurvival` alone is 434 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
 - **Do, in this order:** ~~one history loader~~ (done) → a `RepoSession` object per loaded repository
@@ -63,9 +63,9 @@ of them. Most findings below come from five causes:
 ### C1 — Split `InsightsView` ⚠️
 
 - [ ] open
-- **Where:** `insights-view.ts`: seven tabs, 177 members and about 2,000 lines of template in one
+- **Where:** `insights-view.ts`: seven tabs, 178 members and about 2,000 lines of template in one
   component. A tab is registered in about ten places.
-- **Why:** each new tab touches all of them, and `tabDataset` (3899) writes every export column three
+- **Why:** each new tab touches all of them, and `tabDataset` (3914) writes every export column three
   times: header, row and JSON.
 - **Do:** one component per tab and one registry entry each (`id`, `label`, component, export columns).
   Start with Age, which already has its own state.
@@ -74,7 +74,7 @@ of them. Most findings below come from five causes:
 
 - [ ] open · together with M5
 - **Where:** the request and error handling in all five network providers; `toRepoProviderError` in
-  `models.ts:202`.
+  `models.ts:199`.
 - **Why:** copies drift: the wrong blame after a refused login came from five different readings of the
   same status. GitHub's secondary limit (403 or 429 with `Retry-After`) reads "request failed with status
   403". No request can be cancelled. Every `TypeError`, including a bug in our own code, is shown as
@@ -101,27 +101,23 @@ of them. Most findings below come from five causes:
 
 - [ ] **M26 — The Age analysis bogs down on large repositories** ✅ Each summary runs on the main thread.
       Measured: 0.1 s for 100,000 tracked lines, 1 s for a million. The 600 ms pause between two summaries
-      is counted from before the first one starts (`repo-store.ts:2938`), so once a summary takes longer
+      is counted from before the first one starts (`repo-store.ts:2924`), so once a summary takes longer
       than that, it runs again after every commit (read). **Do:** count from its end and wait a multiple of
       its duration; compute it in the worker later.
-- [ ] **M28 — A lookup that fails counts as "no answer"** ✅ `lastTouch` (`repo-store.ts:3619`) and
-      `commitFileChange` (`:1842`) return null when their request fails. Reproduced: "Before" then goes to a
+- [ ] **M28 — A lookup that fails counts as "no answer"** ✅ `lastTouch` (`repo-store.ts:3603`) and
+      `commitFileChange` (`:1829`) return null when their request fails. Reproduced: "Before" then goes to a
       commit outside the file's history, where both arrows are off, and "Trace selection" does nothing.
       **Do:** let both reject, and show the reason above the file.
 - [ ] **M29 — A first blame that fails takes its lines away** ✅ Reproduced: when one old version cannot be
       read, the lines found so far disappear, and there is no "Try again". Without a token this is the usual
       way to meet the request limit (C7). **Do:** keep the lines, add the button.
-- [ ] **M30 — A repository that was hidden looks like missing files** ⚠️ GitHub and GitLab answer 404 for
-      both, so blame can still end early at the wrong commit after a token is removed (reproduced with
-      stubbed answers). **Do:** after a 404, ask once for the commit. It costs one request per version that
-      is really missing, so decide it with C7.
 - [ ] **M31 — Links to old commits have no arrows** ✅ When the viewed commit is not among the first 30 of
       the file, "Older" and "Newer" are both off (reproduced). **Do:** load pages until it is listed.
 
 ### Complexity
 
 - [ ] **M16 — Remove the unreachable half of the Age analysis** ✅ unless you plan the tab for hosted
-      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:2971`)
+      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:2957`)
       rebuild files from GitHub's inline diffs, but the tab has been limited to local folders since the day
       that code was written (2026-06-16). A trial deletion removed 241 lines and broke only the test of that
       path.
@@ -131,7 +127,7 @@ of them. Most findings below come from five causes:
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
 - [ ] **M22 — Say "unknown" explicitly in the models** ⚠️ `parentShas: []` means both "first commit" and
       "Azure did not say", which led to several workarounds including a "more than half" guess
-      (`repo-store.ts:1884`). `CommitFileChange.status` is free text matched by patterns: five providers
+      (`repo-store.ts:1871`). `CommitFileChange.status` is free text matched by patterns: five providers
       use the same four words, GitHub's own are passed on unchecked. "Is it local?" is asked in three
       different ways. **Do:** `parentShas: … | null`, a union type for the status, and a `capabilities`
       object per provider.
@@ -144,8 +140,8 @@ of them. Most findings below come from five causes:
       decompression inside `isomorphic-git`. Moving `LocalGitProvider` into a worker is the lever that counts.
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
-- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (1224) and `walkLineTrace` (3056)
-      follow lines through versions separately, each in two variants. Comes with C2.
+- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1219`) and
+      `walkLineTrace` (`:3042`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done. Left: the blame cell exists three times;
       `formatBytes` twice with different output (1536 bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
 - [ ] **M15 — Shared toolbar for file and diff view** ⚠️ About 80 template lines and the line selection
@@ -159,7 +155,8 @@ of them. Most findings below come from five causes:
       which need Angular 22; tried it, all tests and the build pass. The affected parts (server rendering,
       translations, checkout) are not used here, so this is hygiene, not an emergency.
 - [ ] **M10 — Check formatting in CI** ✅ `prettier --check` passes today, so the check can be added in one
-      line.
+      line. The compiler option `noUnusedLocals` is off, too; it finds five unused imports in
+      `repo-store.ts`.
 - [ ] **M25 — Keep open work in one place** ❓ It is spread over the README roadmap, two July reviews, this
       file and GitHub issues, and they contradict each other. Suggestion: this file for cleanup, issues for
       features, and a note on the July reviews that they are history.
@@ -179,7 +176,9 @@ of them. Most findings below come from five causes:
 
 - [ ] **N10 — Accessibility** ✅ An automated scan of eight views found problems in four: weak contrast in
       the blame column, unnamed graphics in Coupling and Team, and buttons that screen readers cannot see in
-      the Branch Explorer. The latter also has one tab stop per commit.
+      the Branch Explorer. The latter also has one tab stop per commit. Screen readers hear of a failure in
+      the history, the changes view and the ownership of a folder, but not of one in Insights, the Branch
+      Explorer, a trace or the file view (read).
 - [ ] **N11 — `localhost.` passes the address check** ✅ `host-url.ts:59` does not strip a trailing dot.
 - [ ] **N12 — A lone `}` counts as moved code** ⚠️ If a commit adds a single brace and removes a block with
       one, blame credits the old commit (`line-range.ts:161`).
@@ -192,22 +191,32 @@ of them. Most findings below come from five causes:
 - [ ] **N5 — Project data** ✅ Package name and version, `.nvmrc`; `@vitest/browser-playwright` is unused.
 - [ ] **N7 — Provider details** ✅ Outdated comment in `git-provider.ts:27`; Azure and Bitbucket Server
       reject short commit ids that the others accept.
-- [ ] **N9 — Consistency** ✅ Button order in file and diff view, the row height `24` as a literal, and
-      four comments that announce features which exist (`models.ts:131`, `diff.ts:6`, `file-history.ts:25`,
-      `repo-store.ts:1559`).
-- [ ] **N14 — Azure lists only the first page of a large commit** ⚠️ `azd-provider.ts:223` (read).
+- [ ] **N9 — Consistency** ✅ Button order in file and diff view, and the row height `24` as a literal.
+- [ ] **N14 — Azure lists only the first page of a large commit** ⚠️ `azd-provider.ts:224` (read).
 - [ ] **N15 — Branch names with a slash in pasted links** ✅ Resolved correctly for GitHub only (read).
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
       Taken over from the July reviews, not measured again.
 - [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
       so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`.
-- [ ] **N18 — Failures nobody hears of** ✅ A refused request for the tags in the Branch Explorer (reproduced)
-      and a PNG export the browser cannot draw (read).
+- [ ] **N18 — Failures nobody hears of** ✅ A refused request for the tags in the Branch Explorer (reproduced),
+      a PNG export the browser cannot draw (read), and a folder without a repository that is picked in place
+      of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
+      reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3534`, reproduced). **Do:** sort them by likeness first, or say it.
-- [ ] **N20 — Unusual local repositories** ⚠️ A shallow clone is read correctly but not marked as one; clones
-      made with `--shared` and linked worktrees do not open.
+      (`repo-store.ts:3518`, reproduced). **Do:** sort them by likeness first, or say it.
+- [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
+      Repositories with SHA-256 ids or the `reftable` format only get "Ref not found". In a shallow clone,
+      older lines are credited to its oldest commit as in `git blame`, but not marked as there. In a clone
+      without large files (`--filter=blob:limit`), the ownership of a folder stops at the first version that
+      is missing.
+- [ ] **N23 — Branches that Chromium does not let the app read** ✅ It refuses file names such as `aux`,
+      `x.url` or `a|b`, so a branch `feature/aux` is missing or shown as of the last `git gc` (reproduced).
+      The same happens to a folder that is opened in the very moment `git gc` packs its branches. **Do:**
+      read once more, then say that a branch could not be read and that `git pack-refs --all` helps.
+- [ ] **N22 — GitHub's reason for a refusal is lost** ✅ A 403 that is not about the request limit, such as
+      single sign-on or a token without the right for a repository, only reads "GitHub API request failed
+      with status 403". **Do:** show the message GitHub sends with it.
 - [ ] **N21 — A web page counts as file text** ✅ Bitbucket Server can answer a file with its login page and
       status 200, Bitbucket Cloud answers a folder with a list (read). **Do:** check the content type.
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
@@ -250,15 +259,19 @@ No need to look at these again:
 
 - **C5** Refused logins and unreadable folders no longer lead to wrong blame. The cause was wider than
   noted here: `isomorphic-git` calls everything it cannot read "not found", so `git gc` in the terminal and
-  partial clones had the same effect.
-- **C6, I3** Folders with the same name stay apart, and "Reload folder" shows new commits.
+  partial clones had the same effect. Hosts do the same for a private repository once the token is gone;
+  a "not found" now costs one more request that asks whether the repository is still there.
+- **C6, I3** Folders with the same name stay apart, "Reload folder" shows new commits, and a folder that was
+  moved keeps its name and links once it is picked at its new place.
 - **C8** One history loader for panel, blame, traces and folder scan. The Age walk stays outside the cache
   on purpose: it reads each commit once, and keeping all of them would only cost memory.
-- **M17, M11** Open tabs keep working after a deploy, and the app starts offline after the first visit.
-  The worker's `VERSION` stays fixed: a new one per build would delete files that open tabs still need.
+- **M17, M11** Open tabs keep working after a deploy, and the app starts offline after the first visit. A
+  new build replaces the stored one only once it has started and all its files are there. The worker's
+  `VERSION` stays fixed: a new one per build would delete files that open tabs still need.
 - **M18, M19** Tokens are stored when they are entered, and "Try again" repeats the right comparison.
 - Found on the way: guessed branches when a host did not answer, incomplete ownership and Insights shown as
-  finished, and failed requests counted as "no match" in the search for renames and origins.
+  finished, failed requests counted as "no match" in the search for renames and origins, and Age and
+  coupling that failed in shallow clones.
 
 **Before**
 
@@ -269,5 +282,5 @@ No need to look at these again:
 
 1. Small bugs: M26, M28, M29, M31
 2. Upkeep: M10, M20, M16, M27
-3. Your decision on C7, and M30 with it
+3. Your decision on C7
 4. Structure: C2 step by step, then C3, M1 and C1
