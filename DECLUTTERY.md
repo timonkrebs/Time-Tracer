@@ -17,9 +17,9 @@ The complexity sits in three files, and they keep growing:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,970 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,972 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,215 lines |
-| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 1,875 lines |
+| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 1,877 lines |
 
 Together they hold 36 % of the production code, and about 70 % of all commits to `src` change at least
 one of them. Most findings below come from five causes:
@@ -101,23 +101,26 @@ one of them. Most findings below come from five causes:
 
 - [ ] **M26 — The Age analysis bogs down on large repositories** ✅ Each summary runs on the main thread.
       Measured: 0.1 s for 100,000 tracked lines, 1 s for a million. The 600 ms pause between two summaries
-      is counted from before the first one starts (`repo-store.ts:2924`), so once a summary takes longer
+      is counted from before the first one starts (`repo-store.ts:2926`), so once a summary takes longer
       than that, it runs again after every commit (read). **Do:** count from its end and wait a multiple of
       its duration; compute it in the worker later.
-- [ ] **M28 — A lookup that fails counts as "no answer"** ✅ `lastTouch` (`repo-store.ts:3603`) and
-      `commitFileChange` (`:1829`) return null when their request fails. Reproduced: "Before" then goes to a
+- [ ] **M28 — A lookup that fails counts as "no answer"** ✅ `lastTouch` (`repo-store.ts:3605`) and
+      `commitFileChange` (`:1831`) return null when their request fails. Reproduced: "Before" then goes to a
       commit outside the file's history, where both arrows are off, and "Trace selection" does nothing.
+      "Older" says nothing either while its page cannot be loaded and the History panel is closed.
       **Do:** let both reject, and show the reason above the file.
 - [ ] **M29 — A first blame that fails takes its lines away** ✅ Reproduced: when one old version cannot be
       read, the lines found so far disappear, and there is no "Try again". Without a token this is the usual
       way to meet the request limit (C7). **Do:** keep the lines, add the button.
 - [ ] **M31 — Links to old commits have no arrows** ✅ When the viewed commit is not among the first 30 of
-      the file, "Older" and "Newer" are both off (reproduced). **Do:** load pages until it is listed.
+      the file, "Older" and "Newer" are both off (reproduced). The same with a shortened commit id in the
+      link; "After" in the changes view then also stays empty without a word (reproduced). **Do:** load
+      pages until the commit is listed, and look a shortened id up first.
 
 ### Complexity
 
 - [ ] **M16 — Remove the unreachable half of the Age analysis** ✅ unless you plan the tab for hosted
-      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:2957`)
+      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:2959`)
       rebuild files from GitHub's inline diffs, but the tab has been limited to local folders since the day
       that code was written (2026-06-16). A trial deletion removed 241 lines and broke only the test of that
       path.
@@ -127,7 +130,7 @@ one of them. Most findings below come from five causes:
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
 - [ ] **M22 — Say "unknown" explicitly in the models** ⚠️ `parentShas: []` means both "first commit" and
       "Azure did not say", which led to several workarounds including a "more than half" guess
-      (`repo-store.ts:1871`). `CommitFileChange.status` is free text matched by patterns: five providers
+      (`repo-store.ts:1873`). `CommitFileChange.status` is free text matched by patterns: five providers
       use the same four words, GitHub's own are passed on unchecked. "Is it local?" is asked in three
       different ways. **Do:** `parentShas: … | null`, a union type for the status, and a `capabilities`
       object per provider.
@@ -135,18 +138,21 @@ one of them. Most findings below come from five causes:
       `knowledge.ts`, `bus-factor.ts`), knowledge risk two ways, renames are detected in four places with
       three similarity measures. The app can show different bus factors for the same code. **Do:** one
       definition per term, and other names for what remains.
-- [ ] **M24 — Read local repositories in a worker** ⚠️ Measured on a synthetic repository: about 110 commits
-      per second, at a constant rate, with the main thread busy the whole time but still responsive. 38 % is
-      decompression inside `isomorphic-git`. Moving `LocalGitProvider` into a worker is the lever that counts.
+- [ ] **M24 — Read local repositories in a worker** ⚠️ Measured on a synthetic repository: about 170 commits
+      per second, at a constant rate. The main thread is busy the whole time and stays usable only because the
+      provider gives it a turn every 10 ms (`giveTurn`). Half of the time goes into decompression inside
+      `isomorphic-git`. Moving `LocalGitProvider` into a worker is the lever that counts.
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
-- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1219`) and
-      `walkLineTrace` (`:3042`) follow lines through versions separately, each in two variants. Comes with C2.
+- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1221`) and
+      `walkLineTrace` (`:3044`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done. Left: the blame cell exists three times;
       `formatBytes` twice with different output (1536 bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
 - [ ] **M15 — Shared toolbar for file and diff view** ⚠️ About 80 template lines and the line selection
       are the same in `file-view.ts` and `diff-view.ts`. `ownership-panel.ts` holds two components.
-- [ ] **M8 — One `TokenField` component** ✅ Five nearly equal blocks in `loader-page.ts`.
+- [ ] **M8 — One `TokenField` component** ✅ Five nearly equal blocks in `loader-page.ts`. In four of them a
+      half-typed token replaces the stored one as soon as the reader looks at another tab (reproduced). The one
+      for an own instance takes it back when they go on typing. **Do:** move that into the component.
 
 ### Upkeep
 
@@ -192,19 +198,19 @@ one of them. Most findings below come from five causes:
 - [ ] **N7 — Provider details** ✅ Outdated comment in `git-provider.ts:27`; Azure and Bitbucket Server
       reject short commit ids that the others accept.
 - [ ] **N9 — Consistency** ✅ Button order in file and diff view, and the row height `24` as a literal.
-- [ ] **N14 — Azure lists only the first page of a large commit** ⚠️ `azd-provider.ts:224` (read).
+- [ ] **N14 — Azure lists only the first page of a large commit** ⚠️ `azd-provider.ts:226` (read).
 - [ ] **N15 — Branch names with a slash in pasted links** ✅ Resolved correctly for GitHub only (read).
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
       Taken over from the July reviews, not measured again.
-- [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
-      so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`.
+- [ ] **N17 — Two open tabs do not share the recent list** ✅ It is read once per tab, so what another tab has
+      opened is missing until a reload (reproduced). **Do:** listen to `storage`, as `AccessTokens` does.
 - [ ] **N18 — Failures nobody hears of** ✅ A refused request for the tags in the Branch Explorer (reproduced),
       a PNG export the browser cannot draw (read), and a folder without a repository that is picked in place
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3518`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3520`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       Repositories with SHA-256 ids or the `reftable` format only get "Ref not found". In a shallow clone,
       older lines are credited to its oldest commit as in `git blame`, but not marked as there. In a clone
