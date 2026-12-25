@@ -335,7 +335,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                 <button
                   type="button"
                   class="rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
-                  (click)="store.exploreAnyway()"
+                  (click)="exploreAnyway()"
                   title="Open the repository with what loaded before the provider blocked further requests."
                 >
                   Explore anyway
@@ -1793,6 +1793,17 @@ export class ViewerPage {
     if (shown?.provider !== 'local' || shown.repo !== name) return;
     if (ok) this.store.retry();
     else if (!canAskAgain) void this.router.navigate(['/']);
+  }
+
+  /** Shows what was loaded before the failure, under the address that names it. */
+  protected exploreAnyway(): void {
+    this.store.exploreAnyway();
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { ref: this.store.requestedRef() },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   protected toggleHistory(): void {

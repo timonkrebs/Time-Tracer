@@ -51,6 +51,13 @@ describe('aggregateInsights', () => {
     expect(hotspots.map((hot) => hot.path)).toContain('src/b.ts');
   });
 
+  it('rates files that a truncated listing does not name', () => {
+    const history = dataset(commits, span);
+    const { knowledge } = aggregateInsights({ history, sizes: SIZES, truncated: true });
+
+    expect(knowledge.files.map((file) => file.path).sort()).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
   it('yields nothing but coupling for the history of a single file', () => {
     const history = dataset(commits, { ...span, focus: 'src/a.ts' });
     const { result, hotspots, teamGraph, knowledge, forecast } = aggregateInsights({

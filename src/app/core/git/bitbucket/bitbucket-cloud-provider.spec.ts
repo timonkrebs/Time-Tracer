@@ -155,6 +155,17 @@ describe('BitbucketCloudProvider', () => {
     expect(urls[4]).toContain('/filehistory/c2/a.ts');
   });
 
+  it('reads a file at a slash-containing branch', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ name: 'feature/foo', target: { hash: 'cafebabe' } }))
+      .mockResolvedValueOnce(new Response('text\n'));
+
+    const file = await provider.getFileAtRef(slug, 'src/a.ts', 'feature/foo');
+
+    expect(String(fetchMock.mock.calls[1][0])).toContain('/src/cafebabe/src/a.ts');
+    expect(file).toMatchObject({ kind: 'text', text: 'text\n' });
+  });
+
   it('uses the memoised slash-ref resolution for file history', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ name: 'feature/foo', target: { hash: 'cafebabe' } }))

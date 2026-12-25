@@ -281,7 +281,7 @@ export class BitbucketCloudProvider implements GitProvider {
   }
 
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
-    return this.fetchSource(slug, path, ref);
+    return this.fetchSource(slug, path, await this.resolveSlashRef(slug, ref));
   }
 
   private async fetchSource(slug: RepoSlug, path: string, commit: string): Promise<RepoFile> {

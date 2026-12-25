@@ -2612,13 +2612,9 @@ export class InsightsView {
   /** Whether the overview stopped at its commit limit, so there is more to read. */
   protected readonly canLoadAll = computed(() => {
     const s = this.state();
-    return (
-      !!s &&
-      s === this.shown() &&
-      s.status === 'ready' &&
-      !s.incomplete &&
-      this.partialNote() !== ''
-    );
+    if (!s || s !== this.shown() || s.status !== 'ready') return false;
+    const { complete, commits, limit } = s.history.scope;
+    return !complete && commits === limit;
   });
   /** Says that the overview does not cover the whole history, '' when it does. */
   protected readonly partialNote = computed(() => {
@@ -3381,7 +3377,9 @@ export class InsightsView {
         '#22d3ee',
       );
     }
-    const report = this.survival()?.report;
+    // A walk that is running or has failed knows only a part of the history.
+    const survival = this.survival();
+    const report = survival?.status === 'ready' ? survival.report : null;
     if (report && report.aliveLines > 0) {
       // The oldest cohort that still has lines alive at the tip — not just the
       // oldest cohort ever observed (whose lines may all have since died).

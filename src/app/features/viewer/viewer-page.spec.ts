@@ -729,6 +729,8 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       expect(text).toContain('not fully loaded'); // the warning pill
       expect(text).toContain('README.md'); // the tree is back and explorable
+      // The address names what is shown, so the other branch can be picked again.
+      expect(router.url).toBe('/r/acme/rocket');
     });
   });
 

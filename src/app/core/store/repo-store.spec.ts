@@ -544,6 +544,29 @@ describe('RepoStore', () => {
     expect(store.phase()).toBe('ready');
   });
 
+  it('keeps a commit that arrives late out of the next repository', async () => {
+    const late = deferred<CommitInfo>();
+    provider.commitResult = () => late.promise;
+    await store.loadRepo(slug);
+    const diff = store.loadDiff('README.md', 'c1');
+    await store.loadRepo({ ...slug, repo: 'other' });
+    late.resolve(commit('c1'));
+    await diff;
+
+    await store.openFile('README.md', 'c1');
+    expect(store.viewAtCommit()).toBeNull();
+  });
+
+  it('asks for a file that is missing from a truncated listing', async () => {
+    provider.treeResult = () => Promise.resolve({ entries, truncated: true });
+    await store.loadRepo(slug);
+
+    await store.openFile('z/last.ts');
+
+    expect(provider.fileAtRefCalls).toEqual([{ path: 'z/last.ts', ref: 'main' }]);
+    expect(store.selectedFile()?.status).toBe('ready');
+  });
+
   it('opens a file and caches its content per path', async () => {
     await store.loadRepo(slug);
 
@@ -3039,6 +3062,36 @@ describe('RepoStore', () => {
       expect(state?.incomplete).toBeUndefined();
     });
 
+    it('keeps the finished overview when "Load all" does not get anywhere', async () => {
+      provider.listCommitsResult = pagedCommits(
+        Array.from({ length: 80 }, (_, i) => commit(`a${i}`)),
+      );
+      provider.commitFilesResult = () =>
+        Promise.resolve([{ path: 'src/app.ts', status: 'modified' }]);
+      await store.computeCoChange();
+      const { hotspots } = store.coChange()!;
+
+      provider.listCommitsResult = () =>
+        Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+      await store.computeCoChange({ all: true });
+
+      const state = store.coChange()!;
+      expect(state).toMatchObject({ status: 'ready', incomplete: 'limit reached', hotspots });
+      expect(state.history.scope).toMatchObject({ commits: 75, limit: 75 });
+    });
+
+    it('counts files that are missing from a truncated listing as knowledge', async () => {
+      provider.treeResult = () => Promise.resolve({ entries, truncated: true });
+      await store.loadRepo(slug, 'dev');
+      provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
+      provider.commitFilesResult = () =>
+        Promise.resolve([{ path: 'z/last.ts', status: 'modified' }]);
+
+      await store.computeCoChange();
+
+      expect(store.coChange()!.knowledge.files.map((file) => file.path)).toEqual(['z/last.ts']);
+    });
+
     it('reports a walk complete when history is exhausted exactly at the cap', async () => {
       // 75 commits (= CO_CHANGE_COMMIT_CAP) in total: the walk's final page
       // comes back short, marking the end of history, so the result must not
@@ -3458,6 +3511,26 @@ describe('RepoStore', () => {
         expect(provider.fileCalls).toEqual(['.mailmap']); // once, although everything needs it
       });
 
+      it('asks again for the .mailmap when it could not be read', async () => {
+        const mailmap: TreeEntry = { path: '.mailmap', name: '.mailmap', kind: 'file', sha: 'mm' };
+        provider.treeResult = () =>
+          Promise.resolve({ entries: [...entries, mailmap], truncated: false });
+        await store.loadRepo({ ...slug, repo: 'mapped' });
+        provider.listCommitsResult = () =>
+          Promise.resolve([by('c2', 'timon', 'timon@x.io'), by('c1', 'tsharp', 'tsharp@old.io')]);
+        provider.commitFilesResult = changing({ c2: ['README.md'], c1: ['README.md'] });
+        const text = 'Timon Krebs <timon@x.io> <tsharp@old.io>\n';
+
+        const answer = provider.fileResult;
+        provider.fileResult = () => Promise.reject(new RepoProviderError('offline', 'network'));
+        await store.computeCoChange();
+        expect(names()).toHaveLength(2);
+
+        provider.fileResult = async (entry) => ({ ...(await answer(entry)), text }) as RepoFile;
+        await store.computeCoChange();
+        expect(names()).toEqual(['Timon Krebs']);
+      });
+
       it('goes by the whole log of a local repository, however little is analysed', async () => {
         provider.id = 'local';
         await store.loadRepo({ ...slug, provider: 'local' });
@@ -3479,6 +3552,28 @@ describe('RepoStore', () => {
         store.clearCoChange();
         await store.computeCoChange();
         expect(provider.listCommitsCalls).toHaveLength(1); // the log is read for them once
+      });
+
+      it('asks again for the whole log of a local repository when that failed', async () => {
+        provider.id = 'local';
+        await store.loadRepo({ ...slug, provider: 'local' });
+        // The walk itself lists the first 100 only.
+        const recent = Array.from({ length: 100 }, (_, i) =>
+          i % 2 ? by(`c${i}`, 'Timon', 'new@x.io') : by(`c${i}`, 'tsharp', 'old@x.io'),
+        );
+        const older = Array.from({ length: 5 }, (_, i) => by(`o${i}`, 'Timon', 'old@x.io'));
+        const list = pagedCommits([...recent, ...older]);
+        provider.listCommitsResult = () =>
+          provider.listCommitsCalls.length === 1
+            ? Promise.reject(new RepoProviderError('unreadable', 'unknown'))
+            : list();
+        provider.commitFilesResult = () =>
+          Promise.resolve([{ path: 'README.md', status: 'modified' }]);
+
+        await store.computeCoChange();
+        expect(names()).toHaveLength(2);
+        await store.computeCoChange();
+        expect(names()).toEqual(['Timon']);
       });
 
       it('spends no requests on telling the people of a hosted repository apart', async () => {

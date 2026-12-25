@@ -709,6 +709,9 @@ export class RepoStore {
   /** Ref shown in the viewer: the requested one, or the default branch. */
   readonly ref = computed(() => this._requestedRef() ?? this._metadata()?.defaultBranch ?? null);
 
+  /** The branch, tag or commit that was asked for; null for the default branch. */
+  readonly requestedRef = this._requestedRef.asReadonly();
+
   /**
    * True when the active provider reads the whole repository from a local
    * object database (the local folder reader) rather than a paged remote API.
@@ -2329,6 +2332,7 @@ export class RepoStore {
               const analyses = await this.analysis.run({
                 history,
                 sizes: this.fileSizes(),
+                truncated: this._truncated(),
                 minSupport,
               });
               if (!live()) return;
@@ -2357,6 +2361,7 @@ export class RepoStore {
 
     // A synchronous first frame so the view shows progress immediately; the
     // heavy aggregation streams in off-thread.
+    const previous = sink();
     sink.set({
       status: 'computing',
       history: buildHistory(walk(), this.historyContext()),
@@ -2423,6 +2428,15 @@ export class RepoStore {
     } catch (error) {
       if (!live()) return; // a cleared/superseded walk must not resurrect state
       const message = toRepoProviderError(error).message;
+      // "Load all" that got nowhere leaves the overview it was meant to extend.
+      if (
+        commits.length === 0 &&
+        previous?.status === 'ready' &&
+        previous.history.scope.focus === focus
+      ) {
+        sink.set({ ...previous, incomplete: message });
+        return;
+      }
       // Blocked mid-walk but results were already gathered: publish them as a
       // partial (ready) state with the reason, so the panel stays explorable
       // instead of replacing every collected metric with a blocking error.
@@ -3688,11 +3702,13 @@ export class RepoStore {
     }
     const provider = this.registry.byId(slug.provider);
 
+    // A file missing from a truncated listing may well be there.
+    const entry = this.entriesByPath().get(path);
+    const ref = at ?? (!entry && this._truncated() ? this.ref() : null);
     let fetcher: () => Promise<RepoFile>;
-    if (at) {
-      fetcher = () => provider.getFileAtRef(slug, path, at);
+    if (ref) {
+      fetcher = () => provider.getFileAtRef(slug, path, ref);
     } else {
-      const entry = this.entriesByPath().get(path);
       if (!entry || entry.kind !== 'file') {
         const state: FileState = {
           status: 'error',
@@ -3728,8 +3744,9 @@ export class RepoStore {
     // without parents could be a root commit or just unfilled — fetch the
     // full commit once to disambiguate.
     if (cached && cached.parentShas.length > 0) return cached;
+    const seq = this.loadSeq;
     const commit = await this.registry.byId(slug.provider).getCommit(slug, sha);
-    this.cacheCommits([commit]);
+    if (seq === this.loadSeq) this.cacheCommits([commit]);
     return commit;
   }
 
@@ -3742,8 +3759,9 @@ export class RepoStore {
   }
 
   /**
-   * Reads what tells people apart beyond the commits at hand, at most once per
-   * load. Best effort: without it, the commits seen so far have to do.
+   * Reads what tells people apart beyond the commits at hand, once per load.
+   * Best effort: without it, the commits seen so far have to do until the next
+   * analysis asks again.
    */
   private loadPeople(): Promise<void> {
     this.peopleRead ??= Promise.all([this.readMailmap(), this.readLocalAuthors()]).then(() => {});
@@ -3755,7 +3773,9 @@ export class RepoStore {
     if (this.entriesByPath().get('.mailmap')?.kind !== 'file') return;
     const seq = this.loadSeq;
     const state = await this.ensureFile('.mailmap', null);
-    if (seq !== this.loadSeq || state.status !== 'ready' || state.file.kind !== 'text') return;
+    if (seq !== this.loadSeq) return;
+    if (state.status === 'error') this.peopleRead = null;
+    if (state.status !== 'ready' || state.file.kind !== 'text') return;
     this._mailmap.set(Mailmap.parse(state.file.text));
     this.renewPeople();
   }
@@ -3777,6 +3797,7 @@ export class RepoStore {
       if (seq === this.loadSeq) this.cacheCommits(commits);
     } catch {
       // Whatever is about to read the history itself reports what is wrong with it.
+      if (seq === this.loadSeq) this.peopleRead = null;
     }
   }
 

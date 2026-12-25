@@ -1017,6 +1017,19 @@ describe('InsightsView', () => {
       expect(text()).toContain('2020'); // the oldest cohort with live lines…
       expect(text()).not.toContain('2019'); // …not the fully-dead 2019 cohort
     });
+
+    it.each(['reading', 'computing', 'error'] as const)(
+      'does not call code the oldest while the Age walk is in status "%s"',
+      async (status) => {
+        await setState(PUNCH);
+        fixture.componentRef.setInput('survival', { ...SURVIVAL, status });
+        await fixture.whenStable();
+        button('Git Wrapped')!.click();
+        await fixture.whenStable();
+        expect(text()).toContain('Busiest day');
+        expect(text()).not.toContain('Oldest code alive');
+      },
+    );
   });
 
   describe('Surprising couplings', () => {
@@ -1110,6 +1123,8 @@ describe('InsightsView', () => {
 
       await setState({ ...CAPPED, status: 'computing' });
       expect(button('Load all')).toBeUndefined();
+      await setState({ ...CAPPED, incomplete: 'limit reached' }); // "Load all" got nowhere
+      expect(button('Load all')).toBeDefined();
       await setState(OVERVIEW); // read to the end within the limit
       expect(button('Load all')).toBeUndefined();
     });
