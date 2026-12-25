@@ -54,6 +54,14 @@ export interface GitProvider {
    */
   resolveRefPath?(slug: RepoSlug, refAndPath: string): Promise<RefResolution | null>;
 
+  /**
+   * What `slug` is read from, where that can change under the same name: a local
+   * folder that was picked or connected again. The object is only an identity —
+   * a different one means that whatever was loaded before is out of date. Null
+   * while nothing is connected.
+   */
+  sourceOf?(slug: RepoSlug): object | null;
+
   getMetadata(slug: RepoSlug): Promise<RepoMetadata>;
 
   /**

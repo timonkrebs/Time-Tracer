@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 
-import { ProviderRegistry, RepoWebLinks } from '../git/git-provider';
+import { GitProvider, ProviderRegistry, RepoWebLinks } from '../git/git-provider';
 import { normalizeInstanceHost } from '../git/host-url';
 import { AnalysisRunner } from './analysis-runner';
 import {
@@ -470,6 +470,8 @@ export class RepoStore {
   private readonly analysis = inject(AnalysisRunner);
 
   private loadSeq = 0;
+  /** What the repository at hand was read from (see {@link GitProvider.sourceOf}). */
+  private source: object | null | undefined;
   /**
    * A self-hosted instance host that failed validation and was stripped from the
    * stored slug, kept so {@link retry} can re-submit (and re-reject) it instead
@@ -859,14 +861,15 @@ export class RepoStore {
     if (
       !invalidHost &&
       !options?.force &&
-      this.isCurrentTarget(slug, ref) &&
+      this.isSameRepo(slug) &&
+      (this._requestedRef() ?? null) === ref &&
       this._phase() !== 'error'
     ) {
       return;
     }
 
     const seq = ++this.loadSeq;
-    const sameRepo = this.isSameRepo(this._slug(), slug);
+    const sameRepo = this.isSameRepo(slug);
     this._slug.set(slug);
     this._requestedRef.set(ref);
     // Switching to a different repository clears its predecessor's tree/metadata
@@ -920,6 +923,7 @@ export class RepoStore {
         );
       }
       const provider = this.registry.byId(slug.provider);
+      this.source = provider.sourceOf?.(slug);
       const metadata = await provider.getMetadata(slug);
       if (seq !== this.loadSeq) return;
       this._metadata.set(metadata);
@@ -3813,7 +3817,8 @@ export class RepoStore {
     );
   }
 
-  private isCurrentTarget(slug: RepoSlug, ref: string | null): boolean {
+  /** Whether `slug` is the repository at hand, still read from the same source. */
+  private isSameRepo(slug: RepoSlug): boolean {
     const current = this._slug();
     return (
       !!current &&
@@ -3821,18 +3826,7 @@ export class RepoStore {
       sameHost(current.host, slug.host) &&
       current.owner.toLowerCase() === slug.owner.toLowerCase() &&
       current.repo.toLowerCase() === slug.repo.toLowerCase() &&
-      (this._requestedRef() ?? null) === ref
-    );
-  }
-
-  /** Same repository (provider/host/owner/repo), regardless of the ref being loaded. */
-  private isSameRepo(current: RepoSlug | null, slug: RepoSlug): boolean {
-    return (
-      !!current &&
-      current.provider === slug.provider &&
-      (current.host ?? null) === (slug.host ?? null) &&
-      current.owner.toLowerCase() === slug.owner.toLowerCase() &&
-      current.repo.toLowerCase() === slug.repo.toLowerCase()
+      this.registry.byId(slug.provider).sourceOf?.(slug) === this.source
     );
   }
 

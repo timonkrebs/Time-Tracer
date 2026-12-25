@@ -23,13 +23,16 @@ export function supportsLocalRepos(): boolean {
 
 /**
  * Registry of locally opened repositories: maps a repo name to the fs the
- * git provider reads from. Directory handles are persisted in IndexedDB
- * (they survive reloads), but re-reading after a reload needs the user to
- * re-grant permission — `reconnect` does that from a user gesture.
+ * git provider reads from. A name stands for one folder and never moves to
+ * another. Directory handles are persisted in IndexedDB (they survive
+ * reloads), but re-reading after a reload needs the user to re-grant
+ * permission — `reconnect` does that from a user gesture.
  */
 @Injectable({ providedIn: 'root' })
 export class LocalRepos {
   private readonly fsByName = new Map<string, FsLike>();
+  /** The folders known by name, see {@link handleFor}. */
+  private readonly handles = new Map<string, FileSystemDirectoryHandle>();
 
   /** Registers an fs directly — the local provider reads through this. */
   register(name: string, fs: FsLike): void {
@@ -52,8 +55,9 @@ export class LocalRepos {
   }
 
   /**
-   * Opens the directory picker and registers the chosen repository.
-   * Resolves with the repo name, or null when the user cancelled.
+   * Opens the directory picker and registers the chosen repository, to be read
+   * afresh even if it was open before. Resolves with the name it goes by (see
+   * {@link nameFor}), or null when the user cancelled.
    * Rejects when the folder does not contain a `.git` directory.
    */
   async pick(): Promise<string | null> {
@@ -73,14 +77,24 @@ export class LocalRepos {
     } catch {
       throw new Error(`"${handle.name}" does not look like a git repository (no .git folder).`);
     }
-    this.fsByName.set(handle.name, createFsaFs(handle));
-    void this.persistHandle(handle.name, handle);
-    return handle.name;
+    const name = await this.nameFor(handle);
+    this.handles.set(name, handle);
+    this.fsByName.set(name, createFsaFs(handle));
+    void this.persistHandle(name, handle);
+    return name;
   }
 
-  /** Handles already read back from IndexedDB, so `reconnect` from a user
-   * gesture doesn't spend its transient activation awaiting the database. */
-  private readonly handleCache = new Map<string, FileSystemDirectoryHandle | null>();
+  /**
+   * The name a folder goes by in the URL and in the recent list: its own, or
+   * numbered (`app (2)`) when that already stands for a different folder.
+   */
+  private async nameFor(handle: FileSystemDirectoryHandle): Promise<string> {
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? handle.name : `${handle.name} (${n})`;
+      const known = await this.handleFor(name);
+      if (!known || (await known.isSameEntry(handle))) return name;
+    }
+  }
 
   /**
    * Reads the persisted handle into memory ahead of a `reconnect`, so the
@@ -88,18 +102,16 @@ export class LocalRepos {
    * Resolves true when a handle exists.
    */
   async preload(name: string): Promise<boolean> {
-    const handle = await this.loadHandle(name);
-    this.handleCache.set(name, handle);
-    return handle !== null;
+    return (await this.handleFor(name)) !== null;
   }
 
   /**
-   * Restores a persisted handle after a reload and re-requests permission.
-   * Must be called from a user gesture. Resolves true when reading works.
+   * Connects a known folder: after a page reload, re-requesting permission, or
+   * once more, to read it afresh. Must be called from a user gesture. Resolves
+   * true when reading works.
    */
   async reconnect(name: string): Promise<boolean> {
-    const handle = (this.handleCache.get(name) ??
-      (await this.loadHandle(name))) as PermissionedHandle | null;
+    const handle: PermissionedHandle | null = await this.handleFor(name);
     if (!handle) return false;
     const query = await handle.queryPermission?.({ mode: 'read' });
     if (query !== 'granted') {
@@ -110,9 +122,20 @@ export class LocalRepos {
     return true;
   }
 
-  /** Whether a handle for `name` is persisted (reconnect could work). */
+  /** Whether there is a handle for `name` (reconnect could work). */
   async hasStoredHandle(name: string): Promise<boolean> {
-    return (await this.loadHandle(name)) !== null;
+    return (await this.handleFor(name)) !== null;
+  }
+
+  /**
+   * The folder called `name`, as picked in this session or as stored. Kept in
+   * memory, so `reconnect` from a user gesture doesn't spend its transient
+   * activation awaiting the database.
+   */
+  private async handleFor(name: string): Promise<FileSystemDirectoryHandle | null> {
+    const handle = this.handles.get(name) ?? (await this.loadHandle(name));
+    if (handle) this.handles.set(name, handle);
+    return handle;
   }
 
   private async persistHandle(name: string, handle: FileSystemDirectoryHandle): Promise<void> {

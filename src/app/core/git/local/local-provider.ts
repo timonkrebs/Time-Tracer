@@ -219,6 +219,10 @@ export class LocalGitProvider implements GitProvider {
     return this.repos.fsFor(slug.repo);
   }
 
+  sourceOf(slug: RepoSlug): object | null {
+    return this.repos.isConnected(slug.repo) ? this.fs(slug) : null;
+  }
+
   async getMetadata(slug: RepoSlug): Promise<RepoMetadata> {
     const fs = this.fs(slug);
     try {

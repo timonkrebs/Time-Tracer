@@ -86,6 +86,11 @@ class FakeProvider implements GitProvider {
   lastChange?: GitProvider['lastChange'];
   commitResult: (sha: string) => Promise<CommitInfo> = (sha) => Promise.resolve(commit(sha));
 
+  source: object | null = null;
+  sourceOf(): object | null {
+    return this.source;
+  }
+
   canHandle(): boolean {
     return true;
   }
@@ -331,6 +336,34 @@ describe('RepoStore', () => {
     await store.loadRepo({ ...slug, owner: 'ACME' });
 
     expect(provider.metadataCalls).toBe(1);
+  });
+
+  describe('a source that changes under the same name (a local folder picked again)', () => {
+    it('loads the repository anew instead of showing the previous tree', async () => {
+      provider.source = { folder: 'first' };
+      await store.loadRepo(slug);
+      await store.loadBranches();
+      provider.source = { folder: 'second' };
+      provider.treeResult = () =>
+        Promise.resolve({
+          entries: [{ path: 'new.txt', name: 'new.txt', kind: 'file', sha: 'n1', size: 1 }],
+          truncated: false,
+        });
+
+      const loading = store.loadRepo(slug);
+      expect(store.tree()).toEqual([]); // nothing of the other folder in between
+      await loading;
+
+      expect(store.tree().map((node) => node.path)).toEqual(['new.txt']);
+      expect(store.branches()).toBeNull();
+    });
+
+    it('stays on the loaded repository while the source is the same', async () => {
+      provider.source = { folder: 'only' };
+      await store.loadRepo(slug);
+      await store.loadRepo(slug);
+      expect(provider.metadataCalls).toBe(1);
+    });
   });
 
   it('dedupes a concurrent load whose host differs only by a trailing slash', async () => {

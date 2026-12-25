@@ -212,6 +212,29 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
               (refSelect)="onRefSelect($event)"
             />
           }
+          @if (provider() === 'local' && store.phase() === 'ready') {
+            <button
+              type="button"
+              class="shrink-0 rounded p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              (click)="reconnectLocal()"
+              aria-label="Reload folder"
+              title="Read the folder again, to see the commits made since it was opened"
+            >
+              <svg
+                class="size-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8" />
+                <path d="M21 3v5h-5" />
+              </svg>
+            </button>
+          }
         </div>
 
         <span class="flex-1"></span>
@@ -1757,19 +1780,19 @@ export class ViewerPage {
     this.goToCommit(idx === 0 ? null : this.store.history()[idx - 1].sha);
   }
 
-  /** Re-grants read permission to a persisted local folder (user gesture). */
+  /**
+   * Re-grants read permission to a persisted local folder (user gesture) and
+   * reads it afresh. The URL brings back the file, commit and view.
+   */
   protected async reconnectLocal(): Promise<void> {
     const name = this.repo();
-    try {
-      const ok = await this.localRepos.reconnect(name);
-      if (ok) {
-        this.store.retry();
-      } else if (!(await this.localRepos.hasStoredHandle(name))) {
-        void this.router.navigate(['/']);
-      }
-    } catch {
-      void this.router.navigate(['/']);
-    }
+    const ok = await this.localRepos.reconnect(name).catch(() => null);
+    const canAskAgain = ok === false && (await this.localRepos.hasStoredHandle(name));
+    // The permission prompt leaves time to move on to another repository.
+    const shown = this.store.slug();
+    if (shown?.provider !== 'local' || shown.repo !== name) return;
+    if (ok) this.store.retry();
+    else if (!canAskAgain) void this.router.navigate(['/']);
   }
 
   protected toggleHistory(): void {

@@ -10,6 +10,7 @@ import { FsLike } from '../../core/git/local/fsa-fs';
 import { LocalGitProvider } from '../../core/git/local/local-provider';
 import { LocalRepos } from '../../core/git/local/local-repos';
 import { createMemFs } from '../../core/git/local/mem-fs';
+import { RepoStore } from '../../core/store/repo-store';
 import { routes as appRoutes } from '../../app.routes';
 import { ViewerPage } from './viewer-page';
 
@@ -1801,6 +1802,66 @@ describe('ViewerPage · local repository', () => {
     });
     TestBed.inject(LocalRepos).register('demo', fs);
     harness = await RouterTestingHarness.create();
+  });
+
+  it('reads the folder again on demand, keeping the open file', async () => {
+    await harness.navigateByUrl('/local/demo?path=readme.md');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('hello world');
+      expect(text).toContain('1 file · 0 folders');
+    });
+
+    // Two files are committed in the terminal meanwhile…
+    await fs.promises.writeFile('/readme.md', 'hello again\n');
+    await fs.promises.writeFile('/new.md', 'new\n');
+    await git.add({ fs, dir: '/', filepath: ['readme.md', 'new.md'] });
+    const author = { name: 'Bob', email: 'bob@example.com' };
+    await git.commit({ fs, dir: '/', message: 'second', author });
+    // …and reconnecting opens the folder with nothing cached.
+    const repos = TestBed.inject(LocalRepos);
+    vi.spyOn(repos, 'reconnect').mockImplementation(async (name) => {
+      repos.register(name, { promises: fs.promises });
+      return true;
+    });
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[aria-label="Reload folder"]')!
+      .click();
+
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('2 files · 0 folders');
+      expect(text).toContain('hello again');
+    });
+    expect(TestBed.inject(Router).url).toBe('/local/demo?path=readme.md');
+  });
+
+  it('offers to reconnect a folder after the page was reloaded', async () => {
+    await harness.navigateByUrl('/local/gone?path=readme.md');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Reconnect folder'));
+  });
+
+  it.each([true, false])('drops a late answer to the prompt (granted: %s)', async (granted) => {
+    const repos = TestBed.inject(LocalRepos);
+    repos.register('other', fs);
+    let answer!: (granted: boolean) => void;
+    vi.spyOn(repos, 'reconnect').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await harness.navigateByUrl('/local/gone');
+    await vi.waitFor(async () => {
+      expect(await textOnScreen()).toContain('Reconnect folder');
+    });
+    [...harness.routeNativeElement!.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes('Reconnect folder'))!
+      .click();
+
+    await harness.navigateByUrl('/local/other');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('1 file'));
+    const retry = vi.spyOn(TestBed.inject(RepoStore), 'retry');
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    answer(granted);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(retry).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('auto-displays the folder chart when the repo is read from local data', async () => {
