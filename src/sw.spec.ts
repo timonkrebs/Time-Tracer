@@ -55,7 +55,10 @@ describe('service worker', () => {
   let kept: Record<string, string>;
   let online: boolean;
   let failing: (path: string) => boolean;
+  /** Addresses that the host sends on to another one. */
+  let moved: Record<string, string>;
   let requests: string[];
+  let tabs: number;
   let caches: Map<string, FakeCache>;
   let listeners: Record<string, (event: unknown) => void>;
 
@@ -80,6 +83,10 @@ describe('service worker', () => {
     if (pathname in kept && !init.cache) return answer(kept[pathname], pathname);
     if (!online || failing(pathname)) throw new TypeError('Failed to fetch');
     requests.push(`${init.method ?? 'GET'} ${pathname}`);
+    if (pathname in moved) {
+      if (init.redirect === 'manual') return new Response('', { status: 302 });
+      return browserFetch(moved[pathname], init);
+    }
     const path = pathname in site ? pathname : '/index.html';
     return path in site ? answer(site[path], path) : new Response('gone', { status: 404 });
   }
@@ -99,20 +106,33 @@ describe('service worker', () => {
     return response;
   }
 
-  const get = (path: string, mode = 'no-cors'): Promise<Response | undefined> =>
-    dispatch('fetch', { request: { url: ORIGIN + path, method: 'GET', mode } });
-  const open = (path: string): Promise<Response | undefined> => get(path, 'navigate');
+  const get = (path: string): Promise<Response | undefined> =>
+    dispatch('fetch', { request: { url: ORIGIN + path, method: 'GET', mode: 'no-cors' } });
+  const open = (path: string, tab = ''): Promise<Response | undefined> =>
+    dispatch('fetch', {
+      request: { url: ORIGIN + path, method: 'GET', mode: 'navigate' },
+      resultingClientId: tab,
+    });
   const text = async (response: Promise<Response | undefined>): Promise<string> =>
     (await (await response)?.text()) ?? 'nothing';
+  const filesOf = (id: string): string[] =>
+    [`main-${id}.js`, `chunk-${id}.js`, `styles-${id}.css`, `route-${id}.js`].map(
+      (name) => `/${name}`,
+    );
+  /** What an app that has started tells the worker (see `keepForOffline`). */
+  const report = (id: string, tab = ''): Promise<unknown> =>
+    dispatch('message', { source: { id: tab }, data: filesOf(id).map((path) => ORIGIN + path) });
   /**
    * Loads the app as a browser does: the shell, the files it names, then the
    * chunk of the route. Returns the build that starts, if one does.
    */
   async function start(): Promise<string> {
-    const id = /main-(\w+)\.js/.exec(await text(open('/r/acme/rocket')))?.[1] ?? '';
-    const names = [`main-${id}.js`, `chunk-${id}.js`, `styles-${id}.css`, `route-${id}.js`];
-    const files = await Promise.all(names.map((name) => text(get(`/${name}`)).catch(() => '')));
-    return id && files.every((file) => file.endsWith(`of ${id}`)) ? id : 'nothing';
+    const tab = `tab-${++tabs}`;
+    const id = /main-(\w+)\.js/.exec(await text(open('/r/acme/rocket', tab)))?.[1] ?? '';
+    const files = await Promise.all(filesOf(id).map((path) => text(get(path)).catch(() => '')));
+    if (!id || !files.every((file) => file.endsWith(`of ${id}`))) return 'nothing';
+    await report(id, tab);
+    return id;
   }
   const cached = (): string[] =>
     [...caches.values()].flatMap((cache) =>
@@ -147,10 +167,38 @@ describe('service worker', () => {
     kept = {};
     online = true;
     failing = () => false;
+    moved = {};
     requests = [];
+    tabs = 0;
     caches = new Map();
     await startWorker();
     expect(await start()).toBe('A');
+  });
+
+  describe('on the first visit', () => {
+    beforeEach(async () => {
+      caches = new Map();
+      await startWorker();
+    });
+
+    it('keeps the app that was loaded without it', async () => {
+      await report('A');
+      online = false;
+      expect(await start()).toBe('A');
+    });
+
+    it('keeps no other answer in place of the page', async () => {
+      delete site['/index.html'];
+      await report('A');
+      expect(cached()).toContain('/main-A.js');
+      expect(cached()).not.toContain('/index.html');
+    });
+
+    it('keeps no page whose files it did not get', async () => {
+      failing = (path) => path === '/route-A.js';
+      await report('A');
+      expect(cached()).not.toContain('/index.html');
+    });
   });
 
   it('starts the app offline, whatever address is opened', async () => {
@@ -188,6 +236,33 @@ describe('service worker', () => {
     expect(await start()).toBe('B');
   });
 
+  it('starts the build before offline while the new one has not arrived', async () => {
+    site = build('B');
+    failing = (path) => path.includes('-B.');
+    expect(await start()).toBe('nothing');
+    online = false;
+    expect(await start()).toBe('A');
+  });
+
+  it('does not go back to a build whose files are gone', async () => {
+    await open('/', 'slow');
+    site = build('B');
+    expect(await start()).toBe('B');
+    await report('A', 'slow');
+    online = false;
+    expect(await start()).toBe('B');
+  });
+
+  it('keeps a build complete although the next one is out before it has started', async () => {
+    site = build('B');
+    await open('/', 'slow');
+    for (const path of filesOf('B')) await get(path);
+    site = build('C');
+    await report('B', 'slow');
+    online = false;
+    expect(await start()).toBe('B');
+  });
+
   it('opens the new build for "Back" and restored tabs, too', async () => {
     kept = { '/r/acme/rocket': site['/index.html'] };
     site = build('B');
@@ -217,7 +292,7 @@ describe('service worker', () => {
   it('keeps a file when the connection breaks off while it is looked for', async () => {
     site = build('B');
     failing = (path) => path === '/route-A.js';
-    await open('/');
+    await start();
     expect(cached()).toContain('/route-A.js');
     expect(cached()).not.toContain('/chunk-A.js');
   });
@@ -228,6 +303,11 @@ describe('service worker', () => {
     await open('/');
     online = false;
     expect(await start()).toBe('A');
+  });
+
+  it('leaves redirects to the browser, which refuses a page that was redirected here', async () => {
+    moved['/old'] = '/r/acme/rocket';
+    expect((await open('/old'))?.status).toBe(302);
   });
 
   it('leaves other origins and its own script to the browser', () => {

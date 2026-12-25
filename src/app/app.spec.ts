@@ -1,9 +1,10 @@
 import { Location } from '@angular/common';
 import { Component, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { PreloadAllModules, PreloadingStrategy, Router, provideRouter } from '@angular/router';
 
 import { App } from './app';
+import { appConfig } from './app.config';
 
 @Component({ template: 'an open page' })
 class OpenPage {}
@@ -11,6 +12,11 @@ class OpenPage {}
 /** What the browser reports when the host no longer has the file of a page. */
 const gone = () =>
   Promise.reject(new TypeError('Failed to fetch dynamically imported module: chunk-OLD.js'));
+
+it('loads the other pages ahead, as a deploy may remove their files', () => {
+  TestBed.configureTestingModule({ providers: appConfig.providers });
+  expect(TestBed.inject(PreloadingStrategy)).toBeInstanceOf(PreloadAllModules);
+});
 
 describe('App', () => {
   const reload = vi.fn();
@@ -62,9 +68,10 @@ describe('App', () => {
     expect(fixture.nativeElement.textContent).toContain('an open page');
     expect(address()).toBe('/open');
 
-    reload.mockImplementation(() => expect(address()).toBe('/gone?path=a%20b.ts'));
+    let reloaded = '';
+    reload.mockImplementation(() => (reloaded = address()));
     message()!.querySelector('button')!.click();
-    expect(reload).toHaveBeenCalledOnce();
+    expect(reloaded).toBe('/gone?path=a%20b.ts');
   });
 
   it('keeps the address when the first page could not be loaded', async () => {
