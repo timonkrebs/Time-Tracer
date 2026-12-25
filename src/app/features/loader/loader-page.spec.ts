@@ -266,21 +266,54 @@ describe('LoaderPage', () => {
     expect(tokens.tokenFor('github')).toBe('ghp_stored');
   });
 
-  it('stores the token of a self-hosted instance under its origin once it is typed', async () => {
-    const element = fixture.nativeElement as HTMLElement;
-    Array.from(element.querySelectorAll('button'))
-      .find((b) => (b.textContent ?? '').includes('Self-hosted'))!
-      .click();
-    await fixture.whenStable();
-    await type(element.querySelector<HTMLInputElement>('#custom-host')!, 'git.example.com');
+  describe('token of a self-hosted instance', () => {
+    const stored = (): string[] =>
+      Object.keys(localStorage).filter((key) => key.startsWith('time-tracer.token.'));
+    const field = (id: string): HTMLInputElement =>
+      fixture.nativeElement.querySelector(`#custom-${id}`);
 
-    const input = element.querySelector<HTMLInputElement>('#custom-token')!;
-    await type(input, 's', '');
-    expect(localStorage.getItem('time-tracer.token.https://git.example.com')).toBeNull();
+    beforeEach(async () => {
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find((b) => (b.textContent ?? '').includes('Self-hosted'))!
+        .click();
+      await fixture.whenStable();
+      // The address is corrected only after the token was entered.
+      await type(field('host'), 'git.example.co');
+      await type(field('token'), 'secret');
+      await commit(field('token'));
+      await type(field('host'), 'git.example.com');
+    });
 
-    await type(input, 'secret');
-    await commit(input);
-    expect(localStorage.getItem('time-tracer.token.https://git.example.com')).toBe('secret');
+    it('belongs to the address that is opened, and to no other', async () => {
+      expect(stored()).toEqual([]);
+      expect(field('token').value).toBe('secret');
+
+      await type(field('repo'), 'acme/rocket');
+      field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await fixture.whenStable();
+
+      expect(navigateSpy).toHaveBeenCalled();
+      expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
+    });
+
+    it('is kept when the repository is opened from the recent list instead', () => {
+      fixture.destroy();
+      expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
+      expect(TestBed.inject(AccessTokens).tokenFor('https://git.example.com')).toBe('secret');
+    });
+
+    it('is removed with the explicit Clear control', async () => {
+      TestBed.inject(AccessTokens).setToken('https://git.example.com', 'older');
+      await fixture.whenStable();
+      (fixture.nativeElement as HTMLElement)
+        .querySelector<HTMLButtonElement>('[aria-label="Clear instance token"]')!
+        .click();
+      await fixture.whenStable();
+
+      expect(field('token').value).toBe('');
+      fixture.destroy();
+      expect(stored()).toEqual([]);
+    });
   });
 
   it('never renders a stored token back into the field, yet keeps it usable', async () => {

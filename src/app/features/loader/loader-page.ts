@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { Router } from '@angular/router';
 
 import { AccessTokens, TokenProviderId, hostKey } from '../../core/git/access-tokens';
@@ -436,7 +443,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                       <button
                         type="button"
                         class="text-zinc-500 transition hover:text-zinc-300 hover:underline"
-                        (click)="clearToken(customTokenKey())"
+                        (click)="clearToken(customTokenKey()); customToken.set('')"
                         aria-label="Clear instance token"
                       >
                         Clear
@@ -456,8 +463,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [disabled]="!customHost().trim()"
-                  [value]="draftFor(customTokenKey())"
-                  (change)="saveCustomToken($event)"
+                  [value]="customToken()"
+                  (input)="onCustomTokenInput($event)"
                 />
               </div>
               @if (customError()) {
@@ -556,6 +563,7 @@ export class LoaderPage {
     for (const recent of this.recents.entries()) {
       if (recent.provider === 'local') void this.localRepos.preload(recent.repo);
     }
+    inject(DestroyRef).onDestroy(() => this.saveCustomToken());
   }
 
   protected readonly examples = EXAMPLES;
@@ -599,6 +607,11 @@ export class LoaderPage {
   protected readonly customFlavor = signal<CustomFlavor>('github');
   protected readonly customHost = signal('');
   protected readonly customRepo = signal('');
+  /**
+   * The token in the form. It is stored only when the page is left, for the
+   * address the form has then: that may be corrected after the token was entered.
+   */
+  protected readonly customToken = signal('');
   protected readonly customError = signal<string | null>(null);
   /** Token key the custom form reads/writes — the instance origin. */
   protected readonly customTokenKey = computed(() => {
@@ -697,6 +710,7 @@ export class LoaderPage {
       return;
     }
     this.customError.set(null);
+    this.saveCustomToken();
     await this.navigateTo(provider, parsed, 'custom');
   }
 
@@ -755,13 +769,14 @@ export class LoaderPage {
     this.customError.set(null);
   }
 
-  /** Persists the custom instance's token under its host key (write-only). */
-  protected saveCustomToken(event: Event): void {
-    const key = this.customTokenKey();
-    if (!key) return;
-    const value = (event.target as HTMLInputElement).value;
-    this.setDraft(key, value);
-    if (value.trim()) this.tokens.setToken(key, value);
+  protected onCustomTokenInput(event: Event): void {
+    this.customToken.set((event.target as HTMLInputElement).value);
+  }
+
+  /** Persists the token of the form under the host key of its instance (write-only). */
+  private saveCustomToken(): void {
+    if (!this.customToken().trim() || !normalizeInstanceHost(this.customHost())) return;
+    this.tokens.setToken(this.customTokenKey(), this.customToken());
   }
 
   /** Hostname of an instance origin, for compact display. */
