@@ -199,6 +199,23 @@ describe('service worker', () => {
       await report('A');
       expect(cached()).not.toContain('/index.html');
     });
+
+    it.each(['main', 'styles'])(
+      'keeps no page of the next build, which has other %s',
+      async (name) => {
+        site['/index.html'] = site['/index.html'].replace(`${name}-A`, `${name}-B`);
+        await report('A');
+        expect(cached()).toContain('/main-A.js');
+        expect(cached()).not.toContain('/index.html');
+      },
+    );
+
+    it('does not mind what others add to the page', async () => {
+      const added = '<script src="https://stats.example.com/count.js"></script></body>';
+      site['/index.html'] = site['/index.html'].replace('</body>', added);
+      await report('A');
+      expect(cached()).toContain('/index.html');
+    });
   });
 
   it('starts the app offline, whatever address is opened', async () => {
@@ -253,6 +270,27 @@ describe('service worker', () => {
     expect(await start()).toBe('B');
   });
 
+  it('keeps a complete build when tabs of two builds start at the same time', async () => {
+    await open('/', 'slow');
+    site = build('B');
+    await open('/', 'next');
+    for (const path of filesOf('B')) await get(path);
+    await Promise.all([report('B', 'next'), report('A', 'slow')]);
+    online = false;
+    expect(await start()).toBe('B');
+  });
+
+  it('goes on after a build that could not be kept', async () => {
+    site = build('B');
+    await open('/', 'next');
+    online = false;
+    await report('B', 'next'); // its files cannot be loaded
+    online = true;
+    expect(await start()).toBe('B');
+    online = false;
+    expect(await start()).toBe('B');
+  });
+
   it('keeps a build complete although the next one is out before it has started', async () => {
     site = build('B');
     await open('/', 'slow');
@@ -261,6 +299,17 @@ describe('service worker', () => {
     await report('B', 'slow');
     online = false;
     expect(await start()).toBe('B');
+  });
+
+  it('keeps the build before when a restart has made it forget the page of the tab', async () => {
+    site = build('B');
+    await open('/', 'slow');
+    for (const path of filesOf('B')) await get(path);
+    await startWorker();
+    site = build('C');
+    await report('B', 'slow');
+    online = false;
+    expect(await start()).toBe('A');
   });
 
   it('opens the new build for "Back" and restored tabs, too', async () => {

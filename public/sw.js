@@ -65,8 +65,12 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(staleWhileRevalidate(request));
 });
 
+// One after another: while the files of the build before are dropped, a tab that has it
+// would still find them, and put its page back.
+let keeping = Promise.resolve();
 self.addEventListener('message', (event) => {
-  event.waitUntil(keepBuild(event.source.id, event.data));
+  keeping = keeping.catch(() => {}).then(() => keepBuild(event.source.id, event.data));
+  event.waitUntil(keeping);
 });
 
 /** Navigations: fresh when online, the cached shell when offline (SPA fallback). */
@@ -94,9 +98,11 @@ async function keepBuild(tab, files) {
       async (file) => (await cache.match(file)) || keepFile(cache, file, await fetch(file)),
     ),
   );
+  // Nor does a worker know the page of a tab when it was stopped since. The host may
+  // have the one of the next build by now.
   const shell = opened.get(tab) || (await fetch('/'));
   opened.delete(tab);
-  if (!kept.every(Boolean) || !isShell(shell)) return;
+  if (!kept.every(Boolean) || !(await isShellOf(files, shell))) return;
 
   const previous = await cache.match(APP_SHELL);
   const isNewBuild = previous && (await previous.text()) !== (await shell.clone().text());
@@ -126,6 +132,15 @@ async function dropMissingFiles(cache, files) {
 /** The host answers an address it does not know with the shell, not with a 404. */
 function isShell(response) {
   return response.ok && (response.headers.get('content-type') || '').includes('text/html');
+}
+
+/** Whether a response is a shell of the app that these files are enough for. */
+async function isShellOf(files, response) {
+  const names = (await response.clone().text()).matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g);
+  const named = [...names]
+    .map(([, name]) => new URL(name, self.location.origin).href)
+    .filter((url) => url.startsWith(self.location.origin));
+  return named.length > 0 && named.every((url) => files.includes(url));
 }
 
 /** Static assets: serve cached immediately, refresh the cache in the background. */

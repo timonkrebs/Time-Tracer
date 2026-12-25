@@ -60,6 +60,20 @@ describe('keepForOffline', () => {
     expect(postMessage.mock.calls).toEqual([[files]]);
   });
 
+  it('waits for the stylesheet, which does not hold up the app', async () => {
+    const state = vi.spyOn(document, 'readyState', 'get').mockReturnValue('interactive');
+    loaded = [`${location.origin}/main.js`];
+    const done = keepForOffline(await start([{ path: '', component: Page }]), workers);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(postMessage).not.toHaveBeenCalled();
+
+    loaded.push(`${location.origin}/styles.css`);
+    state.mockReturnValue('complete');
+    window.dispatchEvent(new Event('load'));
+    await done;
+    expect(postMessage.mock.calls).toEqual([[loaded]]);
+  });
+
   it('names nothing while a page is missing, whether the first or another', async () => {
     await keepForOffline(await start([{ path: '', loadComponent: gone }]), workers);
     expect(postMessage).not.toHaveBeenCalled();

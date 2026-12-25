@@ -15,6 +15,11 @@ export async function keepForOffline(
   if (!router.navigated) return; // the first page could not be loaded
   await Promise.all(router.config.map((route) => route.loadComponent?.()));
 
+  // The stylesheet does not hold up the app, so it may still be on its way.
+  if (document.readyState !== 'complete') {
+    await new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
+  }
+
   await workers.register('sw.js');
   const files = performance
     .getEntriesByType('resource')
