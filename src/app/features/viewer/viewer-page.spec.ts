@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { Component, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
@@ -165,6 +165,9 @@ const pagedTextFor = (i: number): string =>
  * Integration tests of the full viewer pipeline: route → input binding →
  * store → provider (stubbed fetch) → rendered tree/file/history DOM.
  */
+@Component({ template: '' })
+class StartPage {}
+
 describe('ViewerPage (integration)', () => {
   let harness: RouterTestingHarness;
   let router: Router;
@@ -426,7 +429,10 @@ describe('ViewerPage (integration)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter(
-          [{ path: 'r/:owner/:repo', component: ViewerPage, data: { provider: 'github' } }],
+          [
+            { path: '', component: StartPage },
+            { path: 'r/:owner/:repo', component: ViewerPage, data: { provider: 'github' } },
+          ],
           withComponentInputBinding(),
         ),
         { provide: GIT_PROVIDERS, useExisting: GithubProvider, multi: true },
@@ -1052,6 +1058,68 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(() => expect(router.url).not.toContain('at='));
   });
 
+  /** Holds back the history listings that match, until the returned function is called. */
+  function holdHistory(matches: (url: URL) => boolean): () => void {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.searchParams.has('path') && matches(parsed)) await released;
+      return answer(url);
+    });
+    return release;
+  }
+
+  it('loads a history again together with the file it failed with', async () => {
+    const answer = fetch as (url: string) => Promise<Response>;
+    let down = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const needed = /blobs|commits/.test(new URL(url).pathname);
+      return down && needed ? new Response('{}', { status: 502 }) : answer(url);
+    });
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Try again'));
+
+    down = false;
+    clickButton('Try again');
+
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('# Rocket');
+      expect(text).toContain('Ada'); // the blame gutter needs the history
+    });
+  });
+
+  it('steps to the newest commit once the history has arrived', async () => {
+    const release = holdHistory(() => true);
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('# Rocket'));
+
+    press('ArrowLeft');
+    release();
+
+    await vi.waitFor(() => expect(router.url).toContain(`at=${NEW_SHA}`));
+  });
+
+  it('does not take a step whose page arrives after the reader has moved on', async () => {
+    const release = holdHistory((url) => url.searchParams.get('page') === '2');
+    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(29)}&view=file`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
+
+    press('ArrowLeft'); // has to wait for page 2
+    press('ArrowRight');
+    await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(28)}`));
+    release();
+
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('paged commit 30'); // page 2 is there
+      expect(text).not.toContain('Loading');
+    });
+    expect(router.url).toContain(`at=${pagedSha(28)}`);
+  });
+
   it('keeps the file-view shortcuts away from the hidden file in Insights and the Branch Explorer', async () => {
     for (const panel of ['insights=hotspots', 'graph=1']) {
       await harness.navigateByUrl(`/r/acme/rocket?path=README.md&${panel}`);
@@ -1199,6 +1267,34 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('# Rocket v0');
       expect(text).toContain('01.01.2026 Grace'); // blame gutter of the parent version
     });
+  });
+
+  it('leaves the history of another file alone when "Before" finds its version late', async () => {
+    const release = holdHistory((url) => url.searchParams.get('sha') === GAP_GHOST_SHA);
+    await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fgap.ts&at=${GAP_NEW_SHA}&view=diff`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('◂ Before'));
+
+    clickButton('◂ Before');
+    await harness.navigateByUrl('/r/acme/rocket?path=PAGED.md&blame=0');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(await textOnScreen()).toContain('Load all');
+    expect(router.url).toBe('/r/acme/rocket?path=PAGED.md&blame=0');
+  });
+
+  it('leaves the reader where they have gone while "Before" was looking', async () => {
+    const release = holdHistory((url) => url.searchParams.get('sha') === OLD_SHA);
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}&view=diff`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('@@ -1,1 +1,3 @@'));
+
+    clickButton('◂ Before');
+    await harness.navigateByUrl('/');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(router.url).toBe('/');
   });
 
   it('traces a hunk to only the commits that changed its lines', async () => {
@@ -1502,6 +1598,40 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       expect(text).toContain('nothing at parent'); // shown as introduced again
       expect(text).not.toContain('export const thrust = 0;');
+    });
+  });
+
+  it('keeps the loaded commits in view when older ones cannot be loaded', async () => {
+    const answer = fetch;
+    let down = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        down && new URL(url).searchParams.get('page') === '2'
+          ? new Response(JSON.stringify({ message: 'Server Error' }), { status: 500 })
+          : answer(url),
+      ),
+    );
+    await harness.navigateByUrl('/r/acme/rocket?path=PAGED.md');
+    await vi.waitFor(() => clickButton('History'));
+    await vi.waitFor(async () => {
+      expect(await textOnScreen()).toContain('paged commit 29');
+    });
+
+    clickButton('Load older commits');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('failed with status 500');
+      expect(text).toContain('paged commit 29'); // what is loaded stays
+      expect(text).not.toContain('paged commit 30');
+    });
+
+    down = false;
+    clickButton('Load older commits');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('paged commit 30');
+      expect(text).not.toContain('failed with status 500');
     });
   });
 

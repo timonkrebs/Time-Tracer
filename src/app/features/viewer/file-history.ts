@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 
 import { CommitInfo } from '../../core/models';
+import { HistoryStatus } from '../../core/store/history-loader';
 import {
-  HistoryStatus,
   HunkOriginCandidate,
   HunkOriginScope,
   HunkOriginState,
@@ -161,7 +161,7 @@ import { CopyButton } from './copy-button';
             </p>
           </div>
 
-          @if (t.status === 'error') {
+          @if (t.message) {
             <p class="px-3 py-2 text-xs leading-5 text-rose-400">{{ t.message }}</p>
           }
           @for (hit of t.hits; track hit.commit.sha + ':' + hit.path) {
@@ -324,18 +324,6 @@ import { CopyButton } from './copy-button';
                 }
               </div>
             }
-            @case ('error') {
-              <div class="flex flex-col items-start gap-2 px-3 py-3">
-                <p class="text-xs leading-5 text-rose-400">{{ error() }}</p>
-                <button
-                  type="button"
-                  class="rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
-                  (click)="retry.emit()"
-                >
-                  Try again
-                </button>
-              </div>
-            }
             @default {
               @if (commits().length === 0 && status() === 'ready') {
                 <p class="px-3 py-2 text-xs text-zinc-600">No commits found for this file.</p>
@@ -361,6 +349,9 @@ import { CopyButton } from './copy-button';
                   </span>
                 </button>
               }
+              @if (status() === 'error') {
+                <p class="px-3 pt-3 text-xs leading-5 text-rose-400">{{ error() }}</p>
+              }
               @if (status() === 'loading-more') {
                 <p class="px-3 py-2 text-center text-[11px] text-zinc-500">Loading…</p>
               } @else if (hasMore()) {
@@ -381,6 +372,14 @@ import { CopyButton } from './copy-button';
                     Load all
                   </button>
                 </div>
+              } @else if (status() === 'error') {
+                <button
+                  type="button"
+                  class="mx-3 my-2 rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
+                  (click)="retry.emit()"
+                >
+                  Try again
+                </button>
               } @else if (commits().length > 0) {
                 <div class="border-t border-zinc-800/50 px-3 py-2">
                   <p class="text-[11px] leading-4 text-zinc-600">

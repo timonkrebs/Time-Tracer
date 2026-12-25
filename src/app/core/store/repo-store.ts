@@ -64,6 +64,7 @@ import {
 } from '../util/survival';
 import { TeamGraph } from '../util/team-graph';
 import { ancestorsOf, buildTree } from '../util/tree';
+import { HistoryLoader, PathHistory } from './history-loader';
 import { RecentRepos } from './recent-repos';
 
 const HISTORY_PAGE_SIZE = 30;
@@ -142,9 +143,6 @@ const WALK_YIELD_EVERY = 16;
  * macrotask every few steps keeps the tab responsive.
  */
 const yieldToBrowser = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
-
-/** Lifecycle of the per-file commit history panel. */
-export type HistoryStatus = 'idle' | 'loading' | 'loading-more' | 'ready' | 'error';
 
 /** Async state of the repository's branch list (behind the branch selector). */
 export type BranchesState =
@@ -456,12 +454,6 @@ export interface SurvivalState {
   readonly message?: string;
 }
 
-interface HistorySnapshot {
-  commits: readonly CommitInfo[];
-  hasMore: boolean;
-  page: number;
-}
-
 /**
  * Single source of truth for the repository currently shown in the viewer:
  * load lifecycle, tree, expansion state, selection, per-file content cache,
@@ -531,8 +523,23 @@ export class RepoStore {
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
   private readonly blameRuns = new Map<string, Promise<void>>();
-  /** Loaded history per path, so re-selecting a file does not refetch. */
-  private readonly historyCache = new Map<string, HistorySnapshot>();
+  /** The commits that touched a path, for every path whose history was needed. */
+  private readonly histories = new HistoryLoader(
+    HISTORY_PAGE_SIZE,
+    (path, page) => {
+      const slug = this._slug()!;
+      return this.registry.byId(slug.provider).listCommits(slug, {
+        ref: this.ref() ?? undefined,
+        path,
+        perPage: HISTORY_PAGE_SIZE,
+        ...(page > 1 ? { page } : {}),
+      });
+    },
+    (path, commits) => {
+      this.cacheCommits(commits);
+      this.recordMetric(path);
+    },
+  );
   /** Full trees by commit sha, for rename-candidate searches. */
   private readonly treeCache = new Map<string, Promise<readonly TreeEntry[]>>();
   /** Rename-candidate search states keyed by path. */
@@ -543,12 +550,8 @@ export class RepoStore {
    */
   private readonly _fileMetrics = signal<ReadonlyMap<string, FileMetric>>(new Map());
 
+  /** The path whose history the panel shows; the steppers and the trace go by it, too. */
   private readonly _historyPath = signal<string | null>(null);
-  private readonly _history = signal<readonly CommitInfo[]>([]);
-  private readonly _historyStatus = signal<HistoryStatus>('idle');
-  private readonly _historyError = signal<string | null>(null);
-  private readonly _historyHasMore = signal(false);
-  private historyPage = 1;
 
   /** The Branch Explorer's commit graph, when opened. */
   private readonly _branchGraph = signal<BranchGraphState | null>(null);
@@ -667,10 +670,11 @@ export class RepoStore {
   readonly expandedDirs = this._expanded.asReadonly();
 
   readonly historyPath = this._historyPath.asReadonly();
-  readonly history = this._history.asReadonly();
-  readonly historyStatus = this._historyStatus.asReadonly();
-  readonly historyError = this._historyError.asReadonly();
-  readonly historyHasMore = this._historyHasMore.asReadonly();
+  private readonly shownHistory = computed(() => this.histories.of(this._historyPath()));
+  readonly history = computed(() => this.shownHistory().commits);
+  readonly historyStatus = computed(() => this.shownHistory().status);
+  readonly historyError = computed(() => this.shownHistory().error);
+  readonly historyHasMore = computed(() => this.shownHistory().hasMore);
   /** Branch Explorer graph; null until {@link loadBranchGraph} runs. */
   readonly branchGraph = this._branchGraph.asReadonly();
   /** Per-commit change sizes; null until {@link loadGraphSizes} runs. */
@@ -893,14 +897,14 @@ export class RepoStore {
     this._renames.set(new Map());
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
-    this.historyCache.clear();
+    this.histories.clear();
+    this._historyPath.set(null);
     this.commitFilesCache.clear();
     this.versionCommits.clear();
     this.departures.clear();
     this.generatedPaths.clear();
     this.inflight.clear();
     this._error.set(null);
-    this.resetHistory();
     this.clearLineTrace();
     this.clearFolderOwnership();
     this.clearCoChange();
@@ -1050,13 +1054,6 @@ export class RepoStore {
       if (seq !== this.loadSeq) return;
       const baseSha = commit.parentShas[0] ?? null;
 
-      const provider = this.registry.byId(slug.provider);
-      let changes: readonly CommitFileChange[] | null = null;
-      const commitFiles = async (): Promise<readonly CommitFileChange[]> => {
-        changes ??= await provider.getCommitFiles(slug, at);
-        return changes;
-      };
-
       // The base side defaults to this same path at the parent; `base`
       // overrides it to diff against a chosen predecessor candidate there.
       const baseFetchPath = base ?? path;
@@ -1070,15 +1067,15 @@ export class RepoStore {
 
       let headPath: string | null = currentState.status === 'ready' ? path : null;
       if (baseSha && currentState.status === 'error' && currentState.kind === 'not-found') {
-        const movedTo = (await commitFiles()).find((c) => c.previousPath === path);
+        const changes = await this.changedFiles(slug, at);
         if (seq !== this.loadSeq) return;
+        const movedTo = changes.find((c) => c.previousPath === path);
         if (movedTo) {
           currentState = await this.ensureFile(movedTo.path, at);
           if (seq !== this.loadSeq) return;
           headPath = currentState.status === 'ready' ? movedTo.path : null;
-        } else {
-          const removed = changes!.some((c) => c.path === path && c.status === 'removed');
-          if (removed) currentState = null;
+        } else if (changes.some((c) => c.path === path && c.status === 'removed')) {
+          currentState = null;
         }
       }
 
@@ -1198,12 +1195,11 @@ export class RepoStore {
       // arrive while we compute (e.g. "Load all" paging in parallel); a
       // truncated result should pick them up instead of staying stale.
       for (;;) {
-        const before = this.historyCache.get(path)?.commits.length ?? 0;
+        const before = this.histories.of(path).pages;
         await this.runBlame(key, path, atRef);
         const state = this._blames().get(key);
         if (!state || state.status !== 'ready' || !state.truncated) break;
-        const after = this.historyCache.get(path)?.commits.length ?? 0;
-        if (after <= before) break;
+        if (this.histories.of(path).pages <= before) break;
       }
     })().finally(() => {
       // A repository reload clears the map; never drop a newer run's entry.
@@ -1214,19 +1210,24 @@ export class RepoStore {
   }
 
   private canExtendBlame(path: string, state: BlameState): boolean {
-    return (this.historyCache.get(path)?.commits.length ?? 0) > state.processed;
+    const { commits, hasMore } = this.histories.of(path);
+    return commits.length > state.processed || !hasMore; // the last page can be empty
   }
 
   private async runBlame(key: string, path: string, at: string | null): Promise<void> {
     const seq = this.loadSeq;
-    const fail = (status: 'unavailable' | 'error', message: string): void =>
-      this.setBlameState(key, { status, lines: [], truncated: false, processed: 0, message });
+    const earlier = this._blames().get(key);
+    const fail = (status: 'unavailable' | 'error', message: string): void => {
+      // What is attributed stays right when the way further back is blocked.
+      const kept = status === 'error' && earlier?.status === 'ready' ? earlier : null;
+      const nothing = { status, lines: [], truncated: false, processed: 0 };
+      this.setBlameState(key, { ...(kept ?? nothing), message });
+    };
 
-    if (this._selectedPath() === path) await this.loadHistory(path);
     const historyState = await this.historyFor(path);
     if (seq !== this.loadSeq) return;
-    if (!historyState) {
-      fail('error', 'The file history could not be loaded.');
+    if (historyState.pages === 0) {
+      fail('error', historyState.error ?? 'The file history could not be loaded.');
       return;
     }
     const { commits: history, hasMore } = historyState;
@@ -1381,7 +1382,7 @@ export class RepoStore {
   private async runParentBlame(
     path: string,
     seq: number,
-    historyState: { readonly commits: readonly CommitInfo[]; readonly hasMore: boolean },
+    historyState: PathHistory,
     anchor: number,
     blamedLines: readonly string[],
     blame: {
@@ -1495,7 +1496,7 @@ export class RepoStore {
     const cached = this.versionCommits.get(key);
     if (cached) return cached;
     const provider = this.registry.byId(slug.provider);
-    const newest = ref === this.ref() ? this.historyCache.get(path)?.commits[0] : undefined;
+    const newest = ref === this.ref() ? this.histories.of(path).commits[0] : undefined;
     let found: Promise<CommitInfo | null>;
     if (provider.lastChange) found = provider.lastChange(slug, path, ref);
     else if (newest) found = Promise.resolve(newest);
@@ -1535,146 +1536,37 @@ export class RepoStore {
   }
 
   /**
-   * Loads the commit history of `path` (commits reachable from the snapshot
-   * ref that touched the path). No-ops when that history is already loaded.
+   * Shows the commit history of `path` (commits reachable from the snapshot ref
+   * that touched the path) in the panel, and loads its first page if need be.
    * Note: like `git log -- <path>`, the listing does not follow renames —
    * that is exactly where the planned rename-candidate feature picks up.
    */
   async loadHistory(path: string): Promise<void> {
-    const slug = this._slug();
-    if (!slug || this._phase() !== 'ready') return;
-    const status = this._historyStatus();
-    if (this._historyPath() === path && status !== 'idle' && status !== 'error') return;
-
-    const cached = this.historyCache.get(path);
-    if (cached) {
-      this._historyPath.set(path);
-      this._history.set(cached.commits);
-      this._historyError.set(null);
-      this._historyHasMore.set(cached.hasMore);
-      this._historyStatus.set('ready');
-      this.historyPage = cached.page;
-      this.recordMetric(path, cached.commits, cached.hasMore);
-      return;
-    }
-
-    const seq = this.loadSeq;
+    if (!this._slug() || this._phase() !== 'ready') return;
     this._historyPath.set(path);
-    this._history.set([]);
-    this._historyError.set(null);
-    this._historyHasMore.set(false);
-    this._historyStatus.set('loading');
-    this.historyPage = 1;
-
-    try {
-      const commits = await this.registry.byId(slug.provider).listCommits(slug, {
-        ref: this.ref() ?? undefined,
-        path,
-        perPage: HISTORY_PAGE_SIZE,
-      });
-      if (seq !== this.loadSeq || this._historyPath() !== path) return;
-      this._history.set(commits);
-      this.cacheCommits(commits);
-      const hasMore = commits.length === HISTORY_PAGE_SIZE;
-      this._historyHasMore.set(hasMore);
-      this._historyStatus.set('ready');
-      this.historyCache.set(path, { commits, hasMore, page: 1 });
-      this.recordMetric(path, commits, hasMore);
-    } catch (error) {
-      if (seq !== this.loadSeq || this._historyPath() !== path) return;
-      this._historyError.set(toRepoProviderError(error).message);
-      this._historyStatus.set('error');
-    }
-  }
-
-  /** Fetches the next page of the current file's history. */
-  async loadMoreHistory(): Promise<void> {
-    const slug = this._slug();
-    const path = this._historyPath();
-    if (!slug || !path || this._historyStatus() !== 'ready' || !this._historyHasMore()) return;
-
-    const seq = this.loadSeq;
-    const page = this.historyPage + 1;
-    this._historyStatus.set('loading-more');
-    try {
-      const commits = await this.registry.byId(slug.provider).listCommits(slug, {
-        ref: this.ref() ?? undefined,
-        path,
-        perPage: HISTORY_PAGE_SIZE,
-        page,
-      });
-      if (seq !== this.loadSeq || this._historyPath() !== path) return;
-      this.historyPage = page;
-      const merged = [...this._history(), ...commits];
-      this._history.set(merged);
-      this.cacheCommits(commits);
-      const hasMore = commits.length === HISTORY_PAGE_SIZE;
-      this._historyHasMore.set(hasMore);
-      this._historyStatus.set('ready');
-      this.historyCache.set(path, { commits: merged, hasMore, page });
-      this.recordMetric(path, merged, hasMore);
-    } catch (error) {
-      if (seq !== this.loadSeq || this._historyPath() !== path) return;
-      // Keep the already-loaded commits; just surface the failure.
-      this._historyError.set(toRepoProviderError(error).message);
-      this._historyStatus.set('error');
-    }
+    await this.histories.load(path);
   }
 
   /**
-   * Pages in every remaining commit of the current file's history in one go.
-   * The merged history is published once at the end, so dependents (blame, the
-   * steppers, rename search) recompute against the complete list a single time
-   * rather than once per page.
+   * The history of `path` for blame and traces, which can be about another file
+   * than the open one. Only the open file's goes into the panel.
    */
-  async loadAllHistory(): Promise<void> {
-    const slug = this._slug();
-    const path = this._historyPath();
-    if (!slug || !path || this._historyStatus() !== 'ready' || !this._historyHasMore()) return;
-
-    const seq = this.loadSeq;
-    const provider = this.registry.byId(slug.provider);
-    this._historyStatus.set('loading-more');
-    try {
-      const merged = [...this._history()];
-      const fetched: CommitInfo[] = [];
-      let page = this.historyPage;
-      let hasMore = true;
-      while (hasMore) {
-        page++;
-        const commits = await provider.listCommits(slug, {
-          ref: this.ref() ?? undefined,
-          path,
-          perPage: HISTORY_PAGE_SIZE,
-          page,
-        });
-        if (seq !== this.loadSeq || this._historyPath() !== path) return;
-        merged.push(...commits);
-        fetched.push(...commits);
-        hasMore = commits.length === HISTORY_PAGE_SIZE;
-      }
-      this.historyPage = page;
-      // Cache only the newly fetched pages, not the already-known commits.
-      this.cacheCommits(fetched);
-      this._history.set(merged);
-      this._historyHasMore.set(false);
-      this._historyStatus.set('ready');
-      this.historyCache.set(path, { commits: merged, hasMore: false, page });
-      this.recordMetric(path, merged, false);
-    } catch (error) {
-      if (seq !== this.loadSeq || this._historyPath() !== path) return;
-      // Keep the already-loaded commits; just surface the failure.
-      this._historyError.set(toRepoProviderError(error).message);
-      this._historyStatus.set('error');
-    }
+  private historyFor(path: string): Promise<PathHistory> {
+    if (this._selectedPath() === path) this._historyPath.set(path);
+    return this.histories.load(path);
   }
 
-  /** Forces a fresh history load after an error. */
-  retryHistory(): void {
+  /** Loads the next page of the history in the panel, or the one that failed last. */
+  async loadMoreHistory(): Promise<void> {
     const path = this._historyPath();
-    if (!path) return;
-    this._historyStatus.set('idle');
-    void this.loadHistory(path);
+    if (path !== null) await this.histories.loadMore(path);
+  }
+
+  /** Loads every remaining page of the history in the panel, while it is shown there. */
+  async loadAllHistory(): Promise<void> {
+    const path = this._historyPath();
+    if (path === null) return;
+    await this.histories.loadAll(path, () => this._historyPath() === path);
   }
 
   /**
@@ -1825,7 +1717,7 @@ export class RepoStore {
       while (index < batch.length && run === this.graphSizesRun && message === undefined) {
         const commit = batch[index++];
         try {
-          const files = await this.commitFilesFor(slug, commit.sha);
+          const files = await this.changedFiles(slug, commit.sha);
           if (run !== this.graphSizesRun) return;
           let additions = 0;
           let deletions = 0;
@@ -1903,7 +1795,7 @@ export class RepoStore {
     };
     set({ status: 'loading' });
     try {
-      const files = await this.commitFilesFor(slug, sha);
+      const files = await this.changedFiles(slug, sha);
       if (run !== this.graphRun) return;
       set({ status: 'ready', files });
     } catch (error) {
@@ -1934,7 +1826,7 @@ export class RepoStore {
     const slug = this._slug();
     if (!slug) return null;
     try {
-      const files = await this.commitFilesFor(slug, sha);
+      const files = await this.changedFiles(slug, sha);
       return files.find((file) => file.path === path) ?? null;
     } catch {
       return null;
@@ -2044,34 +1936,6 @@ export class RepoStore {
     this.publishGraph('ready', failure);
   }
 
-  private async historyFor(
-    path: string,
-  ): Promise<{ commits: readonly CommitInfo[]; hasMore: boolean; page: number } | null> {
-    const cached = this.historyCache.get(path);
-    if (cached) return cached;
-    const slug = this._slug();
-    if (!slug || this._phase() !== 'ready') return null;
-    const seq = this.loadSeq;
-    try {
-      const commits = await this.registry.byId(slug.provider).listCommits(slug, {
-        ref: this.ref() ?? undefined,
-        path,
-        perPage: HISTORY_PAGE_SIZE,
-      });
-      // A navigation away cleared the caches; writing this stale response would
-      // file the old repo's history under a bare path key ("README.md"…) that
-      // the new repo then serves as its own.
-      if (seq !== this.loadSeq) return null;
-      this.cacheCommits(commits);
-      const entry = { commits, hasMore: commits.length === HISTORY_PAGE_SIZE, page: 1 };
-      this.historyCache.set(path, entry);
-      this.recordMetric(path, commits, entry.hasMore);
-      return entry;
-    } catch {
-      return null;
-    }
-  }
-
   /**
    * Filters the history panel to the commits that changed a line range:
    * starting at `anchorSha` (whose version the range refers to), the file's
@@ -2114,13 +1978,19 @@ export class RepoStore {
       this._lineTrace.set({ ...this._lineTrace()!, status: 'error', message });
 
     const seq = this.loadSeq;
-    await this.loadHistory(path);
+    const place = ({ commits }: PathHistory): number =>
+      commits.findIndex((c) => c.sha === anchorSha);
+    let history = await this.historyFor(path);
     if (seq !== this.loadSeq || run !== this.traceRun) return;
-    if (this._historyPath() !== path || this._historyStatus() !== 'ready') {
-      fail(this._historyError() ?? 'The file history could not be loaded.');
+    if (history.pages === 0) {
+      fail(history.error ?? 'The file history could not be loaded.');
       return;
     }
-    const anchor = this._history().findIndex((c) => c.sha === anchorSha);
+    if (place(history) === -1 && history.status === 'loading-more') {
+      history = await this.histories.loadMore(path); // the page that is on its way
+      if (seq !== this.loadSeq || run !== this.traceRun) return;
+    }
+    const anchor = place(history);
     if (anchor === -1) {
       fail('This version is not part of the loaded history of the file.');
       return;
@@ -2135,16 +2005,17 @@ export class RepoStore {
     if (!state || state.status !== 'ready' || !state.truncated || !resume) return;
 
     const run = ++this.traceRun;
-    this._lineTrace.set({ ...state, status: 'computing', truncated: false });
+    this._lineTrace.set({
+      ...state,
+      status: 'computing',
+      truncated: false,
+      message: undefined,
+    });
     const seq = this.loadSeq;
-    await this.loadMoreHistory();
+    const { error } = await this.histories.loadMore(state.path);
     if (seq !== this.loadSeq || run !== this.traceRun || !this._lineTrace()) return;
-    if (this._historyStatus() !== 'ready') {
-      this._lineTrace.set({
-        ...this._lineTrace()!,
-        status: 'error',
-        message: this._historyError() ?? 'More history could not be loaded.',
-      });
+    if (error !== null) {
+      this._lineTrace.set({ ...state, message: error }); // as it was, to be tried again
       return;
     }
     await this.walkLineTrace(run, state.path, resume.index, resume.range);
@@ -2500,7 +2371,7 @@ export class RepoStore {
         const before = commits.length;
         let previousName: string | null = null;
         for await (const [commit, changes] of prefetched(batch, CO_CHANGE_PREFETCH, ({ sha }) =>
-          this.commitFilesFor(slug, sha),
+          this.walkedFiles(slug, sha),
         )) {
           if (!live()) return;
           commits.push({ commit, changes });
@@ -2574,7 +2445,7 @@ export class RepoStore {
         this.cacheCommits(last);
         for (const { sha } of last) {
           requests++;
-          const changes = await this.commitFilesFor(slug, sha); // takes note of departures
+          const changes = await this.walkedFiles(slug, sha); // takes note of departures
           if (!live()) return;
           const gone = (change: CommitFileChange): boolean =>
             renamedFrom(change) === path || (change.path === path && isRemoval(change));
@@ -3107,21 +2978,26 @@ export class RepoStore {
     }
   }
 
-  /** Changed files of a commit (with line stats), cached per sha (shared across walks). */
-  private commitFilesFor(slug: RepoSlug, sha: string): Promise<readonly CommitFileChange[]> {
+  /** Changed files of a commit (with line stats), cached per sha for all who need them. */
+  private changedFiles(slug: RepoSlug, sha: string): Promise<readonly CommitFileChange[]> {
     const cached = this.commitFilesCache.get(sha);
     if (cached) return cached;
-    const seq = this.loadSeq;
-    const promise = this.registry
-      .byId(slug.provider)
-      .getCommitFiles(slug, sha)
-      .then((changes) => {
-        if (seq === this.loadSeq) this.noteDepartures(sha, changes);
-        return changes;
-      });
+    const promise = this.registry.byId(slug.provider).getCommitFiles(slug, sha);
     this.commitFilesCache.set(sha, promise);
     promise.catch(() => this.commitFilesCache.delete(sha));
     return promise;
+  }
+
+  /**
+   * {@link changedFiles} for the walks behind the Insights: these also learn from
+   * them where files went. A commit that is only looked at must not teach them
+   * that, or the results would depend on what has been opened before.
+   */
+  private async walkedFiles(slug: RepoSlug, sha: string): Promise<readonly CommitFileChange[]> {
+    const seq = this.loadSeq;
+    const changes = await this.changedFiles(slug, sha);
+    if (seq === this.loadSeq) this.noteDepartures(sha, changes);
+    return changes;
   }
 
   /** Remembers where files went, so a path in an old commit can be followed. */
@@ -3157,7 +3033,7 @@ export class RepoStore {
       seq === this.loadSeq && run === this.traceRun && this._lineTrace() !== null;
 
     const slug = this._slug();
-    if (slug && needsParentWalk(slug, this._history())) {
+    if (slug && needsParentWalk(slug, this.histories.of(path).commits)) {
       await this.walkParentTrace(run, path, index, range);
       return;
     }
@@ -3190,11 +3066,12 @@ export class RepoStore {
         await yieldToBrowser();
         if (!live()) return;
       }
-      const newer = this._history()[i];
-      const older = this._history()[i + 1];
+      const { commits: history, hasMore } = this.histories.of(path);
+      const newer = history[i];
+      const older = history[i + 1];
 
       if (!older) {
-        if (this._historyHasMore()) {
+        if (hasMore) {
           this.traceResume = { index: i, range: r };
           publish({ status: 'ready', truncated: true });
           return;
@@ -3322,7 +3199,7 @@ export class RepoStore {
         await yieldToBrowser();
         if (!live()) return;
       }
-      const history = this._history();
+      const { commits: history, hasMore } = this.histories.of(path);
       const commit = history[i];
       if (text === null) {
         const version = await this.versionText(path, commit.sha);
@@ -3370,7 +3247,7 @@ export class RepoStore {
       if (!live()) return;
       if (source.kind === 'error') return versionError(source.message);
       if (source.place === -1) {
-        if (this._historyHasMore()) {
+        if (hasMore) {
           // Resume re-examines this commit once more history is loaded.
           this.traceResume = { index: i, range: r };
           publish({ status: 'ready', truncated: true });
@@ -3450,7 +3327,7 @@ export class RepoStore {
         return;
       }
 
-      const changes = await this.registry.byId(slug.provider).getCommitFiles(slug, commit.sha);
+      const changes = await this.changedFiles(slug, commit.sha);
       if (!live()) return;
       const deleted = new Set(
         changes.filter((c) => c.status === 'removed').map((change) => change.path),
@@ -3543,15 +3420,8 @@ export class RepoStore {
     if (existing && existing.status !== 'error') return;
     const slug = this._slug();
     if (!slug || this._phase() !== 'ready') return;
-    if (
-      this._historyPath() !== path ||
-      this._historyStatus() !== 'ready' ||
-      this._historyHasMore() ||
-      this._history().length === 0
-    ) {
-      return;
-    }
-    const history = this._history();
+    const { commits: history, hasMore } = this.histories.of(path);
+    if (hasMore || history.length === 0) return;
     const endCommit = history[history.length - 1];
 
     const seq = this.loadSeq;
@@ -3570,10 +3440,9 @@ export class RepoStore {
         });
         return;
       }
-      const provider = this.registry.byId(slug.provider);
 
       // 1. Provider-side rename detection at the creating commit.
-      const changes = await provider.getCommitFiles(slug, endCommit.sha);
+      const changes = await this.changedFiles(slug, endCommit.sha);
       if (seq !== this.loadSeq) return;
       const renamedFrom =
         changes.find((c) => c.path === path && c.previousPath)?.previousPath ?? null;
@@ -3908,10 +3777,9 @@ export class RepoStore {
     for (const renew of this.renewWalk.values()) renew();
 
     if (this._fileMetrics().size > 0 && this.authors() !== this.metricAuthors) {
-      const histories = [...this.historyCache];
       this.metricAuthors = this.authors();
       this._fileMetrics.set(
-        new Map(histories.map(([path, history]) => [path, this.metricOf(history)])),
+        new Map(this.histories.loaded().map(([path, history]) => [path, this.metricOf(history)])),
       );
     }
 
@@ -3927,31 +3795,22 @@ export class RepoStore {
 
   /**
    * Records the recency-weighted change metric for a file from its loaded
-   * history, so the file tree can show a hotspot badge. `hasMore` marks the
-   * metric partial (the revision count is then a lower bound).
+   * history, so the file tree can show a hotspot badge. While there is more to
+   * load, the metric is partial (the revision count is then a lower bound).
    */
-  private recordMetric(path: string, commits: readonly CommitInfo[], hasMore: boolean): void {
+  private recordMetric(path: string): void {
     this.metricAuthors = this.authors();
     const next = new Map(this._fileMetrics());
-    next.set(path, this.metricOf({ commits, hasMore }));
+    next.set(path, this.metricOf(this.histories.of(path)));
     this._fileMetrics.set(next);
   }
 
-  private metricOf({ commits, hasMore }: Pick<HistorySnapshot, 'commits' | 'hasMore'>): FileMetric {
+  private metricOf({ commits, hasMore }: PathHistory): FileMetric {
     const authors = this.authors();
     return computeFileMetric(
       commits.map((commit) => ({ authoredAt: commit.authoredAt, author: authors.of(commit) })),
       { partial: hasMore },
     );
-  }
-
-  private resetHistory(): void {
-    this._historyPath.set(null);
-    this._history.set([]);
-    this._historyStatus.set('idle');
-    this._historyError.set(null);
-    this._historyHasMore.set(false);
-    this.historyPage = 1;
   }
 
   private isCurrentTarget(slug: RepoSlug, ref: string | null): boolean {

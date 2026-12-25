@@ -668,7 +668,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   (traceSelect)="onTraceSelect($event)"
                   (loadMore)="store.loadMoreHistory()"
                   (loadAll)="store.loadAllHistory()"
-                  (retry)="store.retryHistory()"
+                  (retry)="store.loadMoreHistory()"
                   (closed)="toggleHistory()"
                   (findRenames)="onFindRenames()"
                   (candidateSelect)="onCandidateSelect($event)"
@@ -1321,6 +1321,7 @@ export class ViewerPage {
       graph !== null && graph.status !== 'loading' && graph.status !== 'error'
         ? graph.parentsMissing === true
         : false;
+    const url = this.router.url;
     let at = target.sha;
     let base = target.previousPath ?? null;
     if (target.merge || parentsUnknown) {
@@ -1336,6 +1337,7 @@ export class ViewerPage {
         const change = await this.store.commitFileChange(target.path, at);
         base = change?.previousPath ?? null;
       }
+      if (!this.isStillAt(url)) return;
     }
     // A commit that only entered the graph via "+ Add branch" may be
     // unreachable from the viewed ref — History (which lists the viewed
@@ -1488,11 +1490,13 @@ export class ViewerPage {
       this.goToCommit(at, { view: 'file', blame: '1', line: Math.max(1, target.newStart) });
       return;
     }
+    const url = this.router.url;
+    await this.store.loadHistory(path);
     const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
-    if (diff.basePath === path && this.historyReadyForPath()) {
-      const listed = this.store.history().some((commit) => commit.sha === anchor?.sha);
-      if (!listed) await this.store.loadMoreHistory(); // to step on from there
-    }
+    if (!this.isStillAt(url)) return;
+    const listed = this.store.history().some((commit) => commit.sha === anchor?.sha);
+    if (diff.basePath === path && !listed) await this.store.loadMoreHistory(); // to step on from there
+    if (!this.isStillAt(url)) return;
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
@@ -1533,7 +1537,9 @@ export class ViewerPage {
   protected async onHunkTraceDeletion(range: LineRange): Promise<void> {
     const diff = this.store.selectedDiff();
     if (diff?.status !== 'ready' || !diff.baseSha || !diff.basePath) return;
+    const url = this.router.url;
     const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
+    if (!this.isStillAt(url)) return;
     const anchorSha = anchor?.sha ?? diff.baseSha;
     if (!this.historyOpen()) this.toggleHistory();
     void this.store.startLineTrace(diff.basePath, anchorSha, range);
@@ -1561,9 +1567,10 @@ export class ViewerPage {
     if (!path) return;
     let anchor = this.store.viewAt();
     if (!anchor) {
+      const url = this.router.url;
       if (!this.historyReadyForPath()) await this.store.loadHistory(path);
       anchor = (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha ?? null;
-      if (!anchor) return;
+      if (!anchor || !this.isStillAt(url)) return;
     }
     if (!this.historyOpen()) this.toggleHistory();
     void this.store.startLineTrace(path, anchor, range);
@@ -1588,7 +1595,9 @@ export class ViewerPage {
   protected async onCandidateSelect(candidate: RenameCandidate): Promise<void> {
     const renames = this.store.selectedRenames();
     if (renames?.status !== 'ready') return;
+    const url = this.router.url;
     const anchor = await this.store.lastTouch(candidate.path, renames.parentSha);
+    if (!this.isStillAt(url)) return;
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
@@ -1645,7 +1654,9 @@ export class ViewerPage {
     const origin = this.store.lineTrace()?.origin;
     const span = origin ? origin.range.end - origin.range.start : 0;
     const range: LineRange = { start: candidate.line, end: candidate.line + span };
+    const url = this.router.url;
     const anchor = await this.store.lastTouch(candidate.path, candidate.parentSha);
+    if (!this.isStillAt(url)) return;
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
@@ -1706,7 +1717,9 @@ export class ViewerPage {
   protected async stepOlder(): Promise<void> {
     const path = this.store.selectedPath();
     if (!path) return;
+    const url = this.router.url;
     if (!this.historyReadyForPath()) await this.store.loadHistory(path);
+    if (!this.isStillAt(url)) return;
     const history = this.store.history();
     const at = this.store.viewAt();
     if (!at) {
@@ -1721,9 +1734,18 @@ export class ViewerPage {
     }
     if (this.store.historyHasMore()) {
       await this.store.loadMoreHistory();
+      if (!this.isStillAt(url)) return;
       const extended = this.store.history();
       if (idx + 1 < extended.length) this.goToCommit(extended[idx + 1].sha);
     }
+  }
+
+  /**
+   * Whether the reader is still at `url`, where a step that had to wait began. A
+   * late answer must not take them away from where they have gone meanwhile.
+   */
+  private isStillAt(url: string): boolean {
+    return this.router.url === url;
   }
 
   /** Steps to the next-newer commit, ending at the tip. */
@@ -1784,8 +1806,10 @@ export class ViewerPage {
     });
   }
 
+  /** Loads a file again, and its history, which often failed for the same reason. */
   protected onFileRetry(path: string): void {
     void this.store.openFile(path, this.store.viewAt());
+    void this.store.loadHistory(path);
   }
 
   protected abbrev(sha: string): string {
