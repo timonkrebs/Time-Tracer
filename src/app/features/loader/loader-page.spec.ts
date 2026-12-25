@@ -7,6 +7,7 @@ import { GIT_PROVIDERS } from '../../core/git/git-provider';
 import { GithubProvider } from '../../core/git/github/github-provider';
 import { GitlabProvider } from '../../core/git/gitlab/gitlab-provider';
 import { AzdProvider } from '../../core/git/azd/azd-provider';
+import { RepoProviderError } from '../../core/models';
 import { LoaderPage } from './loader-page';
 
 describe('LoaderPage', () => {
@@ -94,6 +95,30 @@ describe('LoaderPage', () => {
     expect(navigateSpy).toHaveBeenCalledWith(['/r', 'timonkrebs', 'Time-Tracer'], {
       queryParams: { ref: 'claude/brave-hamilton' },
     });
+  });
+
+  it('stays and says why when the branch of a link cannot be looked up', async () => {
+    resolveRefPathSpy.mockRejectedValue(new RepoProviderError('limit reached', 'rate-limited'));
+
+    enter('https://github.com/acme/rocket/tree/feature/foo/src/a.ts');
+    await submit();
+
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('limit reached');
+  });
+
+  it('does not come back for a link that is looked up when the page has been left', async () => {
+    let answer!: (resolved: null) => void;
+    resolveRefPathSpy.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    enter('https://github.com/acme/rocket/tree/feature/foo');
+    const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit'));
+
+    vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/r/other/repo');
+    answer(null);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 
   it('skips ref resolution for unambiguous URLs', async () => {

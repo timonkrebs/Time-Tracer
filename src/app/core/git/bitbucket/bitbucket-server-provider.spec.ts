@@ -94,6 +94,25 @@ describe('BitbucketServerProvider', () => {
     expect(metadata).toMatchObject({ fullName: 'ENG/rocket', defaultBranch: 'main' });
   });
 
+  it.each([
+    ['there is none', 404],
+    ['the repository is empty', 204],
+  ])('falls back to main when %s', async (_, status) => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ slug: 'rocket', project: { key: 'ENG' } }))
+      .mockResolvedValueOnce(new Response(null, { status }));
+
+    expect((await provider.getMetadata(slug)).defaultBranch).toBe('main');
+  });
+
+  it('does not guess the default branch when the request for it fails', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ slug: 'rocket', project: { key: 'ENG' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+
+    await expect(provider.getMetadata(slug)).rejects.toMatchObject({ kind: 'rate-limited' });
+  });
+
   it('resolves the tree commit then lists flat file paths', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ values: [{ id: 'c1' }] })) // firstCommitId

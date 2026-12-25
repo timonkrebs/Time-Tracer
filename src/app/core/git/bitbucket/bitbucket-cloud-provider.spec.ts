@@ -126,6 +126,35 @@ describe('BitbucketCloudProvider', () => {
     expect(String(fetchMock.mock.calls[2][0])).toContain('/src/feedf00d/');
   });
 
+  it('does not look for a tag when it could not ask for the branch', async () => {
+    fetchMock.mockResolvedValue(new Response('', { status: 429 }));
+
+    await expect(provider.getTree(slug, 'feature/foo')).rejects.toMatchObject({
+      kind: 'rate-limited',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a slash-containing branch that has moved when the tree is loaded again', async () => {
+    let head = 'c1';
+    fetchMock.mockImplementation(async (url: string) =>
+      jsonResponse(
+        url.includes('/refs/branches/')
+          ? { target: { hash: head } }
+          : { values: url.includes('/src/') ? [{ path: 'a.ts', type: 'commit_file' }] : [] },
+      ),
+    );
+    await provider.getTree(slug, 'feature/foo');
+    head = 'c2';
+    await provider.getTree(slug, 'feature/foo');
+    await provider.listCommits(slug, { ref: 'feature/foo', path: 'a.ts' });
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls[1]).toContain('/src/c1/');
+    expect(urls[3]).toContain('/src/c2/');
+    expect(urls[4]).toContain('/filehistory/c2/a.ts');
+  });
+
   it('uses the memoised slash-ref resolution for file history', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ name: 'feature/foo', target: { hash: 'cafebabe' } }))

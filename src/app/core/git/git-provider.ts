@@ -48,9 +48,9 @@ export interface GitProvider {
   /**
    * Splits the combined `<ref>/<path>` tail of a tree/blob URL by matching it
    * against the repository's actual branches and tags, so refs containing `/`
-   * (e.g. `feature/foo`) resolve correctly. Best-effort: resolves to null
-   * (never rejects) when nothing matches or the lookup fails, in which case
-   * callers keep their existing first-segment split.
+   * (e.g. `feature/foo`) resolve correctly. Resolves to null when nothing
+   * matches, in which case callers keep their existing first-segment split;
+   * rejects when the refs could not be read.
    */
   resolveRefPath?(slug: RepoSlug, refAndPath: string): Promise<RefResolution | null>;
 

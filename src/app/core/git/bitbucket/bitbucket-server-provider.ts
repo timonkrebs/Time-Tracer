@@ -107,8 +107,9 @@ export class BitbucketServerProvider implements GitProvider {
         { notFound: 'No default branch.' },
       );
       if (branch.displayId) defaultBranch = branch.displayId;
-    } catch {
+    } catch (error) {
       // Older instances or empty repos may lack a default branch — fall back.
+      if (error instanceof RepoProviderError && error.kind !== 'not-found') throw error;
     }
     return {
       owner: slug.owner,

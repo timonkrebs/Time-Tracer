@@ -341,15 +341,19 @@ describe('GithubProvider', () => {
   });
 
   it('resolves null when no ref matches the combined string', async () => {
-    fetchMock.mockResolvedValue(jsonResponse([{ ref: 'refs/heads/main-old' }]));
+    fetchMock.mockImplementation(async () => jsonResponse([{ ref: 'refs/heads/main-old' }]));
 
     await expect(provider.resolveRefPath(slug, 'main/packages')).resolves.toBeNull();
   });
 
-  it('resolves null instead of rejecting when the ref lookup fails', async () => {
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
-
+  it('takes a missing repository, but no failed request, for one without the ref', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, { status: 404 }));
     await expect(provider.resolveRefPath(slug, 'feature/foo')).resolves.toBeNull();
+
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(provider.resolveRefPath(slug, 'feature/foo')).rejects.toMatchObject({
+      kind: 'network',
+    });
   });
 
   it('recognises GitHub inputs via canHandle', () => {
@@ -478,11 +482,11 @@ describe('GithubProvider', () => {
       });
     });
 
-    it('rejects when the path is a directory at the ref', async () => {
+    it('has no file where the path is a directory at the ref', async () => {
       fetchMock.mockResolvedValue(jsonResponse([{ type: 'file', path: 'dir/a.ts' }]));
 
       await expect(provider.getFileAtRef(slug, 'dir', 'abc123')).rejects.toMatchObject({
-        kind: 'unknown',
+        kind: 'not-found',
       });
     });
   });

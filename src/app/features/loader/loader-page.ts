@@ -12,7 +12,7 @@ import { AccessTokens, TokenProviderId, hostKey } from '../../core/git/access-to
 import { GitProvider, ProviderRegistry } from '../../core/git/git-provider';
 import { normalizeInstanceHost } from '../../core/git/host-url';
 import { LocalRepos, supportsLocalRepos } from '../../core/git/local/local-repos';
-import { ParsedRepoUrl } from '../../core/models';
+import { ParsedRepoUrl, toRepoProviderError } from '../../core/models';
 import { RecentRepos, RecentRepo } from '../../core/store/recent-repos';
 import { ThemeToggle } from '../shared/theme-toggle';
 
@@ -728,9 +728,10 @@ export class LoaderPage {
 
     // The URL parser splits `tree/<ref>/<path>` at the first segment, which is
     // wrong for refs containing `/` (e.g. `feature/foo`). Let the provider
-    // re-split against the repo's actual refs; on failure keep the naive split.
+    // re-split against the repo's actual refs.
     let { ref, path } = parsed;
     if (ref && path && provider.resolveRefPath && !COMMIT_SHA_PATTERN.test(ref)) {
+      const url = this.router.url;
       this.busyAction.set(action);
       try {
         const resolved = await provider.resolveRefPath(
@@ -743,11 +744,15 @@ export class LoaderPage {
           `${ref}/${path}`,
         );
         if (resolved) ({ ref, path } = resolved);
-      } catch {
-        // Best-effort only — proceed with the naive split.
+      } catch (error) {
+        // Opening a guess would leave an address that names the wrong branch.
+        const message = toRepoProviderError(error).message;
+        (action === 'custom' ? this.customError : this.error).set(message);
+        return;
       } finally {
         this.busyAction.set(null);
       }
+      if (this.router.url !== url) return; // the page was left meanwhile
     }
 
     const queryParams: Record<string, string> = {};
@@ -816,11 +821,12 @@ export class LoaderPage {
       // Reconnect inside this click's user activation, then navigate: a
       // stored handle usually re-grants without a prompt, so the repo opens
       // directly instead of dead-ending at the reconnect error page.
+      const url = this.router.url;
       this.busyAction.set('local');
       void this.localRepos
         .reconnect(recent.repo)
         .catch(() => false)
-        .then(() => this.router.navigate(['/local', recent.repo]))
+        .then(() => this.router.url === url && this.router.navigate(['/local', recent.repo]))
         .finally(() => this.busyAction.set(null));
       return;
     }

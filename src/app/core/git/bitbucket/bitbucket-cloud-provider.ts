@@ -186,7 +186,7 @@ export class BitbucketCloudProvider implements GitProvider {
   /** Resolves a slash-containing branch/tag name to its commit hash; other refs pass through. */
   private resolveSlashRef(slug: RepoSlug, ref: string): Promise<string> {
     if (!ref.includes('/')) return Promise.resolve(ref);
-    const key = `${slug.owner}/${slug.repo}@${ref}`;
+    const key = slashRefKey(slug, ref);
     let resolved = this.slashRefCache.get(key);
     if (!resolved) {
       resolved = this.lookupSlashRef(slug, ref);
@@ -210,8 +210,9 @@ export class BitbucketCloudProvider implements GitProvider {
         messages,
       );
       if (branch.target?.hash) return branch.target.hash;
-    } catch {
+    } catch (error) {
       // Not a branch — a tag name can carry a slash too (release/1.0).
+      if ((error as RepoProviderError).kind !== 'invalid-ref') throw error;
     }
     const tag = await this.getJson<{ target?: { hash?: string } }>(
       slug,
@@ -222,6 +223,8 @@ export class BitbucketCloudProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
+    // Loading a branch again shows where it is now; the histories then follow.
+    this.slashRefCache.delete(slashRefKey(slug, ref));
     const target = await this.resolveSlashRef(slug, ref);
     const entries: TreeEntry[] = [];
     let resolvedCommit = SHA_PATTERN.test(target) ? target : '';
@@ -492,6 +495,10 @@ export class BitbucketCloudProvider implements GitProvider {
       'unknown',
     );
   }
+}
+
+function slashRefKey(slug: RepoSlug, ref: string): string {
+  return `${slug.owner}/${slug.repo}@${ref}`;
 }
 
 /** `https://api.bitbucket.org/2.0/repositories/{workspace}/{repo}` */
