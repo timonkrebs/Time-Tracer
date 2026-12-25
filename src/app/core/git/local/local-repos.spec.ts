@@ -118,6 +118,17 @@ describe('LocalRepos', () => {
       await expect(pick(new FakeFolder('app'))).resolves.toBe('app');
     });
 
+    it('keeps the name of a folder when the first one of that name is gone', async () => {
+      const [first, second] = [new FakeFolder('app'), new FakeFolder('app')];
+      await pick(first);
+      await pick(second);
+      first.failure = 'NotFoundError';
+
+      await expect(pick(second)).resolves.toBe('app (2)');
+      second.failure = 'NotFoundError';
+      await expect(pick(new FakeFolder('app'))).resolves.toBe('app');
+    });
+
     it('asks where a folder is now that was moved, and keeps its name', async () => {
       const [old, moved] = [new FakeFolder('app'), new FakeFolder('renamed')];
       await pick(old);

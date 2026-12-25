@@ -117,6 +117,22 @@ describe('createFsaFs', () => {
     await expect(fs.promises.stat('/nope')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('looks for `.git` once, although the library asks ahead of every object', async () => {
+    await fs.promises.stat('/.git');
+    const lookups = [root.dirLookups, root.fileLookups];
+    expect((await fs.promises.stat('/.git')).isDirectory()).toBe(true);
+    expect([root.dirLookups, root.fileLookups]).toEqual(lookups);
+  });
+
+  it('sees when a file has taken the place of a directory', async () => {
+    const heads = makeTree({ feature: { login: 'c1' } }); // a branch called feature/login
+    dir('.git').children.set('heads', heads);
+    expect(await fs.promises.readdir('/.git/heads/feature')).toEqual(['login']);
+
+    heads.children.set('feature', makeTree({ feature: 'c2' }).children.get('feature')!);
+    expect((await fs.promises.stat('/.git/heads/feature')).isFile()).toBe(true);
+  });
+
   it('rejects every write with EROFS', async () => {
     await expect(fs.promises.writeFile('/x', 'y')).rejects.toMatchObject({ code: 'EROFS' });
     await expect(fs.promises.mkdir('/d')).rejects.toMatchObject({ code: 'EROFS' });

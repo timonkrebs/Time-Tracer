@@ -147,10 +147,19 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const CACHE_KEY_SEP = String.fromCharCode(0);
 const logCacheKey = (ref: string, path: string): string => `${ref}${CACHE_KEY_SEP}${path}`;
 
-/** Commits between macrotask yields during a prime walk — a fully cached
- * re-walk suspends only into microtasks, which would starve rendering. */
-const PRIME_YIELD_INTERVAL = 1024;
-const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+/** How many milliseconds the page may wait for its turn, see {@link LocalGitProvider.giveTurn}. */
+const MAX_WAIT = 10;
+
+/** Not with a timer: a tab in the background gets those only once a second. */
+const nextTask = (): Promise<void> =>
+  new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 
 /**
  * Reads repositories straight from a local folder (File System Access API)
@@ -224,6 +233,20 @@ export class LocalGitProvider implements GitProvider {
   /** See {@link leftOut}, per fs. */
   private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
 
+  /** When the page last had a turn. */
+  private lastTurn = 0;
+
+  /**
+   * Lets the page draw and answer clicks when it has waited for long. What comes from
+   * a pack or from memory is there without a real pause, so a walk through the history
+   * would freeze the page until it is done.
+   */
+  private async giveTurn(): Promise<void> {
+    if (performance.now() - this.lastTurn < MAX_WAIT) return;
+    await nextTask();
+    this.lastTurn = performance.now();
+  }
+
   private gitCache(fs: FsLike): object {
     let cache = this.gitCaches.get(fs);
     if (!cache) this.gitCaches.set(fs, (cache = {}));
@@ -246,6 +269,7 @@ export class LocalGitProvider implements GitProvider {
     notFound?: string,
   ): Promise<T> {
     const git = await loadGit();
+    await this.giveTurn();
     for (let repeated = false; ; repeated = true) {
       const cache = this.gitCache(fs);
       try {
@@ -758,7 +782,7 @@ export class LocalGitProvider implements GitProvider {
         if (!arr) histories.set(change.path, (arr = []));
         arr.push(infos[i]);
       }
-      if (i % PRIME_YIELD_INTERVAL === PRIME_YIELD_INTERVAL - 1) await yieldToEventLoop();
+      await this.giveTurn(); // a walk through known trees reads nothing
     }
 
     let perFs = this.logCache.get(fs);

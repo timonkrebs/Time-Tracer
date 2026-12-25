@@ -101,10 +101,13 @@ export class LocalRepos {
    * once it is picked at its new place.
    */
   private async nameFor(handle: FileSystemDirectoryHandle): Promise<string> {
+    let ofGone: string | null = null;
     for (let n = 1; ; n++) {
       const name = n === 1 ? handle.name : `${handle.name} (${n})`;
       const known = await this.handleFor(name);
-      if (!known || (await known.isSameEntry(handle)) || (await isGone(known))) return name;
+      if (!known) return ofGone ?? name;
+      if (await known.isSameEntry(handle)) return name;
+      if (await isGone(known)) ofGone ??= name;
     }
   }
 

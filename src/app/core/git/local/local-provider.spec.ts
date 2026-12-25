@@ -827,6 +827,31 @@ describe('LocalGitProvider', () => {
       expect(version).toMatchObject({ kind: 'text', text: 'one\n' });
     });
 
+    // Three commits and their trees are read, then the trees compared.
+    it.each([
+      ['after each step of 20 ms', 20, 10, 12],
+      ['after some steps of 4 ms', 4, 3, 6],
+    ])('lets the page draw and answer clicks during a long walk, %s', async (_, ms, min, max) => {
+      let clock = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));
+      await pack();
+      openPacked(0);
+
+      let running = true;
+      const walk = provider.primeHistories(slug, 'main').finally(() => (running = false));
+      let turns = 0;
+      for (; running; turns++) {
+        await new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = resolve;
+          port2.postMessage(null);
+        });
+      }
+      await walk;
+      expect(turns).toBeGreaterThanOrEqual(min);
+      expect(turns).toBeLessThanOrEqual(max);
+    });
+
     it('goes on after an index that could not be read once', async () => {
       await pack();
       openPacked(1);

@@ -202,8 +202,9 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       },
       async stat(path: string): Promise<FsStats> {
         const segments = splitPath(path);
-        // The library looks for `.git` ahead of every single object it reads.
-        if (dirCache.has(segments.join('/'))) return makeStats('dir', 0, 0);
+        // The library looks for `.git` ahead of every single object it reads. Other
+        // directories may give way to a file: a branch `a/b` to one that is called `a`.
+        if (segments.join('/') === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
         try {
           const file = await fileOf(path);
           return makeStats('file', file.size, file.lastModified);
