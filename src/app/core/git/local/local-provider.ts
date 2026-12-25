@@ -150,6 +150,9 @@ const logCacheKey = (ref: string, path: string): string => `${ref}${CACHE_KEY_SE
 /** How many milliseconds the page may wait for its turn, see {@link LocalGitProvider.giveTurn}. */
 const MAX_WAIT = 10;
 
+/** After how many milliseconds without a read the open folder makes way for one that was left. */
+const QUIET = 100;
+
 /** Not with a timer: a tab in the background gets those only once a second. */
 const nextTask = (): Promise<void> =>
   new Promise((resolve) => {
@@ -233,16 +236,31 @@ export class LocalGitProvider implements GitProvider {
   /** See {@link leftOut}, per fs. */
   private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
 
+  /** The name of the folder that was opened last, and when it was last read. */
+  private opened: string | null = null;
+  private openedReadAt = 0;
+
   /** When the page last had a turn. */
   private lastTurn = 0;
 
   /**
-   * Lets the page draw and answer clicks when it has waited for long. What comes from
-   * a pack or from memory is there without a real pause, so a walk through the history
-   * would freeze the page until it is done.
+   * Comes before every read. Lets the page draw and answer clicks when it has waited for
+   * long: what comes from a pack or from memory is there without a real pause, so a walk
+   * through the history would freeze the page until it is done.
+   *
+   * That walk goes on when the reader opens another folder, for they may come back. But
+   * it waits as long as the open one is being read, which has to ask the disk many small
+   * questions and would wait for the walk at each of them.
    */
-  private async giveTurn(): Promise<void> {
-    if (performance.now() - this.lastTurn < MAX_WAIT) return;
+  private async giveTurn(fs: FsLike): Promise<void> {
+    const now = performance.now();
+    // By name, for a folder that is connected anew is read through another fs.
+    const isLeft = () => this.opened !== null && this.repos.fsFor(this.opened) !== fs;
+    if (!isLeft()) this.openedReadAt = now;
+    while (isLeft() && performance.now() - this.openedReadAt < QUIET) {
+      await new Promise((resolve) => setTimeout(resolve, QUIET));
+    }
+    if (now - this.lastTurn < MAX_WAIT) return;
     await nextTask();
     this.lastTurn = performance.now();
   }
@@ -269,7 +287,7 @@ export class LocalGitProvider implements GitProvider {
     notFound?: string,
   ): Promise<T> {
     const git = await loadGit();
-    await this.giveTurn();
+    await this.giveTurn(fs);
     for (let repeated = false; ; repeated = true) {
       const cache = this.gitCache(fs);
       try {
@@ -432,7 +450,9 @@ export class LocalGitProvider implements GitProvider {
   }
 
   async getMetadata(slug: RepoSlug): Promise<RepoMetadata> {
-    const branch = await this.read(this.fs(slug), (git, repo) => git.currentBranch(repo));
+    const fs = this.fs(slug);
+    this.opened = slug.repo; // what the store asks for first
+    const branch = await this.read(fs, (git, repo) => git.currentBranch(repo));
     return {
       owner: 'local',
       name: slug.repo,
@@ -514,6 +534,7 @@ export class LocalGitProvider implements GitProvider {
     const worker = async (): Promise<void> => {
       while (next < pending.length) {
         const entry = pending[next++];
+        await this.giveTurn(fs);
         try {
           const stat = await fs.promises.stat(entry.path);
           sizes.set(entry.path, stat.isFile() ? stat.size : null);
@@ -782,7 +803,7 @@ export class LocalGitProvider implements GitProvider {
         if (!arr) histories.set(change.path, (arr = []));
         arr.push(infos[i]);
       }
-      await this.giveTurn(); // a walk through known trees reads nothing
+      await this.giveTurn(fs); // a walk through known trees reads nothing
     }
 
     let perFs = this.logCache.get(fs);

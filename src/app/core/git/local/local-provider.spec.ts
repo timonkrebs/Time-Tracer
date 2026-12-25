@@ -45,6 +45,11 @@ describe('LocalGitProvider', () => {
     provider = TestBed.inject(LocalGitProvider);
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it('reads metadata from HEAD', async () => {
     const metadata = await provider.getMetadata(slug);
     expect(metadata).toMatchObject({ name: 'demo', defaultBranch: 'main' });
@@ -247,6 +252,47 @@ describe('LocalGitProvider', () => {
     expect(greeting.map((c) => c.sha)).toEqual([c3]);
     expect(reads).toHaveBeenCalledTimes(3);
     reads.mockRestore();
+  });
+
+  it('reads on in a folder that was left, but not while the open one is being read', async () => {
+    for (let i = 0; i < 150; i++) await fs.promises.writeFile(`/file-${i}.txt`, 'text');
+    await git.add({ fs, dir: '/', filepath: '.' });
+    await git.commit({ fs, dir: '/', message: 'c4: more files', author });
+
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const asked: string[] = [];
+    const folder = (repo: string): RepoSlug => {
+      const { readFile, stat } = fs.promises;
+      const promises: FsLike['promises'] = {
+        ...fs.promises,
+        readFile: (...args) => (asked.push(repo), readFile(...args)),
+        stat: (path) => {
+          clock++; // the size of every file takes a moment
+          vi.advanceTimersByTime(100); // and whoever waits looks again
+          return stat(path);
+        },
+      };
+      TestBed.inject(LocalRepos).register(repo, { promises });
+      return { ...slug, repo };
+    };
+    const left = folder('left');
+    const open = folder('open');
+
+    await provider.getMetadata(left);
+    const walk = provider.primeHistories(left, 'main');
+    await provider.getMetadata(open);
+    folder('open'); // connected anew, and still the open one
+    asked.length = 0;
+    await provider.getTree(open, 'main');
+    await provider.primeHistories(open, 'main');
+    expect(new Set(asked)).toEqual(new Set(['open']));
+
+    clock += 100;
+    vi.advanceTimersByTime(100);
+    await walk; // so it is there when the reader comes back
+    expect(asked).toContain('left');
   });
 
   it('cuts a path history from an earlier commit out of the primed one', async () => {
