@@ -308,140 +308,79 @@ describe('LoaderPage', () => {
   });
 
   describe('token of a self-hosted instance', () => {
+    const KEY = 'time-tracer.token.https://git.example.com';
     const stored = (): string[] =>
       Object.keys(localStorage).filter((key) => key.startsWith('time-tracer.token.'));
     const field = (id: string): HTMLInputElement =>
       fixture.nativeElement.querySelector(`#custom-${id}`);
+    const enter = async (host: string, token: string): Promise<void> => {
+      const before = stored();
+      await type(field('host'), host);
+      await type(field('token'), token);
+      expect(stored()).toEqual(before); // it may be half typed
+      await commit(field('token'));
+    };
 
     beforeEach(async () => {
       Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
         .find((b) => (b.textContent ?? '').includes('Self-hosted'))!
         .click();
       await fixture.whenStable();
-      // The address is corrected only after the token was entered.
-      await type(field('host'), 'git.example.co');
-      await type(field('token'), 'secret');
-      await commit(field('token'));
-      await type(field('host'), 'git.example.com');
     });
 
-    it.each(['git.example.com', 'https:/Git.example.com/'])(
-      'belongs to the address that is opened, and to no other: %s',
-      async (host) => {
-        expect(stored()).toEqual([]);
-        expect(field('token').value).toBe('secret');
+    it('belongs to the address it was entered for, and to no other', async () => {
+      TestBed.inject(AccessTokens).setToken('https://git.example.org', 'of another one');
+      await enter('git.example.com', 'secret');
 
+      for (const [host, shown] of [
+        ['https://Git.example.com/', 'secret'], // the same in another spelling
+        ['git.example.org', ''],
+        ['git.example.com', 'secret'],
+        ['git.example.net', ''],
+      ]) {
         await type(field('host'), host);
-        await type(field('repo'), 'acme/rocket');
-        field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-        await fixture.whenStable();
+        expect(field('token').value).toBe(shown);
+      }
 
-        const queryParams = { host: 'https://git.example.com' };
-        expect(navigateSpy).toHaveBeenCalledWith(
-          ['/r', 'acme', 'rocket'],
-          expect.objectContaining({ queryParams: expect.objectContaining(queryParams) }),
-        );
-        expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
-      },
-    );
-
-    it('is kept when the tab is reloaded or closed, or the link is opened in another one', () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
+      await type(field('repo'), 'acme/rocket');
+      field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await fixture.whenStable();
+      expect(navigateSpy).toHaveBeenCalled();
+      expect(stored().map((key) => [key, localStorage.getItem(key)])).toEqual([
+        ['time-tracer.token.https://git.example.org', 'of another one'],
+        [KEY, 'secret'],
+      ]);
     });
 
-    it('is not stored for an address that is not allowed', async () => {
-      await type(field('host'), 'http://localhost:3000');
-      fixture.destroy();
+    it('is not stored for an address that is not allowed, nor for the next one', async () => {
+      await enter('http://localhost:3000', 'secret');
+      expect(stored()).toEqual([]);
+
+      await type(field('host'), 'git.example.com');
+      expect(field('token').value).toBe('');
       expect(stored()).toEqual([]);
     });
 
-    it('is kept when the repository is opened from the recent list instead', () => {
-      fixture.destroy();
-      expect(stored()).toEqual(['time-tracer.token.https://git.example.com']);
-      expect(TestBed.inject(AccessTokens).tokenFor('https://git.example.com')).toBe('secret');
-    });
-
     it('is removed with the explicit Clear control', async () => {
-      TestBed.inject(AccessTokens).setToken('https://git.example.com', 'older');
-      await type(field('host'), 'https://git.example.com');
-      document.dispatchEvent(new Event('visibilitychange'));
+      await enter('git.example.com', 'secret');
       (fixture.nativeElement as HTMLElement)
         .querySelector<HTMLButtonElement>('[aria-label="Clear instance token"]')!
         .click();
       await fixture.whenStable();
 
       expect(field('token').value).toBe('');
-      await type(field('token'), 'n', ''); // going on does not bring it back
-      fixture.destroy();
       expect(stored()).toEqual([]);
     });
 
-    describe('after a look at another tab', () => {
-      const KEY = 'time-tracer.token.https://git.example.com';
-      const lookAway = (): void => {
-        for (const _ of ['away', 'back']) document.dispatchEvent(new Event('visibilitychange'));
-      };
-      /** Another tab stores or clears the token, which the browser reports to this one. */
-      const storeElsewhere = (token: string | null): void => {
-        if (token) localStorage.setItem(KEY, token);
-        else localStorage.removeItem(KEY);
-        window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: token }));
-      };
+    it.each(['newer', null])('leaves alone what another tab stores since: %s', async (token) => {
+      await enter('git.example.com', 'secret');
+      if (token) localStorage.setItem(KEY, token);
+      else localStorage.removeItem(KEY);
 
-      it.each(['newer', null])('does not replace what that tab has stored: %s', (token) => {
-        lookAway();
-        storeElsewhere(token);
-        lookAway();
-        fixture.destroy();
-        expect(localStorage.getItem(KEY)).toBe(token);
-      });
-
-      it.each(['newer', 'secret'])(
-        'leaves alone what a window next to it has stored: %s',
-        async (t) => {
-          storeElsewhere(t);
-          await type(field('host'), 'git.example.org');
-          fixture.destroy();
-          expect(localStorage.getItem(KEY)).toBe(t);
-        },
-      );
-
-      it('does not replace what a window next to it has stored', () => {
-        storeElsewhere('newer');
-        fixture.destroy();
-        expect(localStorage.getItem(KEY)).toBe('newer');
-      });
-
-      it('does not come back once that tab has cleared it after it was used here', async () => {
-        await type(field('repo'), 'acme/rocket');
-        field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-        expect(localStorage.getItem(KEY)).toBe('secret');
-        storeElsewhere(null);
-        lookAway();
-        expect(localStorage.getItem(KEY)).toBeNull();
-      });
-
-      it('is not left with an address that is corrected afterwards', async () => {
-        lookAway();
-        await type(field('host'), 'git.example.org');
-        fixture.destroy();
-        expect(stored()).toEqual(['time-tracer.token.https://git.example.org']);
-      });
-
-      it.each(['good', 'good, then changed there'])(
-        'does not cost the stored one when it is deleted again: %s',
-        async (before) => {
-          TestBed.inject(AccessTokens).setToken('https://git.example.com', 'good');
-          await type(field('token'), 'hal');
-          lookAway();
-          expect(localStorage.getItem(KEY)).toBe('hal');
-          if (before !== 'good') storeElsewhere('newer');
-          await type(field('token'), '');
-          fixture.destroy();
-          expect(localStorage.getItem(KEY)).toBe(before === 'good' ? 'good' : 'newer');
-        },
-      );
+      document.dispatchEvent(new Event('visibilitychange'));
+      await type(field('host'), 'git.example.org');
+      fixture.destroy();
+      expect(localStorage.getItem(KEY)).toBe(token);
     });
   });
 

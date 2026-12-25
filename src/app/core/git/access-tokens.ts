@@ -43,15 +43,6 @@ export class AccessTokens {
   /** Lazily-created reactive cell per key, restored from localStorage. */
   private readonly cells = new Map<string, WritableSignal<string>>();
 
-  constructor() {
-    // Another tab has stored or cleared a token.
-    window.addEventListener('storage', ({ key: changed }) => {
-      for (const [key, cell] of this.cells) {
-        if (changed === STORAGE_PREFIX + key) cell.set(restore(key));
-      }
-    });
-  }
-
   /** The stored token for a key, `''` when none. Signal-backed — reactive in views. */
   tokenFor(key: string): string {
     return this.cell(key)();

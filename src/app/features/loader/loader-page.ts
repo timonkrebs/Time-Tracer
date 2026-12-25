@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 
-import { AccessTokens, TokenProviderId } from '../../core/git/access-tokens';
+import { AccessTokens } from '../../core/git/access-tokens';
 import { GitProvider, ProviderRegistry } from '../../core/git/git-provider';
 import { normalizeInstanceHost } from '../../core/git/host-url';
 import { LocalRepos, supportsLocalRepos } from '../../core/git/local/local-repos';
@@ -42,7 +42,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
 @Component({
   selector: 'app-loader-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block h-full', '(document:visibilitychange)': 'keepCustomToken()' },
+  host: { class: 'block h-full' },
   imports: [ThemeToggle],
   template: `
     <div class="fixed top-4 right-4 z-10">
@@ -443,7 +443,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                       <button
                         type="button"
                         class="text-zinc-500 transition hover:text-zinc-300 hover:underline"
-                        (click)="clearToken(customTokenKey()); customToken.set('')"
+                        (click)="clearToken(customTokenKey())"
                         aria-label="Clear instance token"
                       >
                         Clear
@@ -463,8 +463,8 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [disabled]="!customHost().trim()"
-                  [value]="customToken()"
-                  (input)="onCustomTokenInput($event)"
+                  [value]="draftFor(customTokenKey())"
+                  (change)="saveToken(customTokenKey(), $event)"
                 />
               </div>
               @if (customError()) {
@@ -564,7 +564,6 @@ export class LoaderPage {
     for (const recent of this.recents.entries()) {
       if (recent.provider === 'local') void this.localRepos.preload(recent.repo);
     }
-    this.destroyRef.onDestroy(() => this.keepCustomToken());
   }
 
   protected readonly examples = EXAMPLES;
@@ -608,14 +607,12 @@ export class LoaderPage {
   protected readonly customFlavor = signal<CustomFlavor>('github');
   protected readonly customHost = signal('');
   protected readonly customRepo = signal('');
-  /**
-   * The token in the form. It is stored when a repository is opened, and when the
-   * page is left or hidden, for the address the form has then: that may be corrected
-   * after the token was entered.
-   */
-  protected readonly customToken = signal('');
   protected readonly customError = signal<string | null>(null);
-  /** Token key the custom form reads/writes — the origin of the instance it would open. */
+  /**
+   * Token key the custom form reads/writes — the origin of the instance it would open.
+   * A token belongs to the address it was entered for: the field is empty for another
+   * one, so that no instance is sent the token of a different one.
+   */
   protected readonly customTokenKey = computed(
     () => normalizeInstanceHost(this.customHost()) ?? '',
   );
@@ -645,12 +642,13 @@ export class LoaderPage {
    * per keystroke, which would store half-typed tokens over a saved one. Only a
    * non-empty entry replaces the stored token; removal is explicit (via
    * {@link clearToken}), so emptying a write-only field can never silently drop
-   * an already-saved token.
+   * an already-saved token. Without a key, for want of a valid address, nothing is
+   * stored.
    */
-  protected saveToken(provider: TokenProviderId, event: Event): void {
+  protected saveToken(key: string, event: Event): void {
     const value = (event.target as HTMLInputElement).value;
-    this.setDraft(provider, value);
-    if (value.trim()) this.tokens.setToken(provider, value);
+    this.setDraft(key, value);
+    if (key && value.trim()) this.tokens.setToken(key, value);
   }
 
   /** Removes a stored token and clears its field. */
@@ -712,7 +710,6 @@ export class LoaderPage {
       return;
     }
     this.customError.set(null);
-    this.saveCustomToken();
     await this.navigateTo(provider, parsed, 'custom');
   }
 
@@ -766,50 +763,13 @@ export class LoaderPage {
   }
 
   protected onCustomHostInput(event: Event): void {
-    this.editToken(() => this.customHost.set((event.target as HTMLInputElement).value));
+    this.customHost.set((event.target as HTMLInputElement).value);
     this.customError.set(null);
   }
 
   protected onCustomRepoInput(event: Event): void {
     this.customRepo.set((event.target as HTMLInputElement).value);
     this.customError.set(null);
-  }
-
-  protected onCustomTokenInput(event: Event): void {
-    this.editToken(() => this.customToken.set((event.target as HTMLInputElement).value));
-  }
-
-  /** Persists the token of the form under the host key of its instance (write-only). */
-  private saveCustomToken(): void {
-    const token = this.customToken().trim();
-    if (!token || !this.customTokenKey()) return;
-    this.tokens.setToken(this.customTokenKey(), token);
-    this.entry = { before: token, saved: true };
-  }
-
-  /** The stored token when the form was last edited, and whether its own was saved since. */
-  private entry = { before: '', saved: false };
-
-  /**
-   * Saves the token for now when the page may not come back, unless another tab has
-   * stored or cleared one since.
-   */
-  protected keepCustomToken(): void {
-    const { before, saved } = this.entry;
-    if (saved || this.tokens.tokenFor(this.customTokenKey()) !== before) return;
-    this.saveCustomToken();
-    this.entry = { before, saved: true };
-  }
-
-  /** Changes the address or the token, and takes back what was only saved for now. */
-  private editToken(change: () => void): void {
-    const key = this.customTokenKey();
-    const token = this.customToken().trim();
-    if (this.entry.saved && token && this.tokens.tokenFor(key) === token) {
-      this.tokens.setToken(key, this.entry.before);
-    }
-    change();
-    this.entry = { before: this.tokens.tokenFor(this.customTokenKey()), saved: false };
   }
 
   /** Hostname of an instance origin, for compact display. */
