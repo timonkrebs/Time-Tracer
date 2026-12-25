@@ -530,12 +530,13 @@ export class RepoStore {
     HISTORY_PAGE_SIZE,
     (path, page) => {
       const slug = this._slug()!;
-      return this.registry.byId(slug.provider).listCommits(slug, {
+      const options = {
         ref: this.ref() ?? undefined,
         path,
         perPage: HISTORY_PAGE_SIZE,
         ...(page > 1 ? { page } : {}),
-      });
+      };
+      return this.ask(slug, (provider) => provider.listCommits(slug, options));
     },
     (path, commits) => {
       this.cacheCommits(commits);
@@ -1508,7 +1509,10 @@ export class RepoStore {
     if (provider.lastChange) found = provider.lastChange(slug, path, ref);
     else if (newest) found = Promise.resolve(newest);
     else {
-      found = provider.listCommits(slug, { ref, path, perPage: 1 }).then(([last]) => last ?? null);
+      const options = { ref, path, perPage: 1 };
+      found = this.ask(slug, () => provider.listCommits(slug, options)).then(
+        ([last]) => last ?? null,
+      );
     }
     this.versionCommits.set(key, found);
     found.catch(() => {
@@ -1605,9 +1609,8 @@ export class RepoStore {
     this.graphCommitSource.clear();
     this._branchGraph.set({ status: 'loading' });
     try {
-      const commits = await this.registry
-        .byId(slug.provider)
-        .listCommits(slug, { ref, perPage: GRAPH_PAGE_SIZE });
+      const options = { ref, perPage: GRAPH_PAGE_SIZE };
+      const commits = await this.ask(slug, (provider) => provider.listCommits(slug, options));
       if (run !== this.graphRun) return;
       this.mergeGraphPage(ref, commits, 1);
       this.publishGraph('ready');
@@ -1631,11 +1634,11 @@ export class RepoStore {
 
     const run = this.graphRun;
     this.publishGraph('loading-more');
-    const provider = this.registry.byId(slug.provider);
     let failure: string | undefined;
     for (const name of pending) {
       try {
-        const commits = await provider.listCommits(slug, { ref: name, perPage: GRAPH_PAGE_SIZE });
+        const options = { ref: name, perPage: GRAPH_PAGE_SIZE };
+        const commits = await this.ask(slug, (provider) => provider.listCommits(slug, options));
         if (run !== this.graphRun) return;
         this.mergeGraphPage(name, commits, 1);
       } catch (error) {
@@ -1660,15 +1663,11 @@ export class RepoStore {
 
     const run = this.graphRun;
     this.publishGraph('loading-more');
-    const provider = this.registry.byId(slug.provider);
     let failure: string | undefined;
     for (const [branch, paging] of pending) {
       try {
-        const commits = await provider.listCommits(slug, {
-          ref: branch,
-          perPage: GRAPH_PAGE_SIZE,
-          page: paging.page + 1,
-        });
+        const options = { ref: branch, perPage: GRAPH_PAGE_SIZE, page: paging.page + 1 };
+        const commits = await this.ask(slug, (provider) => provider.listCommits(slug, options));
         if (run !== this.graphRun) return;
         this.mergeGraphPage(branch, commits, paging.page + 1);
       } catch (error) {
@@ -1926,14 +1925,13 @@ export class RepoStore {
 
     const run = this.graphRun;
     this.publishGraph('loading-more');
-    const provider = this.registry.byId(slug.provider);
     let failure: string | undefined;
     let index = 0;
     const worker = async (): Promise<void> => {
       while (index < targets.length && run === this.graphRun && failure === undefined) {
         const target = targets[index++];
         try {
-          const full = await provider.getCommit(slug, target.sha);
+          const full = await this.ask(slug, (provider) => provider.getCommit(slug, target.sha));
           if (run !== this.graphRun) return;
           // Still no parents on a single-commit read: a genuine root, never
           // re-fetched and no reason to keep offering resolution for it.
@@ -2286,7 +2284,6 @@ export class RepoStore {
   }): Promise<void> {
     const slug = this._slug();
     if (!slug || this._phase() !== 'ready') return;
-    const provider = this.registry.byId(slug.provider);
 
     const { cap, target, focus, minSupport } = options;
     const sink = target === 'focus' ? this._coupleFocus : this._coChange;
@@ -2376,12 +2373,8 @@ export class RepoStore {
       let ref = this.ref() ?? undefined;
       let path = focus;
       for (let page = 1; !complete && commits.length < cap; ) {
-        const listed = await provider.listCommits(slug, {
-          ref,
-          path,
-          perPage: WALK_PAGE_SIZE,
-          page,
-        });
+        const options = { ref, path, perPage: WALK_PAGE_SIZE, page };
+        const listed = await this.ask(slug, (provider) => provider.listCommits(slug, options));
         if (!live()) return;
         this.cacheCommits(listed);
         // Merges are passed over; see computeCoChange.
@@ -3013,7 +3006,7 @@ export class RepoStore {
   private changedFiles(slug: RepoSlug, sha: string): Promise<readonly CommitFileChange[]> {
     const cached = this.commitFilesCache.get(sha);
     if (cached) return cached;
-    const promise = this.registry.byId(slug.provider).getCommitFiles(slug, sha);
+    const promise = this.ask(slug, (provider) => provider.getCommitFiles(slug, sha));
     this.commitFilesCache.set(sha, promise);
     promise.catch(() => this.commitFilesCache.delete(sha));
     return promise;
@@ -3725,7 +3718,7 @@ export class RepoStore {
     const seq = this.loadSeq;
     this.setFileState(key, { status: 'loading', path });
     try {
-      const file = await fetcher();
+      const file = await this.ask(slug, fetcher);
       const state: FileState = { status: 'ready', path, file };
       if (seq === this.loadSeq) this.setFileState(key, state);
       return state;
@@ -3737,6 +3730,30 @@ export class RepoStore {
     }
   }
 
+  /**
+   * Asks the provider for a part of the repository. A host that hides the repository,
+   * for example because the token is gone, says "not found" to that, and the walks would
+   * take it for the beginning of a file. So it only counts while the repository itself
+   * is there. (The local provider makes sure of that by itself.)
+   */
+  private async ask<T>(slug: RepoSlug, part: (provider: GitProvider) => Promise<T>): Promise<T> {
+    const provider = this.registry.byId(slug.provider);
+    try {
+      return await part(provider);
+    } catch (error) {
+      if (slug.provider === 'local' || toRepoProviderError(error).kind !== 'not-found') throw error;
+      try {
+        await provider.getMetadata(slug);
+      } catch (reason) {
+        const { kind, message } = toRepoProviderError(reason);
+        if (kind !== 'not-found') throw reason;
+        const advice = 'Check the access token on the start page.';
+        throw new RepoProviderError(`${message} ${advice}`, 'unauthorized');
+      }
+      throw error;
+    }
+  }
+
   /** Commit metadata by sha, served from cache when already seen. */
   private async resolveCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
     const cached = this._commitsBySha().get(sha);
@@ -3745,7 +3762,7 @@ export class RepoStore {
     // full commit once to disambiguate.
     if (cached && cached.parentShas.length > 0) return cached;
     const seq = this.loadSeq;
-    const commit = await this.registry.byId(slug.provider).getCommit(slug, sha);
+    const commit = await this.ask(slug, (provider) => provider.getCommit(slug, sha));
     if (seq === this.loadSeq) this.cacheCommits([commit]);
     return commit;
   }

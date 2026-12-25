@@ -668,6 +668,36 @@ describe('RepoStore', () => {
     });
   });
 
+  // Hosts answer "not found" for everything in a repository they hide, for example
+  // when the token of a private one was removed while it is open.
+  it.each<[string, () => Promise<void>, () => unknown]>([
+    ['a file', () => store.openFile('README.md'), () => store.selectedFile()],
+    ['a version', () => store.openFile('README.md', 'c1'), () => store.selectedFile()],
+    ['the history', () => store.loadHistory('README.md'), () => store.historyError()],
+    ['blame', () => store.loadBlame('README.md'), () => store.blameFor('README.md', null)],
+    [
+      'a comparison',
+      () => store.openFile('README.md', 'c1').then(() => store.loadDiff('README.md', 'c1')),
+      () => store.selectedDiff(),
+    ],
+    ['the commits', () => store.loadBranchGraph(), () => store.branchGraph()],
+    ['the overview', () => store.computeCoChange(), () => store.coChange()],
+  ])('says that a repository is hidden, not that %s is missing', async (_, ask, answer) => {
+    await store.loadRepo(slug);
+    const missing = (): Promise<never> =>
+      Promise.reject(new RepoProviderError('no such thing', 'not-found'));
+    provider.fileResult = provider.fileAtRefResult = provider.listCommitsResult = missing;
+    provider.commitResult = provider.commitFilesResult = missing;
+    provider.metadataResult = () =>
+      Promise.reject(new RepoProviderError('Repository not found.', 'not-found'));
+
+    await ask();
+
+    expect(JSON.stringify(answer())).toContain(
+      'Repository not found. Check the access token on the start page.',
+    );
+  });
+
   describe('file history', () => {
     beforeEach(async () => {
       await store.loadRepo(slug);
@@ -1228,6 +1258,26 @@ describe('RepoStore', () => {
       expect(ownerShas()).toEqual(['c3', 'c3']);
       // The walk stopped at the gap and never fetched the older c1.
       expect(provider.fileAtRefCalls).toEqual([{ path: 'README.md', ref: 'c2' }]);
+      // It only made sure that the repository itself can still be seen.
+      expect(provider.metadataCalls).toBe(2);
+    });
+
+    it('fails when the host hides the repository instead of taking that for the beginning', async () => {
+      provider.listCommitsResult = () =>
+        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
+      provider.fileAtRefResult = (path, ref) => {
+        if (ref === 'c2') return text(path, 'blob-c2', 'A\nB\n');
+        provider.metadataResult = missing;
+        return missing();
+      };
+      const missing = (): Promise<never> =>
+        Promise.reject(new RepoProviderError('Repository not found.', 'not-found'));
+
+      await store.openFile('README.md');
+      await store.loadBlame('README.md');
+
+      expect(store.selectedBlame()).toMatchObject({ status: 'error', lines: [] });
     });
 
     it.each(['unauthorized', 'network', 'rate-limited', 'disconnected', 'unknown'] as const)(

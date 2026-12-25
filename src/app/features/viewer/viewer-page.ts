@@ -1845,7 +1845,7 @@ export class ViewerPage {
     const at = this.store.viewAt();
     void this.store.openFile(path, at);
     void this.store.loadHistory(path);
-    if (this.blameOn()) void this.store.loadBlame(path, at);
+    if (this.blameOn() || this.ownersOpen()) void this.store.loadBlame(path, at);
   }
 
   protected abbrev(sha: string): string {

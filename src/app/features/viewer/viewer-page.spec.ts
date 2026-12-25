@@ -1075,9 +1075,11 @@ describe('ViewerPage (integration)', () => {
   }
 
   it.each([
-    ['its history and blame', /blobs|commits/],
-    ['its blame', /blobs/],
-  ])('loads a file again with what failed along with it: %s', async (_, failing) => {
+    ['its history and blame', /blobs|commits/, '&blame=1'],
+    ['its blame', /blobs/, '&blame=1'],
+    ['its owners, without blame', /blobs/, '&blame=0'],
+  ])('loads a file again with what failed along with it: %s', async (_, failing, blame) => {
+    if (blame === '&blame=0') localStorage.setItem('time-tracer.owners-open', '1');
     const answer = fetch as (url: string) => Promise<Response>;
     let down = true;
     vi.stubGlobal('fetch', async (url: string) =>
@@ -1085,7 +1087,7 @@ describe('ViewerPage (integration)', () => {
         ? new Response('{}', { status: 502 })
         : answer(url),
     );
-    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md${blame}`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Try again'));
 
     down = false;
@@ -1094,7 +1096,7 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(async () => {
       const text = await textOnScreen();
       expect(text).toContain('# Rocket');
-      expect(text).toContain('Ada'); // in the blame gutter
+      expect(text).toContain('Ada'); // in the blame gutter or the Owners panel
     });
   });
 
