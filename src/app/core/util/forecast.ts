@@ -7,12 +7,10 @@
  * bugs may land. Pure and deterministic.
  */
 
-/** A commit reduced to its moment and the files it changed. */
-export interface ForecastCommit {
-  /** ISO 8601 author date. */
-  readonly authoredAt: string;
-  readonly files: readonly string[];
-}
+import { HistoryCommit } from './history-dataset';
+
+/** A commit reduced to its moment and the files it counts for. */
+export type ForecastCommit = Pick<HistoryCommit, 'authoredAt' | 'files'>;
 
 /** One file's recent-versus-prior churn. */
 export interface ForecastFile {
@@ -36,8 +34,6 @@ export interface Forecast {
 }
 
 const DEFAULT_MIN_RECENT = 2;
-/** Commits touching more than this many files are churn noise (sweeps, merges). */
-const DEFAULT_MAX_COMMIT_FILES = 25;
 
 const EMPTY: Forecast = { files: [], splitAt: 0, from: 0, to: 0 };
 
@@ -46,26 +42,23 @@ const EMPTY: Forecast = { files: [], splitAt: 0, from: 0, to: 0 };
  * [oldest…newest] is split at its midpoint; a file's `acceleration` is its
  * recent-half change count minus its older-half count. Only files with at least
  * `minRecent` recent commits and positive acceleration are returned (the rising
- * ones), hottest first. Over-large commits are dropped as noise, like hotspots.
+ * ones), hottest first. Only commits with files that count span the window.
  */
 export function computeForecast(
   commits: Iterable<ForecastCommit>,
-  options: { minRecent?: number; maxCommitFiles?: number } = {},
+  options: { minRecent?: number } = {},
 ): Forecast {
   const minRecent = options.minRecent ?? DEFAULT_MIN_RECENT;
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
 
   const times = new Map<string, number[]>();
   let from = Infinity;
   let to = -Infinity;
   for (const commit of commits) {
     const time = Date.parse(commit.authoredAt);
-    if (Number.isNaN(time)) continue;
-    const files = [...new Set(commit.files)];
-    if (files.length === 0 || files.length > maxCommitFiles) continue;
+    if (Number.isNaN(time) || commit.files.length === 0) continue;
     if (time < from) from = time;
     if (time > to) to = time;
-    for (const file of files) {
+    for (const file of commit.files) {
       let arr = times.get(file);
       if (!arr) times.set(file, (arr = []));
       arr.push(time);

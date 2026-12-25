@@ -89,7 +89,7 @@ import { CopyButton } from './copy-button';
           [class]="
             selectedSha() === null
               ? 'bg-indigo-500/15 text-zinc-100'
-              : 'text-zinc-400 hover:bg-white/5'
+              : 'text-zinc-400 hover:bg-overlay/5'
           "
           (click)="commitSelect.emit(null)"
         >
@@ -108,7 +108,7 @@ import { CopyButton } from './copy-button';
             @for (rel of related(); track rel.path) {
               <button
                 type="button"
-                class="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-[11px] text-zinc-400 transition hover:bg-white/5 hover:text-zinc-200"
+                class="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-[11px] text-zinc-400 transition hover:bg-overlay/5 hover:text-zinc-200"
                 [title]="rel.path"
                 (click)="relatedSelect.emit(rel.path)"
               >
@@ -124,7 +124,7 @@ import { CopyButton } from './copy-button';
             <div class="flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate text-[11px] font-medium text-indigo-200">
                 Tracing {{ rangeLabel(t) }}
-                <span class="font-mono font-normal text-indigo-300/70">
+                <span class="font-mono font-normal text-indigo-300/80">
                   @ {{ abbrev(t.anchorSha) }}</span
                 >
               </span>
@@ -133,12 +133,12 @@ import { CopyButton } from './copy-button';
                   [value]="traceMarkdown(t)"
                   label="Copy"
                   title="Copy this trace as Markdown"
-                  buttonClass="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-indigo-300/80 transition hover:bg-white/10 hover:text-indigo-100"
+                  buttonClass="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-indigo-300/80 transition hover:bg-overlay/10 hover:text-indigo-100"
                 />
               }
               <button
                 type="button"
-                class="shrink-0 rounded p-0.5 text-indigo-300/70 transition hover:bg-white/10 hover:text-indigo-100"
+                class="shrink-0 rounded p-0.5 text-indigo-300/80 transition hover:bg-overlay/10 hover:text-indigo-100"
                 (click)="traceClear.emit()"
                 aria-label="Stop tracing"
                 title="Show the full history again"
@@ -156,7 +156,7 @@ import { CopyButton } from './copy-button';
                 </svg>
               </button>
             </div>
-            <p class="mt-0.5 text-[10px] leading-4 text-indigo-300/60">
+            <p class="mt-0.5 text-[10px] leading-4 text-indigo-300/80">
               Only commits that changed these lines.
             </p>
           </div>
@@ -171,7 +171,7 @@ import { CopyButton } from './copy-button';
               [class]="
                 selectedSha() === hit.commit.sha
                   ? 'bg-indigo-500/15 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-white/5'
+                  : 'text-zinc-400 hover:bg-overlay/5'
               "
               (click)="traceSelect.emit(hit)"
             >
@@ -181,7 +181,7 @@ import { CopyButton } from './copy-button';
               <span class="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-500">
                 <span class="font-mono">{{ abbrev(hit.commit.sha) }}</span>
                 <span class="truncate">{{ hit.commit.authorName }}</span>
-                <span class="shrink-0 text-indigo-300/70">{{ rangeLabel(hit.range) }}</span>
+                <span class="shrink-0 text-indigo-300/80">{{ rangeLabel(hit.range) }}</span>
                 @if (hit.path !== path()) {
                   <span class="truncate font-mono text-zinc-600">{{ hit.path }}</span>
                 }
@@ -347,7 +347,7 @@ import { CopyButton } from './copy-button';
                   [class]="
                     selectedSha() === commit.sha
                       ? 'bg-indigo-500/15 text-zinc-100'
-                      : 'text-zinc-400 hover:bg-white/5'
+                      : 'text-zinc-400 hover:bg-overlay/5'
                   "
                   (click)="commitSelect.emit(commit.sha)"
                 >

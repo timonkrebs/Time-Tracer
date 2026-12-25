@@ -9,18 +9,18 @@
  * on the Jaccard "degree", so a high ratio backed by little evidence (e.g. 100%
  * from two commits) is discounted below a well-supported one — and answer
  * "what's related to X?" by the share of X's commits that also touched the other
- * file. Commits that touch a great many files (sweeping refactors, merges,
- * formatters) are dropped, since they couple everything to everything.
+ * file. Commits that couple everything to everything (sweeping refactors,
+ * formatters) come without files, see `history-dataset.ts`.
  *
  * Pure and deterministic, so it stays decoupled from the store and is easy to
  * test; the store feeds it commits it has already walked.
  */
 
-/** A commit reduced to the set of files it changed. */
-export interface CommitFiles {
-  readonly sha: string;
-  readonly files: readonly string[];
-}
+import { HistoryCommit } from './history-dataset';
+import { UnionFind } from './union-find';
+
+/** A commit reduced to the distinct files it counts for. */
+export type CommitFiles = Pick<HistoryCommit, 'sha' | 'files'>;
 
 /** One pair of files that change together. */
 export interface CoChangePair {
@@ -41,8 +41,6 @@ export interface RelatedFile {
 }
 
 export interface CoChangeResult {
-  /** Commits that counted (after dropping over-large ones). */
-  readonly commitsUsed: number;
   /** Per-file change counts across the counted commits. */
   readonly changes: ReadonlyMap<string, number>;
   /** Coupled pairs with support ≥ `minSupport`, by confidence-weighted strength (strongest first). */
@@ -50,13 +48,10 @@ export interface CoChangeResult {
 }
 
 export interface CoChangeOptions {
-  /** Drop commits touching more than this many files (they add noise). */
-  readonly maxCommitFiles?: number;
   /** Fewest co-change commits for a pair to count as coupled. */
   readonly minSupport?: number;
 }
 
-const DEFAULT_MAX_COMMIT_FILES = 25;
 const DEFAULT_MIN_SUPPORT = 2;
 
 interface PairAccum {
@@ -87,19 +82,16 @@ export function computeCoChange(
   commits: Iterable<CommitFiles>,
   options: CoChangeOptions = {},
 ): CoChangeResult {
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const minSupport = options.minSupport ?? DEFAULT_MIN_SUPPORT;
 
   const changes = new Map<string, number>();
   // Keyed by "a\nb" (git paths never contain a newline); the value keeps a/b so
   // we never split a key that might contain awkward characters.
   const pairCounts = new Map<string, PairAccum>();
-  let commitsUsed = 0;
 
   for (const commit of commits) {
-    const files = [...new Set(commit.files)].sort();
-    if (files.length === 0 || files.length > maxCommitFiles) continue;
-    commitsUsed++;
+    if (commit.files.length === 0) continue;
+    const files = [...commit.files].sort(); // so a pair has one key, whichever file comes first
     for (const file of files) changes.set(file, (changes.get(file) ?? 0) + 1);
     for (let i = 0; i < files.length; i++) {
       for (let j = i + 1; j < files.length; j++) {
@@ -131,7 +123,7 @@ export function computeCoChange(
       x.pair.b.localeCompare(y.pair.b),
   );
 
-  return { commitsUsed, changes, pairs: scored.map((s) => s.pair) };
+  return { changes, pairs: scored.map((s) => s.pair) };
 }
 
 /** Files most coupled to `path`, by how often they rode along with its changes. */
@@ -183,31 +175,13 @@ export function clusterCoChange(
   const edges = pairs.filter((p) => p.degree >= minDegree);
 
   // Union-find over the files joined by the surviving edges.
-  const parent = new Map<string, string>();
-  const find = (x: string): string => {
-    let root = x;
-    while (parent.get(root) !== root) root = parent.get(root)!;
-    let cur = x;
-    while (parent.get(cur) !== root) {
-      const next = parent.get(cur)!;
-      parent.set(cur, root);
-      cur = next;
-    }
-    return root;
-  };
-  const add = (x: string): void => {
-    if (!parent.has(x)) parent.set(x, x);
-  };
-  for (const edge of edges) {
-    add(edge.a);
-    add(edge.b);
-    parent.set(find(edge.a), find(edge.b));
-  }
+  const joined = new UnionFind();
+  for (const edge of edges) joined.union(edge.a, edge.b);
 
   const filesByRoot = new Map<string, Set<string>>();
   const edgesByRoot = new Map<string, CoChangePair[]>();
   for (const edge of edges) {
-    const root = find(edge.a);
+    const root = joined.find(edge.a);
     let files = filesByRoot.get(root);
     if (!files) filesByRoot.set(root, (files = new Set()));
     files.add(edge.a);
@@ -310,34 +284,24 @@ export function moduleOf(path: string, depth: number): string {
  * smell) and hiding the within-module churn that is expected.
  *
  * Files at the repository root are ignored: manifests, lockfiles and docs are
- * cross-cutting config noise that would couple every module to "(root)".
- * Sweeps are dropped by their real file count *before* the roll-up (a 50-file
- * refactor stays noise even if it spans only three folders), then the same
- * pairing and scoring as {@link computeCoChange} runs over the modules.
+ * cross-cutting config noise that would couple every module to "(root)". The
+ * modules are then paired and scored like files in {@link computeCoChange}.
  */
 export function computeModuleCoChange(
   commits: Iterable<CommitFiles>,
-  options: { depth?: number; maxCommitFiles?: number; minSupport?: number } = {},
+  options: { depth?: number; minSupport?: number } = {},
 ): CoChangeResult {
   const depth = options.depth ?? 1;
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const moduleCommits: CommitFiles[] = [];
   for (const commit of commits) {
-    const files = [...new Set(commit.files)];
-    // Filter sweeps by the actual files touched, not the (smaller) module count.
-    if (files.length === 0 || files.length > maxCommitFiles) continue;
     const modules = new Set<string>();
-    for (const file of files) {
+    for (const file of commit.files) {
       const module = moduleOf(file, depth);
       if (module !== '') modules.add(module); // root files are config noise
     }
     moduleCommits.push({ sha: commit.sha, files: [...modules] });
   }
-  // Sweep filtering is already done, so don't re-cap on the module count.
-  return computeCoChange(moduleCommits, {
-    minSupport: options.minSupport,
-    maxCommitFiles: Number.POSITIVE_INFINITY,
-  });
+  return computeCoChange(moduleCommits, { minSupport: options.minSupport });
 }
 
 /**
@@ -345,24 +309,19 @@ export function computeModuleCoChange(
  * which no single module holds more than `dominance` of the files. A repo that
  * funnels everything through one folder chain (`src/app/…`) needs a deeper cut
  * before folders become meaningful, while a flat repo is fine at depth 1 —
- * this finds the right level without a knob. Sweep commits and root-level
- * files are ignored, so the depth is chosen from exactly the commit set
- * {@link computeModuleCoChange} will score — otherwise one 30-file top-level
- * sweep could make a shallow depth look balanced while every commit that
- * actually counts collapses into a single module.
+ * this finds the right level without a knob. Root-level files are ignored, so
+ * the depth is chosen from exactly the files {@link computeModuleCoChange} will
+ * score.
  */
 export function autoModuleDepth(
   commits: Iterable<CommitFiles>,
-  options: { maxDepth?: number; dominance?: number; maxCommitFiles?: number } = {},
+  options: { maxDepth?: number; dominance?: number } = {},
 ): number {
   const maxDepth = options.maxDepth ?? 4;
   const dominance = options.dominance ?? 0.5;
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const files = new Set<string>();
   for (const commit of commits) {
-    const unique = new Set(commit.files);
-    if (unique.size === 0 || unique.size > maxCommitFiles) continue; // sweep noise
-    for (const file of unique) if (file.includes('/')) files.add(file);
+    for (const file of commit.files) if (file.includes('/')) files.add(file);
   }
   if (files.size === 0) return 1;
   for (let depth = 1; depth < maxDepth; depth++) {
@@ -384,26 +343,23 @@ const DEFAULT_DRIVERS_PER_PAIR = 8;
 
 /**
  * The file pairs behind each cross-module coupling — what makes two modules
- * change together, concretely. Folds the commits directly (same sweep filter
- * as {@link computeModuleCoChange}), counting **only** pairs that bridge two
- * modules: same-module pairs — the overwhelming majority — and root files are
- * skipped at the commit level, so the full minSupport-1 pair list is never
- * materialized. Buckets are keyed `moduleA + '\n' + moduleB` with A < B,
- * strongest first, truncated to `perPair`.
+ * change together, concretely. Folds the commits directly, counting **only**
+ * pairs that bridge two modules: same-module pairs — the overwhelming majority —
+ * and root files are skipped at the commit level, so the full minSupport-1 pair
+ * list is never materialized. Buckets are keyed `moduleA + '\n' + moduleB` with
+ * A < B, strongest first, truncated to `perPair`.
  */
 export function modulePairDrivers(
   commits: Iterable<CommitFiles>,
   depth: number,
-  options: { maxCommitFiles?: number; perPair?: number } = {},
+  options: { perPair?: number } = {},
 ): ReadonlyMap<string, readonly CoChangePair[]> {
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const perPair = options.perPair ?? DEFAULT_DRIVERS_PER_PAIR;
 
   const changes = new Map<string, number>();
   const counts = new Map<string, PairAccum>();
   for (const commit of commits) {
-    const files = [...new Set(commit.files)].sort();
-    if (files.length === 0 || files.length > maxCommitFiles) continue;
+    const files = [...commit.files].sort();
     const modules = files.map((file) => moduleOf(file, depth));
     for (const file of files) changes.set(file, (changes.get(file) ?? 0) + 1);
     for (let i = 0; i < files.length; i++) {

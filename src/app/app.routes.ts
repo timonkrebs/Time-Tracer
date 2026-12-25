@@ -6,6 +6,8 @@ export const routes: Routes = [
     loadComponent: () => import('./features/loader/loader-page').then((m) => m.LoaderPage),
     title: 'Time Tracer',
   },
+  // The viewer routes set no `title`: the router would re-apply a static one
+  // on every query-param navigation; the viewer names the tab itself.
   {
     // Query params: `ref` (branch/tag/sha), `path` (selected file),
     // `at` (time travel), `view` (file/diff), `blame=0` (annotations off),
@@ -13,26 +15,22 @@ export const routes: Routes = [
     path: 'r/:owner/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'github' },
-    title: 'Time Tracer',
   },
   {
     path: 'gl/:owner/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'gitlab' },
-    title: 'Time Tracer',
   },
   {
     path: 'azd/:owner/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'azd' },
-    title: 'Time Tracer',
   },
   {
     // Bitbucket Cloud (bitbucket.org). `:owner` is the workspace id.
     path: 'bb/:owner/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'bitbucket' },
-    title: 'Time Tracer',
   },
   {
     // Bitbucket Server / Data Center. `:owner` is the project key; the instance
@@ -41,13 +39,11 @@ export const routes: Routes = [
     path: 'bbs/:owner/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'bitbucket-server' },
-    title: 'Time Tracer',
   },
   {
     path: 'local/:repo',
     loadComponent: () => import('./features/viewer/viewer-page').then((m) => m.ViewerPage),
     data: { provider: 'local', owner: 'local' },
-    title: 'Time Tracer',
   },
   {
     path: '**',

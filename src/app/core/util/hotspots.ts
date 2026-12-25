@@ -1,7 +1,7 @@
-import { CommitInfo } from '../models';
+import { HistoryCommit } from './history-dataset';
 
 /** The commit fields the metric needs (so callers can pass lighter shapes). */
-export type MetricCommit = Pick<CommitInfo, 'authorName' | 'authoredAt'>;
+export type MetricCommit = Pick<HistoryCommit, 'author' | 'authoredAt'>;
 
 /**
  * Per-file change metrics derived from a file's commit history — the
@@ -25,7 +25,7 @@ export interface FileMetric {
   readonly lastChange: string | null;
   /** ISO date of the oldest *loaded* commit that touched the file, or null. */
   readonly firstChange: string | null;
-  /** Distinct author names across the analysed history. */
+  /** People who changed the file across the analysed history (bots not counted). */
   readonly authors: number;
   /**
    * True when older commits exist beyond the loaded history pages, so
@@ -69,7 +69,7 @@ export function computeFileMetric(
   const authors = new Set<string>();
 
   for (const commit of commits) {
-    if (commit.authorName) authors.add(commit.authorName);
+    if (!commit.author.bot) authors.add(commit.author.id);
     const t = Date.parse(commit.authoredAt);
     if (Number.isNaN(t)) continue;
     const ageDays = Math.max(0, (now - t) / DAY_MS);
@@ -114,10 +114,8 @@ export function heatLevel(score: number): 0 | 1 | 2 | 3 | 4 {
   return 0;
 }
 
-/** Commits touching a file, with the file's size — the input to a hotspot. */
-export interface HotspotCommit extends MetricCommit {
-  readonly files: readonly string[];
-}
+/** A commit with the files it counts for — the input to a hotspot. */
+export type HotspotCommit = MetricCommit & Pick<HistoryCommit, 'files'>;
 
 /** A file ranked by recency-weighted churn, sized for the treemap. */
 export interface Hotspot {
@@ -127,26 +125,19 @@ export interface Hotspot {
   readonly size: number;
 }
 
-const DEFAULT_MAX_COMMIT_FILES = 25;
-
 /**
  * Ranks files by recency-weighted churn across a window of commits: groups the
- * commits per file and runs {@link computeFileMetric} on each. Commits touching
- * more than `maxCommitFiles` files (sweeps, merges) are skipped as churn noise.
- * Hottest first.
+ * commits per file and runs {@link computeFileMetric} on each. Hottest first.
  */
 export function computeHotspots(
   commits: Iterable<HotspotCommit>,
   sizes: ReadonlyMap<string, number>,
-  options: { now?: number; halfLifeDays?: number; maxCommitFiles?: number } = {},
+  options: { now?: number; halfLifeDays?: number } = {},
 ): Hotspot[] {
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
   const byFile = new Map<string, MetricCommit[]>();
 
   for (const commit of commits) {
-    const files = [...new Set(commit.files)];
-    if (files.length === 0 || files.length > maxCommitFiles) continue;
-    for (const file of files) {
+    for (const file of commit.files) {
       let bucket = byFile.get(file);
       if (!bucket) byFile.set(file, (bucket = []));
       bucket.push(commit);

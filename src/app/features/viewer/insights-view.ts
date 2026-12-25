@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  model,
   output,
   signal,
   viewChild,
@@ -29,6 +30,7 @@ import {
   surprisingCouplings,
 } from '../../core/util/co-change';
 import { ForceEdge, Point, forceLayout } from '../../core/util/force-layout';
+import { ScopePart, describeScope, scopeName, scopeSlug } from '../../core/util/history-label';
 import {
   PunchCard,
   monthWeekday,
@@ -39,12 +41,14 @@ import {
 import { HEAT_THRESHOLDS, Hotspot } from '../../core/util/hotspots';
 import { AuthorPresence, KnowledgeRisk, RISK_THRESHOLDS } from '../../core/util/knowledge';
 import { disambiguateLabels } from '../../core/util/path-label';
+import { plural, pluralNoun } from '../../core/util/plural';
 import { relativeTime } from '../../core/util/relative-time';
 import {
   CODE_HALF_LIFE_BENCHMARK,
   CohortBucket,
   DAYS_PER_YEAR,
   SurvivalReport,
+  foldTail,
   survivalAt,
 } from '../../core/util/survival';
 import {
@@ -57,6 +61,27 @@ import {
   collaboratorsOf,
 } from '../../core/util/team-graph';
 import { TreemapTile, squarify } from '../../core/util/treemap';
+import { SERIES_COLORS } from './series-colors';
+
+/** The Insights tabs; also the `?insights=` deep-link values. */
+export type InsightsTab =
+  | 'hotspots'
+  | 'coupling'
+  | 'team'
+  | 'knowledge'
+  | 'busfactor'
+  | 'wrapped'
+  | 'age';
+
+export const INSIGHTS_TABS: readonly InsightsTab[] = [
+  'hotspots',
+  'coupling',
+  'team',
+  'knowledge',
+  'busfactor',
+  'wrapped',
+  'age',
+];
 
 const MAX_PAIRS = 60;
 const MAX_RELATED = 100;
@@ -68,6 +93,8 @@ const MAX_RISK = 45;
 const MAX_HOLDERS = 10;
 /** Contributors listed in the bus-factor leaderboard before "+N more". */
 const MAX_CONTRIBUTORS = 40;
+/** Authors told apart in the "% of surviving code" bar; the rest are "Others". */
+const MAX_CODE_AUTHORS = 8;
 /** Risk-quadrant hover tooltip box, in treemap viewBox units. */
 const QUAD_TIP_W = 640;
 const QUAD_TIP_H = 150;
@@ -97,8 +124,8 @@ const CLUSTER_H = 220;
  * itself stays horizontal and readable.
  */
 const CLUSTER_ROTATION = (20 * Math.PI) / 180;
-/** Cold → hot fills, anchored at the five heat/risk thresholds. */
-const HEAT_FILLS = ['#3f3f46', '#854d0e', '#b45309', '#ea580c', '#ef4444'];
+/** Cold → hot fills at the five heat/risk thresholds; `styles.css` has the values per theme. */
+const HEAT_FILLS = [0, 1, 2, 3, 4].map((level) => `var(--heat-${level})`);
 
 /** Most active developers drawn in the team graph (the rest stay in the data). */
 const MAX_DEVELOPERS = 40;
@@ -113,36 +140,12 @@ const TEAM_W = 1600;
 const TEAM_H = 900;
 /** Padding (viewBox units) kept around the fitted graph for discs + labels. */
 const TEAM_MARGIN = 150;
-/** Categorical node fills, indexed by connected component (the "teams"). */
-const TEAM_COLORS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f472b6',
-  '#60a5fa',
-  '#a78bfa',
-  '#fb923c',
-  '#22d3ee',
-];
 /** Fill for a developer who shares no files with anyone (a silo). */
-const SILO_FILL = '#52525b';
+const SILO_FILL = 'var(--color-zinc-600)';
 /** Default blend toward the temporal (recent-collaboration) tie strength. */
 const DEFAULT_TEMPORAL_WEIGHT = 0.5;
 /** Edge pull (< 1) for the team layout — loosens tight clusters so labels stay legible. */
 const TEAM_ATTRACTION = 0.3;
-
-/** Linear interpolation between two `#rrggbb` colours, `t` clamped to [0,1]. */
-function lerpHex(from: string, to: string, t: number): string {
-  const c = Math.max(0, Math.min(1, t));
-  const f = parseInt(from.slice(1), 16);
-  const g = parseInt(to.slice(1), 16);
-  const mix = (shift: number): number => {
-    const a = (f >> shift) & 255;
-    const b = (g >> shift) & 255;
-    return Math.round(a + (b - a) * c);
-  };
-  return `#${((1 << 24) | (mix(16) << 16) | (mix(8) << 8) | mix(0)).toString(16).slice(1)}`;
-}
 
 /**
  * Cold → hot fill for `value`, interpolated *continuously* between the
@@ -157,7 +160,8 @@ function heatColor(value: number, thresholds: readonly number[]): string {
   for (let i = 1; i < thresholds.length; i++) {
     if (value < thresholds[i]) {
       const span = thresholds[i] - thresholds[i - 1] || 1;
-      return lerpHex(HEAT_FILLS[i - 1], HEAT_FILLS[i], (value - thresholds[i - 1]) / span);
+      const share = ((value - thresholds[i - 1]) / span) * 100;
+      return `color-mix(in srgb, ${HEAT_FILLS[i - 1]}, ${HEAT_FILLS[i]} ${share.toFixed(1)}%)`;
     }
   }
   return HEAT_FILLS[HEAT_FILLS.length - 1];
@@ -222,11 +226,16 @@ interface WrappedCard {
   /** The headline value (a name, count, date, …). */
   readonly value: string;
   readonly caption: string;
+  /** The part of the history it is about, for the exported poster. */
+  readonly scope: string;
   /** Accent colour (hex) for the title and card tint. */
   readonly accent: string;
   /** CSS background for the in-app card. */
   readonly bg: string;
 }
+
+/** Longest part of a path that goes into the name of an exported file. */
+const MAX_FILE_NAME_PATH = 100;
 
 const POSTER_FONT = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
 
@@ -236,6 +245,14 @@ function escapeXml(value: string): string {
     (char) =>
       ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char] ?? char,
   );
+}
+
+/** A share as a percentage. Next to nothing reads `<1%`, all but everything `>99%`. */
+function percent(share: number): string {
+  const rounded = Math.round(share * 100);
+  if (rounded === 0 && share > 0) return '<1%';
+  if (rounded === 100 && share < 1 - 1e-9) return '>99%'; // sums of shares are not exact
+  return `${rounded}%`;
 }
 
 function ellipsize(value: string, max: number): string {
@@ -262,7 +279,8 @@ function wrappedPoster(card: WrappedCard, repo: string): string {
     `<text x="96" y="556" font-size="40" fill="#a1a1aa">${escapeXml(ellipsize(card.caption, 40))}</text>` +
     `<text x="96" y="${size - 84}" font-size="30" font-weight="600" fill="#e4e4e7">` +
     `${escapeXml(ellipsize(repo, 36))}</text>` +
-    `<text x="96" y="${size - 40}" font-size="26" fill="#71717a">Time Tracer · Git Wrapped</text>` +
+    `<text x="96" y="${size - 40}" font-size="26" fill="#71717a">` +
+    `Time Tracer · Git Wrapped · ${escapeXml(card.scope)}</text>` +
     `</svg>`
   );
 }
@@ -285,7 +303,7 @@ function survivalJson(report: SurvivalReport, bucket: CohortBucket) {
       counts: Object.fromEntries(report.cohorts.counts),
     },
     authors: report.authors.map((author) => ({
-      author: author.author,
+      author: author.name,
       lines: author.lines,
       share: round(author.share, 4),
     })),
@@ -299,16 +317,16 @@ const COHORT_VB = { w: 340, h: 150, l: 38, r: 12, t: 12, b: 10 };
 const COHORT_BUCKETS: readonly CohortBucket[] = ['week', 'month', 'year'];
 /** Categorical fills for the authorship breakdown, cycled. */
 const AUTHOR_FILLS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f87171',
-  '#22d3ee',
-  '#c084fc',
-  '#f472b6',
-  '#a3e635',
-  '#fb923c',
-  '#94a3b8',
+  'var(--chart-indigo)',
+  'var(--chart-emerald)',
+  'var(--chart-amber)',
+  'var(--chart-red)',
+  'var(--chart-cyan)',
+  'var(--chart-purple)',
+  'var(--chart-pink)',
+  'var(--chart-lime)',
+  'var(--chart-orange)',
+  'var(--chart-slate)',
 ];
 
 interface GraphNode {
@@ -432,8 +450,8 @@ interface Quadrant {
       height: 0.75rem;
       width: 0.75rem;
       border-radius: 9999px;
-      background: #818cf8;
-      border: 2px solid #18181b;
+      background: var(--chart-indigo);
+      border: 2px solid var(--color-zinc-900);
       cursor: pointer;
     }
     .dual-range input[type='range']::-moz-range-thumb {
@@ -441,16 +459,16 @@ interface Quadrant {
       height: 0.75rem;
       width: 0.75rem;
       border-radius: 9999px;
-      background: #818cf8;
-      border: 2px solid #18181b;
+      background: var(--chart-indigo);
+      border: 2px solid var(--color-zinc-900);
       cursor: pointer;
     }
     .dual-range input[type='range']:focus-visible::-webkit-slider-thumb {
-      outline: 2px solid #a5b4fc;
+      outline: 2px solid var(--color-indigo-300);
       outline-offset: 1px;
     }
     .dual-range input[type='range']:focus-visible::-moz-range-thumb {
-      outline: 2px solid #a5b4fc;
+      outline: 2px solid var(--color-indigo-300);
       outline-offset: 1px;
     }
   `,
@@ -476,9 +494,10 @@ interface Quadrant {
         @for (format of exportFormats(); track format) {
           <button
             type="button"
-            class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
+            class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-zinc-700 disabled:hover:text-zinc-300"
+            [disabled]="!exportsReady()"
             (click)="exportCurrent(format)"
-            [title]="exportHint(format)"
+            [title]="exportsReady() ? exportHint(format) : 'Available once the analysis completes'"
           >
             {{ format.toUpperCase() }}
           </button>
@@ -498,131 +517,74 @@ interface Quadrant {
     <div class="slim-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
       @if (state() || focus() || survival()) {
         <!-- Tabs are always available once anything has been analysed. -->
-        <div class="mb-3 flex items-center gap-3 text-xs">
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'hotspots'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('hotspots')"
+        <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-1"
+            role="tablist"
+            aria-label="Insights tabs"
           >
-            Hotspots
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'coupling'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('coupling')"
-          >
-            Coupling
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'team'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('team')"
-          >
-            Team
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'knowledge'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('knowledge')"
-          >
-            Knowledge
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'busfactor'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('busfactor')"
-          >
-            Bus factor
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-1 font-medium transition"
-            [class]="
-              tab() === 'wrapped'
-                ? 'border-indigo-400 text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-300'
-            "
-            (click)="tab.set('wrapped')"
-          >
-            Git Wrapped
-          </button>
-          @if (survivalAvailable()) {
-            <button
-              type="button"
-              class="border-b-2 pb-1 font-medium transition"
-              [class]="
-                tab() === 'age'
-                  ? 'border-indigo-400 text-zinc-100'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-300'
-              "
-              (click)="tab.set('age')"
-            >
-              Age
-            </button>
-          }
-          <span class="flex-1"></span>
-          @if (tab() === 'age') {
-            @if (survival(); as sv) {
-              <span class="text-zinc-600">
-                @if (sv.status === 'reading' || sv.status === 'computing') {
-                  {{ sv.scanned }}{{ sv.total ? '/' + sv.total : '' }} commits…
-                } @else {
-                  {{ sv.total }} commits
-                }
-              </span>
+            @for (t of visibleTabs(); track t.key) {
+              <button
+                type="button"
+                role="tab"
+                class="whitespace-nowrap border-b-2 pb-1 font-medium transition"
+                [class]="
+                  tab() === t.key
+                    ? 'border-indigo-400 text-zinc-100'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                "
+                [attr.aria-selected]="tab() === t.key"
+                (click)="tab.set(t.key)"
+              >
+                {{ t.label }}
+              </button>
             }
-          } @else if (state(); as s) {
-            <span class="text-zinc-600">
-              @if (s.status === 'computing') {
-                {{ s.scanned }}{{ s.target === Infinity ? '' : '/' + s.target }} commits…
-              } @else {
-                {{ s.result.commitsUsed }} commits
-              }
-              @if (s.excludedFiles) {
-                <span
-                  class="text-zinc-700"
-                  [title]="
-                    s.excludedFiles +
-                    ' generated/vendored files (lockfiles, build output, minified assets) are excluded from these metrics'
-                  "
-                  >· {{ s.excludedFiles }} generated hidden</span
-                >
+          </div>
+          <!-- Goes to a line of its own where the panel is too narrow for both. -->
+          <div class="ml-auto flex items-center gap-3">
+            <span class="text-right text-zinc-600" role="group" aria-label="Commits analysed">
+              @for (part of scopeParts(); track $index) {
+                @if (!$first) {
+                  ·
+                }
+                @if (part.title; as title) {
+                  <span
+                    class="whitespace-nowrap underline decoration-dotted underline-offset-2"
+                    [title]="title"
+                    >{{ part.text }}</span
+                  >
+                } @else {
+                  <span class="whitespace-nowrap">{{ part.text }}</span>
+                }
               }
             </span>
-          }
+            @if (canLoadAll()) {
+              <button
+                type="button"
+                class="shrink-0 text-zinc-400 underline-offset-2 transition hover:text-zinc-200 hover:underline"
+                title="Analyze the whole history instead"
+                (click)="loadAll.emit()"
+              >
+                Load all
+              </button>
+            }
+          </div>
         </div>
 
-        @if (state()?.incomplete; as note) {
+        @if (shown()?.incomplete; as note) {
           <div
             class="mb-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs leading-5 text-amber-300"
             role="status"
           >
             Stopped early — showing partial insights from the commits loaded so far. {{ note }}
+          </div>
+        }
+        @if (analysisRunning()) {
+          <div
+            class="mb-3 rounded-lg border border-indigo-400/40 bg-indigo-500/10 px-3 py-2 text-xs leading-5 text-indigo-300"
+            role="status"
+          >
+            Analysis in progress — the figures below are partial and update as commits stream in.
           </div>
         }
 
@@ -673,7 +635,7 @@ interface Quadrant {
                     <g class="cursor-pointer" (click)="openFile.emit(tile.value.path)">
                       <title>
                         {{ tile.value.path }} — score {{ score(tile.value) }},
-                        {{ tile.value.metric.revisions }} changes
+                        {{ plural(tile.value.metric.revisions, 'change') }}
                       </title>
                       <rect
                         [attr.x]="tile.x"
@@ -681,7 +643,7 @@ interface Quadrant {
                         [attr.width]="tile.w"
                         [attr.height]="tile.h"
                         [attr.fill]="fill(tile.value)"
-                        stroke="#18181b"
+                        stroke="var(--color-zinc-900)"
                         stroke-width="2"
                         class="transition-opacity hover:opacity-80"
                       />
@@ -704,7 +666,7 @@ interface Quadrant {
                     <li>
                       <button
                         type="button"
-                        class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                        class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                         [title]="hot.path + ' — score ' + score(hot)"
                         (click)="openFile.emit(hot.path)"
                       >
@@ -748,7 +710,7 @@ interface Quadrant {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                           [title]="
                             file.path +
                             ' — ' +
@@ -803,12 +765,12 @@ interface Quadrant {
             <div class="mb-3 flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate text-sm text-zinc-200">
                 Coupling for
-                <span class="font-mono" [title]="f.focus">{{ label(f.focus ?? '') }}</span>
+                <span class="font-mono" [title]="focusPath()">{{ label(focusPath()) }}</span>
               </span>
               <button
                 type="button"
                 class="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
-                (click)="openFile.emit(f.focus ?? '')"
+                (click)="openFile.emit(focusPath())"
               >
                 Open file
               </button>
@@ -822,22 +784,23 @@ interface Quadrant {
             </div>
             <p class="mb-3 text-xs text-zinc-500">
               @if (f.status === 'computing') {
-                Walking this file's history… {{ f.scanned }} commits
+                Walking this file's history… {{ plural(f.history.scope.commits, 'commit') }}
               } @else if (f.status === 'error') {
                 {{ f.message }}
               } @else if (f.message) {
                 {{ f.message }}
               } @else {
-                Only files that change with it, across all {{ f.result.commitsUsed }}
-                {{ f.result.commitsUsed === 1 ? 'commit' : 'commits' }} that touched it — click one
-                to filter by it.
+                Only files that change with it, across
+                {{ f.history.scope.complete ? 'all' : 'the last' }}
+                {{ plural(f.history.scope.commits, 'commit') }} that touched it, also under earlier
+                names — click one to filter by it.
               }
             </p>
             @if (focusRelated().length) {
               <ul class="space-y-1">
                 @for (rel of focusRelated(); track rel.path) {
                   <li
-                    class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                    class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                   >
                     <button
                       type="button"
@@ -847,7 +810,16 @@ interface Quadrant {
                     >
                       {{ label(rel.path) }}
                     </button>
-                    <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+                    <span
+                      class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
+                      [title]="
+                        'Changed together in ' +
+                        plural(rel.support, 'commit') +
+                        ' of the ' +
+                        f.history.scope.counted +
+                        ' that count'
+                      "
+                    >
                       {{ rel.support }}× · {{ pct(rel.confidence) }}%
                     </span>
                   </li>
@@ -855,7 +827,7 @@ interface Quadrant {
               </ul>
             } @else if (f.status === 'ready') {
               <p class="text-sm text-zinc-500">
-                {{ label(f.focus ?? '') }} hasn't changed alongside other files in its history.
+                {{ label(focusPath()) }} hasn't changed alongside other files in its history.
               </p>
             }
           } @else if (state(); as s) {
@@ -863,7 +835,7 @@ interface Quadrant {
               <p class="text-sm text-rose-400">{{ s.message }}</p>
             } @else if (s.message) {
               <p class="text-sm text-zinc-500">{{ s.message }}</p>
-            } @else if (s.result.commitsUsed) {
+            } @else if (s.history.scope.counted) {
               <!--
                 Gated on commits analysed (not file pairs): module coupling can
                 exist even when no file pair clears minSupport, so the toggle
@@ -881,7 +853,7 @@ interface Quadrant {
                     [class]="
                       granularity() === 'files'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'hover:bg-white/10'
+                        : 'hover:bg-overlay/10'
                     "
                     [attr.aria-pressed]="granularity() === 'files'"
                     (click)="granularity.set('files')"
@@ -894,7 +866,7 @@ interface Quadrant {
                     [class]="
                       granularity() === 'modules'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'hover:bg-white/10'
+                        : 'hover:bg-overlay/10'
                     "
                     [attr.aria-pressed]="granularity() === 'modules'"
                     (click)="granularity.set('modules')"
@@ -974,7 +946,7 @@ interface Quadrant {
                                 [attr.y1]="edge.y1"
                                 [attr.x2]="edge.x2"
                                 [attr.y2]="edge.y2"
-                                stroke="#818cf8"
+                                stroke="var(--chart-indigo)"
                                 [attr.stroke-opacity]="edge.opacity"
                                 [attr.stroke-width]="edge.width"
                               />
@@ -984,8 +956,8 @@ interface Quadrant {
                                 text-anchor="middle"
                                 dominant-baseline="central"
                                 font-size="9"
-                                fill="#c7d2fe"
-                                stroke="#09090b"
+                                fill="var(--color-indigo-200)"
+                                stroke="var(--color-zinc-950)"
                                 stroke-width="2.5"
                                 paint-order="stroke"
                                 class="pointer-events-none font-mono tabular-nums"
@@ -997,13 +969,18 @@ interface Quadrant {
                           @for (node of graph.nodes; track node.path) {
                             <g>
                               <title>{{ node.path }}</title>
-                              <circle [attr.cx]="node.x" [attr.cy]="node.y" r="5" fill="#818cf8" />
+                              <circle
+                                [attr.cx]="node.x"
+                                [attr.cy]="node.y"
+                                r="5"
+                                fill="var(--chart-indigo)"
+                              />
                               <text
                                 [attr.x]="node.x"
                                 [attr.y]="node.y - 9"
                                 text-anchor="middle"
                                 font-size="11"
-                                fill="#e4e4e7"
+                                fill="var(--color-zinc-200)"
                                 class="pointer-events-none font-mono"
                               >
                                 {{ nodeLabel(node.label) }}
@@ -1043,7 +1020,7 @@ interface Quadrant {
                           </span>
                           <span
                             class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
-                            title="Changed together in {{ pair.support }} commits — {{
+                            title="Changed together in {{ plural(pair.support, 'commit') }} — {{
                               pct(pair.degree)
                             }}% of the commits touching either"
                           >
@@ -1104,7 +1081,7 @@ interface Quadrant {
                                 [attr.y1]="edge.y1"
                                 [attr.x2]="edge.x2"
                                 [attr.y2]="edge.y2"
-                                stroke="#818cf8"
+                                stroke="var(--chart-indigo)"
                                 [attr.stroke-opacity]="edge.opacity"
                                 [attr.stroke-width]="edge.width"
                               />
@@ -1114,8 +1091,8 @@ interface Quadrant {
                                 text-anchor="middle"
                                 dominant-baseline="central"
                                 font-size="9"
-                                fill="#c7d2fe"
-                                stroke="#09090b"
+                                fill="var(--color-indigo-200)"
+                                stroke="var(--color-zinc-950)"
                                 stroke-width="2.5"
                                 paint-order="stroke"
                                 class="pointer-events-none font-mono tabular-nums"
@@ -1127,13 +1104,18 @@ interface Quadrant {
                           @for (node of graph.nodes; track node.path) {
                             <g class="cursor-pointer" (click)="focusFile.emit(node.path)">
                               <title>{{ node.path }}</title>
-                              <circle [attr.cx]="node.x" [attr.cy]="node.y" r="5" fill="#818cf8" />
+                              <circle
+                                [attr.cx]="node.x"
+                                [attr.cy]="node.y"
+                                r="5"
+                                fill="var(--chart-indigo)"
+                              />
                               <text
                                 [attr.x]="node.x"
                                 [attr.y]="node.y - 9"
                                 text-anchor="middle"
                                 font-size="11"
-                                fill="#e4e4e7"
+                                fill="var(--color-zinc-200)"
                                 class="pointer-events-none font-mono"
                               >
                                 {{ nodeLabel(node.label) }}
@@ -1141,7 +1123,9 @@ interface Quadrant {
                             </g>
                           }
                         </svg>
-                        <p class="text-center text-[11px] text-zinc-600">{{ graph.files }} files</p>
+                        <p class="text-center text-[11px] text-zinc-600">
+                          {{ plural(graph.files, 'file') }}
+                        </p>
                       </div>
                     }
                   </div>
@@ -1154,7 +1138,7 @@ interface Quadrant {
                 <ul class="space-y-1">
                   @for (pair of pairs(); track $index) {
                     <li
-                      class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                      class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                     >
                       <span class="flex min-w-0 flex-1 items-center gap-1.5">
                         <button
@@ -1179,8 +1163,8 @@ interface Quadrant {
                         class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
                         [title]="
                           'co-changed in ' +
-                          pair.support +
-                          ' commits · coupled ' +
+                          plural(pair.support, 'commit') +
+                          ' · coupled ' +
                           pct(pair.degree) +
                           '% of the time either file changes'
                         "
@@ -1206,7 +1190,7 @@ interface Quadrant {
                   <ul class="space-y-1">
                     @for (pair of surprising(); track $index) {
                       <li
-                        class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white/[0.03]"
+                        class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-overlay/[0.03]"
                       >
                         <span class="flex min-w-0 flex-1 items-center gap-1.5">
                           <button
@@ -1230,7 +1214,9 @@ interface Quadrant {
                         <span
                           class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
                           [title]="
-                            'co-changed in ' + pair.support + ' commits, across distant folders'
+                            'co-changed in ' +
+                            plural(pair.support, 'commit') +
+                            ', across distant folders'
                           "
                         >
                           {{ pair.support }}× · {{ pct(pair.degree) }}%
@@ -1281,15 +1267,24 @@ interface Quadrant {
               <div
                 class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-600"
               >
-                <span class="tabular-nums">{{ graph().developers.length }} developers</span>
+                <span class="tabular-nums">{{
+                  plural(graph().developers.length, 'developer')
+                }}</span>
                 <span>·</span>
-                <span class="tabular-nums">{{ graph().collaborations.length }} ties</span>
+                <span class="tabular-nums">{{ plural(graph().collaborations.length, 'tie') }}</span>
                 @if (graph().silos.length) {
                   <span>·</span>
                   <span class="tabular-nums">{{ graph().silos.length }} working solo</span>
                 }
                 @if (moreDevelopers() > 0) {
-                  <span class="text-zinc-700">· showing the {{ maxDevelopers }} most active</span>
+                  <span class="text-zinc-600">· showing the {{ maxDevelopers }} most active</span>
+                }
+                @if (s.history.scope.byBots; as bots) {
+                  <span
+                    class="text-zinc-600"
+                    title="Automated accounts are not listed as people. Their commits still count as changes in Hotspots and Coupling."
+                    >· {{ plural(bots, 'bot commit') }} not shown</span
+                  >
                 }
                 @if (graph().collaborations.length) {
                   <span
@@ -1329,7 +1324,7 @@ interface Quadrant {
                       [attr.y1]="edge.y1"
                       [attr.x2]="edge.x2"
                       [attr.y2]="edge.y2"
-                      stroke="#6366f1"
+                      stroke="var(--chart-link)"
                       [attr.stroke-opacity]="edgeOpacity(edge)"
                       [attr.stroke-width]="edge.width"
                     />
@@ -1346,7 +1341,9 @@ interface Quadrant {
                         [attr.cy]="node.y"
                         [attr.r]="node.r"
                         [attr.fill]="node.fill"
-                        [attr.stroke]="selected() === node.id ? '#fafafa' : '#18181b'"
+                        [attr.stroke]="
+                          selected() === node.id ? 'var(--color-zinc-50)' : 'var(--color-zinc-900)'
+                        "
                         [attr.stroke-width]="selected() === node.id ? 4 : 2"
                       />
                       <text
@@ -1354,7 +1351,7 @@ interface Quadrant {
                         [attr.y]="node.ly"
                         [attr.text-anchor]="node.anchor"
                         font-size="20"
-                        fill="#d4d4d8"
+                        fill="var(--color-zinc-300)"
                         class="pointer-events-none font-mono"
                       >
                         {{ node.label }}
@@ -1384,7 +1381,7 @@ interface Quadrant {
                       >{{ dev.name }}</span
                     >
                     <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                      {{ dev.commits }} commits · {{ dev.files }} files
+                      {{ plural(dev.commits, 'commit') }} · {{ plural(dev.files, 'file') }}
                     </span>
                     <button
                       type="button"
@@ -1403,7 +1400,7 @@ interface Quadrant {
                     <ul class="space-y-1">
                       @for (mate of selectedCollaborators(); track mate.id) {
                         <li
-                          class="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-white/[0.03]"
+                          class="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-overlay/[0.03]"
                         >
                           <span
                             class="size-2 shrink-0 rounded-full"
@@ -1441,7 +1438,7 @@ interface Quadrant {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                          class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                           [title]="dev.name"
                           (click)="toggleDeveloper(dev.id)"
                         >
@@ -1543,8 +1540,8 @@ interface Quadrant {
               </div>
               @if (riskList().length) {
                 <p class="mb-2 text-xs leading-5 text-zinc-400">
-                  <span class="font-medium text-zinc-200">{{ departedKnowledgePct() }}%</span> of
-                  authored knowledge has gone quiet.
+                  <span class="font-medium text-zinc-200">{{ quietKnowledge() }}</span> of authored
+                  knowledge is held by people who have gone quiet.
                   @if (busFactorOne() > 0) {
                     <span class="text-zinc-500"
                       >{{ busFactorOne() }}
@@ -1566,7 +1563,7 @@ interface Quadrant {
                       [attr.y1]="q.y1"
                       [attr.x2]="q.midX"
                       [attr.y2]="q.y0"
-                      stroke="#3f3f46"
+                      stroke="var(--color-zinc-700)"
                       stroke-width="1.5"
                       stroke-dasharray="6 7"
                     />
@@ -1575,7 +1572,7 @@ interface Quadrant {
                       [attr.y1]="q.midY"
                       [attr.x2]="q.x1"
                       [attr.y2]="q.midY"
-                      stroke="#3f3f46"
+                      stroke="var(--color-zinc-700)"
                       stroke-width="1.5"
                       stroke-dasharray="6 7"
                     />
@@ -1583,19 +1580,24 @@ interface Quadrant {
                       [attr.x]="q.x1"
                       [attr.y]="q.y0 + 40"
                       text-anchor="end"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                       font-size="22"
                     >
                       larger files →
                     </text>
-                    <text [attr.x]="q.x0 - 6" [attr.y]="q.y1 - 16" fill="#71717a" font-size="22">
+                    <text
+                      [attr.x]="q.x0 - 6"
+                      [attr.y]="q.y1 - 16"
+                      fill="var(--color-zinc-500)"
+                      font-size="22"
+                    >
                       ↑ more orphaned
                     </text>
                     <text
                       [attr.x]="q.x1"
                       [attr.y]="q.y1 - 16"
                       text-anchor="end"
-                      fill="#a1a1aa"
+                      fill="var(--color-zinc-400)"
                       font-size="22"
                     >
                       most at risk ↗
@@ -1613,7 +1615,7 @@ interface Quadrant {
                             [attr.cy]="p.cy"
                             [attr.r]="p.r + 7"
                             fill="none"
-                            stroke="#818cf8"
+                            stroke="var(--chart-indigo)"
                             stroke-width="3"
                           />
                         }
@@ -1622,10 +1624,8 @@ interface Quadrant {
                           [attr.cy]="p.cy"
                           [attr.r]="p.r"
                           [attr.fill]="p.fill"
-                          fill-opacity="0.7"
-                          stroke="#18181b"
+                          stroke="var(--color-zinc-900)"
                           stroke-width="2"
-                          class="transition-opacity hover:opacity-100"
                         />
                       </g>
                     }
@@ -1636,7 +1636,7 @@ interface Quadrant {
                           [attr.cy]="h.cy"
                           [attr.r]="h.r"
                           fill="none"
-                          stroke="#fafafa"
+                          stroke="var(--color-zinc-50)"
                           stroke-width="2.5"
                         />
                         <rect
@@ -1645,15 +1645,15 @@ interface Quadrant {
                           [attr.width]="quadTipW"
                           [attr.height]="quadTipH"
                           rx="12"
-                          fill="#09090b"
+                          fill="var(--color-zinc-950)"
                           fill-opacity="0.95"
-                          stroke="#3f3f46"
+                          stroke="var(--color-zinc-700)"
                           stroke-width="1.5"
                         />
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 46"
-                          fill="#fafafa"
+                          fill="var(--color-zinc-50)"
                           font-size="26"
                           font-weight="600"
                         >
@@ -1662,7 +1662,7 @@ interface Quadrant {
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 86"
-                          fill="#a1a1aa"
+                          fill="var(--color-zinc-400)"
                           font-size="23"
                         >
                           {{ pct(h.file.orphanedShare) }}% orphaned · {{ sizeOf(h.file.size) }}
@@ -1670,7 +1670,7 @@ interface Quadrant {
                         <text
                           [attr.x]="tipX(h) + 24"
                           [attr.y]="tipY(h) + 124"
-                          fill="#a1a1aa"
+                          fill="var(--color-zinc-400)"
                           font-size="23"
                         >
                           {{ expertLine(h.file) }}
@@ -1698,7 +1698,7 @@ interface Quadrant {
                     >
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-white/[0.03]"
+                        class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left text-sm transition hover:bg-overlay/[0.03]"
                         [attr.aria-pressed]="selectedRisk() === risk.path"
                         [title]="
                           label(risk.path) +
@@ -1725,7 +1725,7 @@ interface Quadrant {
                             ex.name
                           }}</span>
                           @if (!ex.active && ex.lastActiveAt) {
-                            <span class="shrink-0 text-[11px] text-amber-500/80"
+                            <span class="shrink-0 text-[11px] text-amber-300/80"
                               >gone {{ when(ex.lastActiveAt) }}</span
                             >
                           }
@@ -1742,7 +1742,7 @@ interface Quadrant {
                       </button>
                       <button
                         type="button"
-                        class="shrink-0 rounded p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-indigo-300"
+                        class="shrink-0 rounded p-1.5 text-zinc-500 transition hover:bg-overlay/[0.06] hover:text-indigo-300"
                         [attr.aria-label]="'Open ' + risk.path"
                         [title]="'Open ' + label(risk.path)"
                         (click)="openFile.emit(risk.path)"
@@ -1771,25 +1771,25 @@ interface Quadrant {
                     Knowledge holders
                   </p>
                   <ul class="space-y-1.5">
-                    @for (a of knowledgeHolders(); track a.name) {
+                    @for (a of knowledgeHolders(); track a.id) {
                       <li>
                         <div class="flex items-baseline gap-2 text-xs">
                           <span class="min-w-0 flex-1 truncate text-zinc-200" [title]="a.name">{{
                             a.name
                           }}</span>
                           @if (!a.active && a.lastActiveAt) {
-                            <span class="shrink-0 text-[11px] text-amber-500/80"
+                            <span class="shrink-0 text-[11px] text-amber-300/80"
                               >gone {{ when(a.lastActiveAt) }}</span
                             >
                           }
-                          <span class="shrink-0 tabular-nums text-zinc-500"
-                            >{{ holderShare(a) }}%</span
-                          >
+                          <span class="shrink-0 tabular-nums text-zinc-500">{{
+                            percent(holderShare(a))
+                          }}</span>
                         </div>
                         <div class="mt-0.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
                           <div
                             class="h-full rounded-full"
-                            [style.width.%]="holderShare(a)"
+                            [style.width.%]="holderShare(a) * 100"
                             [style.background]="holderFill(a)"
                           ></div>
                         </div>
@@ -1827,22 +1827,16 @@ interface Quadrant {
                   Example: someone who wrote 70% of a file and left ~4 months ago, with the other
                   30% fresh, reads ≈ 35% orphaned.
                 </p>
-                @if (s.knowledge.partial) {
-                  <p class="mt-2 text-[11px] text-zinc-600">
-                    From the analysed commits only — Load all commits for a complete turnover
-                    picture.
-                  </p>
+                @if (partialNote(); as note) {
+                  <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
                 }
               } @else if (s.status === 'ready') {
                 @if (anyRisk()) {
                   <p class="text-sm text-zinc-500">No files within the selected size range.</p>
                 } @else {
                   <p class="text-sm text-zinc-500">No authored activity in the analysed commits.</p>
-                  @if (s.knowledge.partial) {
-                    <p class="mt-2 text-[11px] text-zinc-600">
-                      From the analysed commits only — Load all commits for a complete turnover
-                      picture.
-                    </p>
+                  @if (partialNote(); as note) {
+                    <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
                   }
                 }
               } @else {
@@ -1886,14 +1880,17 @@ interface Quadrant {
                       {{ departedCount() === 1 ? 'contributor leaves' : 'contributors leave' }},
                       <span class="font-medium text-amber-300">{{ d.newlyOrphaned }}</span>
                       more {{ d.newlyOrphaned === 1 ? 'file' : 'files' }} would be orphaned —
-                      {{ d.orphanedAfter }}/{{ d.filesWithExperts }} owned files ({{
+                      {{ d.orphanedAfter }}/{{ d.filesWithExperts }} owned
+                      {{ pluralNoun(d.filesWithExperts, 'file') }} ({{
                         orphanPct(d.orphanedAfter, d.filesWithExperts)
                       }}%) left with no active expert.
                     </p>
                   } @else {
                     <p class="text-sm text-zinc-400">
-                      {{ d.alreadyOrphaned }}/{{ d.filesWithExperts }} owned files are already
-                      orphaned (no active expert). Pick contributors to see who else holds the keys.
+                      {{ d.alreadyOrphaned }}/{{ d.filesWithExperts }} owned
+                      {{ pluralNoun(d.filesWithExperts, 'file') }}
+                      {{ d.filesWithExperts === 1 ? 'is' : 'are' }} already orphaned (no active
+                      expert). Pick contributors to see who else holds the keys.
                     </p>
                   }
                   <svg
@@ -1902,20 +1899,20 @@ interface Quadrant {
                     preserveAspectRatio="none"
                     aria-hidden="true"
                   >
-                    <rect x="0" y="0" width="100" height="4" fill="#3f3f46" />
+                    <rect x="0" y="0" width="100" height="4" fill="var(--color-zinc-700)" />
                     <rect
                       x="0"
                       y="0"
                       [attr.width]="barPct(d.alreadyOrphaned, d.filesWithExperts)"
                       height="4"
-                      fill="#ef4444"
+                      fill="var(--heat-4)"
                     />
                     <rect
                       [attr.x]="barPct(d.alreadyOrphaned, d.filesWithExperts)"
                       y="0"
                       [attr.width]="barPct(d.newlyOrphaned, d.filesWithExperts)"
                       height="4"
-                      fill="#f59e0b"
+                      fill="var(--chart-at-risk)"
                     />
                   </svg>
                   @if (newlyOrphanedTop().length) {
@@ -1944,17 +1941,17 @@ interface Quadrant {
                 </div>
               }
               <ul class="space-y-1">
-                @for (c of busListed(); track c.name) {
+                @for (c of busListed(); track c.id) {
                   <li>
                     <button
                       type="button"
                       class="flex w-full items-center gap-2 rounded px-2 py-1 text-left transition"
                       [class]="
-                        isDeparted(c.name)
+                        isDeparted(c.id)
                           ? 'bg-amber-500/15 ring-1 ring-amber-400/40'
-                          : 'hover:bg-white/[0.03]'
+                          : 'hover:bg-overlay/[0.03]'
                       "
-                      (click)="toggleDeparted(c.name)"
+                      (click)="toggleDeparted(c.id)"
                       [title]="'Toggle ' + c.name + ' as departed'"
                     >
                       <span
@@ -1965,7 +1962,7 @@ interface Quadrant {
                       <span class="min-w-0 flex-1 truncate text-sm text-zinc-200">{{
                         c.name
                       }}</span>
-                      @if (aliveByAuthor().get(c.name); as lines) {
+                      @if (aliveByAuthor().get(c.id); as lines) {
                         <span
                           class="shrink-0 text-[11px] text-zinc-600 tabular-nums"
                           title="lines alive today"
@@ -1975,14 +1972,14 @@ interface Quadrant {
                       }
                       <span
                         class="shrink-0 text-[11px] text-zinc-500 tabular-nums"
-                        [title]="c.filesOwned + ' files owned (primary expert)'"
+                        [title]="plural(c.filesOwned, 'file') + ' owned (primary expert)'"
                       >
                         {{ c.filesOwned }} owned
                       </span>
                       <span
                         class="w-16 shrink-0 text-right text-[11px] tabular-nums"
                         [class]="c.busRisk > 0 ? 'text-amber-300' : 'text-zinc-600'"
-                        [title]="c.busRisk + ' files orphaned if they left'"
+                        [title]="plural(c.busRisk, 'file') + ' orphaned if they left'"
                       >
                         {{ c.busRisk }} at risk
                       </span>
@@ -1993,10 +1990,8 @@ interface Quadrant {
               @if (busExtra() > 0) {
                 <p class="mt-1.5 text-[11px] text-zinc-600">+{{ busExtra() }} more contributors</p>
               }
-              @if (s.knowledge.partial) {
-                <p class="mt-2 text-[11px] text-zinc-600">
-                  Capped walk — load all commits for a complete picture.
-                </p>
+              @if (partialNote(); as note) {
+                <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
               }
             } @else if (s.status === 'ready') {
               <p class="text-sm text-zinc-500">No contributor data in the analysed commits.</p>
@@ -2031,13 +2026,21 @@ interface Quadrant {
               <div class="mb-2 flex items-start justify-between gap-3">
                 @if (insights(); as ins) {
                   <p class="min-w-0 text-xs text-zinc-500">
-                    {{ punch().total }} commits · busiest
+                    {{ plural(punch().total, 'commit') }} · busiest
                     <span class="text-zinc-300"
                       >{{ weekdayLabel(ins.peakDay) }} {{ ins.peakHour }}:00</span
                     >
                     · <span class="text-zinc-300">{{ pct(ins.afterHoursShare) }}%</span> after hours
                     · <span class="text-zinc-300">{{ pct(ins.weekendShare) }}%</span> weekends ·
                     active {{ ins.firstActiveHour }}:00–{{ ins.lastActiveHour }}:00
+                    @if (punchInUtc()) {
+                      ·
+                      <span
+                        class="underline decoration-dotted"
+                        title="The host reports commit times in UTC without the authors' time zones, so hours, after-hours and weekend shares are in UTC rather than each author's local time."
+                        >hours in UTC</span
+                      >
+                    }
                   </p>
                 }
                 <div
@@ -2051,7 +2054,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'hour'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('hour')"
                   >
@@ -2063,7 +2066,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'month'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('month')"
                   >
@@ -2075,7 +2078,7 @@ interface Quadrant {
                     [class]="
                       punchMode() === 'year'
                         ? 'bg-zinc-700/60 font-medium text-zinc-200'
-                        : 'text-zinc-400 hover:bg-white/10'
+                        : 'text-zinc-400 hover:bg-overlay/10'
                     "
                     (click)="punchMode.set('year')"
                   >
@@ -2112,8 +2115,7 @@ interface Quadrant {
                                 ' ' +
                                 punchView().colFull[$index] +
                                 ' — ' +
-                                count +
-                                ' commits'
+                                plural(count, 'commit')
                               "
                             ></div>
                           </td>
@@ -2121,7 +2123,7 @@ interface Quadrant {
                         <td class="pl-1">
                           <div
                             class="h-3 w-10 overflow-hidden rounded-sm bg-zinc-800"
-                            [title]="row.total + ' commits'"
+                            [title]="plural(row.total, 'commit')"
                           >
                             <div
                               class="h-full rounded-sm bg-indigo-400/70"
@@ -2137,7 +2139,7 @@ interface Quadrant {
                         <td class="align-bottom">
                           <div
                             class="flex h-6 items-end justify-center"
-                            [title]="total + ' commits'"
+                            [title]="plural(total, 'commit')"
                           >
                             <div
                               class="w-3 rounded-[1px] bg-indigo-400/70"
@@ -2151,10 +2153,8 @@ interface Quadrant {
                   </tbody>
                 </table>
               </div>
-              @if (s.knowledge.partial) {
-                <p class="mt-2 text-[11px] text-zinc-600">
-                  Capped walk — load all commits for the full pattern.
-                </p>
+              @if (partialNote(); as note) {
+                <p class="mt-2 text-[11px] text-zinc-600">{{ note }}</p>
               }
               @if (wrappedCards().length) {
                 <div class="mt-5 border-t border-zinc-800/70 pt-4">
@@ -2184,6 +2184,7 @@ interface Quadrant {
                     #wrappedTrack
                     class="slim-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
                   >
+                    <!-- Dark in either theme (literal colours), like the PNG a card exports. -->
                     @for (card of wrappedCards(); track card.key) {
                       <figure
                         class="relative flex aspect-square w-56 shrink-0 snap-start flex-col justify-between overflow-hidden rounded-xl border border-zinc-800 p-4"
@@ -2197,18 +2198,23 @@ interface Quadrant {
                         </figcaption>
                         <div class="min-h-0">
                           <p
-                            class="truncate text-2xl font-semibold text-zinc-50"
+                            class="truncate text-2xl font-semibold text-[#fafafa]"
                             [title]="card.value"
                           >
                             {{ card.value }}
                           </p>
-                          <p class="mt-1 line-clamp-2 text-xs text-zinc-400">{{ card.caption }}</p>
+                          <p class="mt-1 line-clamp-2 text-xs text-[#a1a1aa]">{{ card.caption }}</p>
                         </div>
                         <button
                           type="button"
-                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-zinc-200 transition hover:bg-black/40"
+                          class="absolute top-2 right-2 rounded border border-white/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-[#e4e4e7] transition hover:bg-black/40 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/20"
+                          [disabled]="!exportsReady()"
                           (click)="exportCard(card)"
-                          title="Download this card as a PNG"
+                          [title]="
+                            exportsReady()
+                              ? 'Download this card as a PNG'
+                              : 'Available once the analysis completes'
+                          "
                         >
                           PNG
                         </button>
@@ -2253,10 +2259,11 @@ interface Quadrant {
             @if (report()?.trackedLines) {
               <p class="mb-2 text-xs text-zinc-500">
                 @if (sv.status === 'error') {
-                  Partial result — {{ report()!.aliveLines }} lines alive before the walk stopped.
+                  Partial result — {{ plural(report()!.aliveLines, 'line') }} alive before the walk
+                  stopped.
                 } @else {
-                  How long code lives — {{ report()!.aliveLines }} lines alive across
-                  {{ sv.total }} commits.
+                  How long code lives — {{ plural(report()!.aliveLines, 'line') }} alive across the
+                  whole history of {{ plural(sv.read, 'commit') }}.
                 }
               </p>
 
@@ -2276,7 +2283,7 @@ interface Quadrant {
                       [attr.y1]="yt.y"
                       [attr.x2]="c.rightX"
                       [attr.y2]="yt.y"
-                      stroke="#27272a"
+                      stroke="var(--color-zinc-800)"
                       stroke-width="1"
                     />
                     <text
@@ -2284,7 +2291,7 @@ interface Quadrant {
                       [attr.y]="yt.y + 3"
                       text-anchor="end"
                       font-size="9"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                     >
                       {{ yt.label }}%
                     </text>
@@ -2295,7 +2302,7 @@ interface Quadrant {
                       [attr.y]="c.h - 12"
                       text-anchor="middle"
                       font-size="9"
-                      fill="#71717a"
+                      fill="var(--color-zinc-500)"
                     >
                       {{ xt.label }}y
                     </text>
@@ -2304,7 +2311,7 @@ interface Quadrant {
                   <polyline
                     [attr.points]="c.bench"
                     fill="none"
-                    stroke="#a1a1aa"
+                    stroke="var(--color-zinc-400)"
                     stroke-width="1.5"
                     stroke-dasharray="4 3"
                     stroke-opacity="0.7"
@@ -2315,12 +2322,17 @@ interface Quadrant {
                       [attr.y1]="c.t"
                       [attr.x2]="c.halfLifeX"
                       [attr.y2]="c.halfY"
-                      stroke="#34d399"
+                      stroke="var(--chart-emerald)"
                       stroke-width="1"
                       stroke-dasharray="2 2"
                     />
                   }
-                  <path [attr.d]="c.path" fill="none" stroke="#818cf8" stroke-width="2" />
+                  <path
+                    [attr.d]="c.path"
+                    fill="none"
+                    stroke="var(--chart-indigo)"
+                    stroke-width="2"
+                  />
                 </svg>
                 <div class="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-zinc-400">
                   <span>
@@ -2384,10 +2396,10 @@ interface Quadrant {
                       [attr.d]="band.path"
                       [attr.fill]="band.color"
                       fill-opacity="0.85"
-                      stroke="#18181b"
+                      stroke="var(--color-zinc-900)"
                       stroke-width="0.4"
                     >
-                      <title>{{ band.key }} — {{ band.current }} lines now</title>
+                      <title>{{ band.key }} — {{ plural(band.current, 'line') }} now</title>
                     </path>
                   }
                 </svg>
@@ -2411,7 +2423,7 @@ interface Quadrant {
                   preserveAspectRatio="none"
                   data-chart-title="% of surviving code by author"
                 >
-                  @for (seg of c.segments; track seg.author) {
+                  @for (seg of c.segments; track $index) {
                     <rect
                       [attr.x]="seg.x"
                       y="0"
@@ -2420,13 +2432,15 @@ interface Quadrant {
                       [attr.fill]="seg.color"
                     >
                       <title>
-                        {{ seg.author }} — {{ seg.lines }} lines ({{ pct(seg.share) }}%)
+                        {{ seg.author }} — {{ plural(seg.lines, 'line') }} ({{
+                          percent(seg.share)
+                        }})
                       </title>
                     </rect>
                   }
                 </svg>
                 <ul class="mt-1.5 space-y-0.5">
-                  @for (seg of c.segments; track seg.author) {
+                  @for (seg of c.segments; track $index) {
                     <li class="flex items-center gap-2 text-xs">
                       <span
                         class="size-2 shrink-0 rounded-sm"
@@ -2434,7 +2448,7 @@ interface Quadrant {
                       ></span>
                       <span class="min-w-0 flex-1 truncate text-zinc-300">{{ seg.author }}</span>
                       <span class="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                        {{ seg.lines }} · {{ pct(seg.share) }}%
+                        {{ seg.lines }} · {{ percent(seg.share) }}
                       </span>
                     </li>
                   }
@@ -2468,9 +2482,13 @@ interface Quadrant {
         <div class="mx-auto max-w-md py-10 text-center">
           <h3 class="text-sm font-medium text-zinc-200">Find files that change together</h3>
           <p class="mt-2 text-xs leading-5 text-zinc-500">
-            Analyze the last {{ commitCap() }} commits for **hotspots** (files churning the most,
-            recently) and **change coupling** (files that change together) — or load the whole
-            history. One request per commit, so on the anonymous API budget add a token first.
+            Analyze up to the last {{ commitCap() }} commits, merges not counted, for
+            <span class="text-zinc-300">hotspots</span> (files churning the most, recently) and
+            <span class="text-zinc-300">change coupling</span> (files that change together) — or
+            load the whole history.
+            @if (!survivalAvailable()) {
+              One request per commit, so on the anonymous API budget add a token first.
+            }
           </p>
           <div class="mt-4 flex flex-wrap justify-center gap-2">
             <button
@@ -2542,7 +2560,9 @@ export class InsightsView {
   /** Leave Insights and open a file. */
   readonly openFile = output<string>();
 
-  protected readonly Infinity = Number.POSITIVE_INFINITY;
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
+  protected readonly percent = percent;
   protected readonly treemapW = TREEMAP_W;
   protected readonly treemapH = TREEMAP_H;
   protected readonly clusterW = CLUSTER_W;
@@ -2557,9 +2577,59 @@ export class InsightsView {
   /** File selected in the Knowledge list/quadrant — cross-highlights both, or null. */
   protected readonly selectedRisk = signal<string | null>(null);
   protected readonly benchmark = CODE_HALF_LIFE_BENCHMARK;
-  protected readonly tab = signal<
-    'hotspots' | 'coupling' | 'team' | 'knowledge' | 'busfactor' | 'wrapped' | 'age'
-  >('hotspots');
+  /** Active tab — two-way bound so the host can persist it in the URL. */
+  readonly tab = model<InsightsTab>('hotspots');
+
+  /** Tab strip entries; Age appears only where the survival walk is offered. */
+  protected readonly visibleTabs = computed<readonly { key: InsightsTab; label: string }[]>(() => {
+    const tabs: { key: InsightsTab; label: string }[] = [
+      { key: 'hotspots', label: 'Hotspots' },
+      { key: 'coupling', label: 'Coupling' },
+      { key: 'team', label: 'Team' },
+      { key: 'knowledge', label: 'Knowledge' },
+      { key: 'busfactor', label: 'Bus factor' },
+      { key: 'wrapped', label: 'Git Wrapped' },
+    ];
+    if (this.survivalAvailable()) tabs.push({ key: 'age', label: 'Age' });
+    return tabs;
+  });
+  /** The file the coupling is filtered by, '' without a filter. */
+  protected readonly focusPath = computed(() => this.focus()?.history.scope.focus ?? '');
+  /**
+   * The walk behind the figures on screen: the file filter's own in Coupling,
+   * else the overview. Null in the Age tab, which has a walk of a kind of its own.
+   */
+  protected readonly shown = computed<CoChangeState | null>(() => {
+    if (this.tab() === 'age') return null;
+    return (this.tab() === 'coupling' && this.focus()) || this.state();
+  });
+  /** What the figures on screen are based on, as stated in the header. */
+  protected readonly scopeParts = computed<readonly ScopePart[]>(() => {
+    if (this.tab() === 'age') return this.survivalScope();
+    const shown = this.shown();
+    return shown ? describeScope(shown.history.scope, shown.status === 'computing') : [];
+  });
+  /** Whether the overview stopped at its commit limit, so there is more to read. */
+  protected readonly canLoadAll = computed(() => {
+    const s = this.state();
+    return (
+      !!s &&
+      s === this.shown() &&
+      s.status === 'ready' &&
+      !s.incomplete &&
+      this.partialNote() !== ''
+    );
+  });
+  /** Says that the overview does not cover the whole history, '' when it does. */
+  protected readonly partialNote = computed(() => {
+    const s = this.state();
+    if (!s || s.status !== 'ready' || s.history.scope.complete) return '';
+    const base = `Based on the ${scopeName(s.history.scope)}`;
+    return s.incomplete
+      ? `${base}, up to where the analysis stopped.`
+      : `${base} — load all commits for the complete picture.`;
+  });
+
   protected readonly floor = CLUSTER_SIZE_FLOOR;
   protected readonly ceil = CLUSTER_SIZE_CEIL;
   protected readonly minClusterSize = signal(DEFAULT_MIN_CLUSTER_FILES);
@@ -2581,21 +2651,18 @@ export class InsightsView {
     };
   });
 
-  /** Largest analysed file size (bytes) — the top of the size-filter slider. */
-  protected readonly sizeCeil = computed(() => {
-    const s = this.state();
-    let max = 0;
-    for (const hot of s?.hotspots ?? []) max = Math.max(max, hot.size);
-    for (const risk of s?.knowledge.files ?? []) max = Math.max(max, risk.size);
-    return max;
-  });
+  /**
+   * Largest analysed file size (bytes) — the top of the size-filter slider. The
+   * hotspots are all files that changed, those of the Knowledge tab included.
+   */
+  protected readonly sizeCeil = computed(() =>
+    (this.state()?.hotspots ?? []).reduce((max, hot) => Math.max(max, hot.size), 0),
+  );
 
-  /** Only worth offering the size filter when there is a spread to filter. */
-  protected readonly canFilterBySize = computed(() => {
-    const s = this.state();
-    const files = (s?.hotspots.length ?? 0) + (s?.knowledge.files.length ?? 0);
-    return files > 1 && this.sizeCeil() > 0;
-  });
+  /** Only worth offering the size filter when there is more than one file to filter. */
+  protected readonly canFilterBySize = computed(
+    () => (this.state()?.hotspots.length ?? 0) > 1 && this.sizeCeil() > 0,
+  );
 
   /**
    * Selected upper size bound, in bytes. The slider position maps on a log2
@@ -2620,8 +2687,13 @@ export class InsightsView {
   );
   protected readonly focusRelated = computed(() => {
     const f = this.focus();
-    return f?.focus ? relatedFiles(f.result, f.focus, MAX_RELATED) : [];
+    return f ? relatedFiles(f.result, this.focusPath(), MAX_RELATED) : [];
   });
+
+  /** The commits behind the overview, for what is computed here on top of it. */
+  private readonly commits = computed(() => this.state()?.history.commits ?? []);
+  /** When they were authored (ISO), for the punch card and the Wrapped cards. */
+  private readonly commitTimes = computed(() => this.commits().map((commit) => commit.authoredAt));
 
   /** Coupling granularity: individual files vs. rolled-up folder modules. */
   protected readonly granularity = signal<'files' | 'modules'>('files');
@@ -2629,10 +2701,10 @@ export class InsightsView {
    * Folder grouping depth, picked automatically per repository: deep enough
    * that no single folder swallows the tree (`src/app/…`), no knob to tune.
    */
-  private readonly moduleDepth = computed(() => autoModuleDepth(this.state()?.commits ?? []));
+  private readonly moduleDepth = computed(() => autoModuleDepth(this.commits()));
   /** Coupling rolled up to folder modules at the automatic depth. */
   private readonly moduleResult = computed(() =>
-    computeModuleCoChange(this.state()?.commits ?? [], {
+    computeModuleCoChange(this.commits(), {
       depth: this.moduleDepth(),
       minSupport: MODULE_MIN_SUPPORT,
     }),
@@ -2648,7 +2720,7 @@ export class InsightsView {
    * big "Load all" walk never materializes the full file-pair list here.
    */
   private readonly moduleDrivers = computed(() =>
-    modulePairDrivers(this.state()?.commits ?? [], this.moduleDepth()),
+    modulePairDrivers(this.commits(), this.moduleDepth()),
   );
   /** Module clusters drawn as graphs — the architecture entanglement, visualised. */
   private readonly moduleClusters = computed(() =>
@@ -2694,7 +2766,7 @@ export class InsightsView {
   protected readonly list = computed(() => this.hotspots());
   /** Files whose churn is accelerating — the tech-debt forecast (top risers). */
   protected readonly forecast = computed(() =>
-    (this.state()?.forecast?.files ?? []).slice(0, MAX_FORECAST),
+    (this.state()?.forecast.files ?? []).slice(0, MAX_FORECAST),
   );
   protected readonly tiles = computed<TreemapTile<Hotspot>[]>(() =>
     squarify(
@@ -2756,17 +2828,17 @@ export class InsightsView {
   protected readonly totalKnowledge = computed(
     () => (this.state()?.knowledge.authors ?? []).reduce((sum, a) => sum + a.knowledge, 0) || 1,
   );
-  /** Share of authored knowledge held by contributors who've gone quiet, 0–100. */
-  protected readonly departedKnowledgePct = computed(() => {
-    const authors = this.state()?.knowledge.authors ?? [];
-    let total = 0;
-    let gone = 0;
-    for (const a of authors) {
-      total += a.knowledge;
-      gone += a.knowledge * a.departed;
-    }
-    return total > 0 ? Math.round((gone / total) * 100) : 0;
-  });
+  /**
+   * Share of the authored knowledge whose holders have gone quiet: the combined
+   * share of those the list below marks as gone.
+   */
+  protected readonly quietKnowledge = computed(() =>
+    percent(
+      (this.state()?.knowledge.authors ?? [])
+        .filter((author) => !author.active)
+        .reduce((sum, author) => sum + this.holderShare(author), 0),
+    ),
+  );
   /** Files only one contributor knows — a single point of failure. */
   protected readonly busFactorOne = computed(
     () => (this.state()?.knowledge.files ?? []).filter((f) => f.busFactor === 1).length,
@@ -2782,8 +2854,7 @@ export class InsightsView {
   /** Display labels for every file shown, full-path when basenames collide. */
   private readonly labels = computed(() => {
     const paths = new Set<string>();
-    const focus = this.focus()?.focus;
-    if (focus) paths.add(focus);
+    if (this.focusPath()) paths.add(this.focusPath());
     for (const rel of this.focusRelated()) paths.add(rel.path);
     for (const pair of this.pairs()) {
       paths.add(pair.a);
@@ -2879,6 +2950,27 @@ export class InsightsView {
 
   // ── Age tab ──────────────────────────────────────────────────────────────
   protected readonly report = computed(() => this.survival()?.report ?? null);
+
+  /** What the Age tab is based on; see {@link scopeParts}. */
+  private readonly survivalScope = computed<readonly ScopePart[]>(() => {
+    const walk = this.survival();
+    if (!walk) return [];
+    const { status, scanned, total, read } = walk;
+    if (status === 'reading') return [{ text: `reading ${plural(read, 'commit')}…` }];
+    if (status === 'computing') {
+      return [{ text: `${scanned}/${total} ${pluralNoun(total, 'commit')}…` }];
+    }
+    const parts: ScopePart[] = [
+      { text: `${status === 'ready' ? 'whole history · ' : ''}${plural(read, 'commit')}` },
+    ];
+    if (total < read) {
+      parts.push({
+        text: `${total} on the mainline`,
+        title: `Code age is replayed along the mainline, the first parent of every merge. The other ${plural(read - total, 'commit')} were made on branches and take effect in one step, with the merge that brought them in.`,
+      });
+    }
+    return parts;
+  });
 
   /** The Kaplan–Meier survival curve as SVG geometry, or null when there's nothing to plot. */
   protected readonly survivalChart = computed(() => {
@@ -2987,10 +3079,10 @@ export class InsightsView {
     const report = this.report();
     if (!report || report.aliveLines === 0) return null;
     let offset = 0;
-    const segments = report.authors.map((author, i) => {
+    const segments = foldTail(report.authors, MAX_CODE_AUTHORS).map((author, i) => {
       const width = author.share * 100;
       const segment = {
-        author: author.author,
+        author: author.name,
         color: this.authorFill(i),
         x: offset,
         width,
@@ -3006,7 +3098,7 @@ export class InsightsView {
   protected cohortFill(index: number, count: number): string {
     // Oldest cohort cool (blue), newest warm (orange).
     const hue = count <= 1 ? 210 : 210 - (190 * index) / (count - 1);
-    return `hsl(${hue.toFixed(0)} 70% 58%)`;
+    return `hsl(${hue.toFixed(0)} 70% var(--cohort-lightness))`;
   }
 
   /** Slider position (0 week, 1 month, 2 year) for the current granularity. */
@@ -3041,18 +3133,18 @@ export class InsightsView {
     Math.max(0, this.busBoard().length - MAX_CONTRIBUTORS),
   );
 
-  /** Contributors toggled as "departed" for the what-if simulation. */
+  /** Ids of the contributors toggled as "departed" for the what-if simulation. */
   private readonly departed = signal<ReadonlySet<string>>(new Set());
   protected departedCount(): number {
     return this.departed().size;
   }
-  protected isDeparted(name: string): boolean {
-    return this.departed().has(name);
+  protected isDeparted(id: string): boolean {
+    return this.departed().has(id);
   }
-  protected toggleDeparted(name: string): void {
+  protected toggleDeparted(id: string): void {
     const next = new Set(this.departed());
-    if (next.has(name)) next.delete(name);
-    else next.add(name);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
     this.departed.set(next);
   }
   protected clearDeparted(): void {
@@ -3068,25 +3160,30 @@ export class InsightsView {
     (this.departure()?.newlyOrphanedPaths ?? []).slice(0, 12),
   );
 
-  /** Lines alive today by author — populated only when a survival report exists. */
-  protected readonly aliveByAuthor = computed(() => {
-    const map = new Map<string, number>();
-    for (const author of this.survival()?.report?.authors ?? []) {
-      map.set(author.author, author.lines);
-    }
-    return map;
-  });
+  /** Lines alive today by author id — populated only when a survival report exists. */
+  protected readonly aliveByAuthor = computed(
+    () => new Map(this.report()?.authors.map(({ id, lines }) => [id, lines])),
+  );
 
   /** Commit punch card from the walked commit timestamps. */
-  protected readonly punch = computed<PunchCard>(() => punchCard(this.state()?.commitTimes ?? []));
+  protected readonly punch = computed<PunchCard>(() => punchCard(this.commitTimes()));
   /** Which axes the punch card shows: weekday × hour, month × weekday, or year × weekday. */
   protected readonly punchMode = signal<'hour' | 'month' | 'year'>('hour');
   /** The coarser year × month histogram, for the toggle's "year" mode. */
-  protected readonly punchYear = computed(() => yearMonth(this.state()?.commitTimes ?? []));
+  protected readonly punchYear = computed(() => yearMonth(this.commitTimes()));
   /** The seasonal month × weekday histogram, for the toggle's "month" mode. */
-  protected readonly punchMonth = computed(() => monthWeekday(this.state()?.commitTimes ?? []));
+  protected readonly punchMonth = computed(() => monthWeekday(this.commitTimes()));
   /** Work-rhythm headline (peak slot, off-hours/weekend share, active span). */
   protected readonly insights = computed(() => punchInsights(this.punch()));
+  /**
+   * Whether every walked commit time is written in UTC (`Z` or `+00:00`).
+   * Hosts such as GitHub drop the author's zone, so the card's hours are then
+   * UTC hours, not the authors' local working hours, and the header says so.
+   */
+  protected readonly punchInUtc = computed(() => {
+    const times = this.commitTimes();
+    return times.length > 0 && times.every((time) => /(?:Z|[+-]00:?00)$/i.test(time.trim()));
+  });
 
   /**
    * The punch card as a labelled grid with marginals — one shape for every
@@ -3196,26 +3293,35 @@ export class InsightsView {
     const s = this.state();
     if (!s) return [];
     const cards: WrappedCard[] = [];
-    const add = (key: string, title: string, value: string, caption: string, accent: string) =>
+    const add = (
+      key: string,
+      title: string,
+      value: string,
+      caption: string,
+      accent: string,
+      scope = scopeName(s.history.scope),
+    ) =>
       cards.push({
         key,
         title,
         value,
         caption,
+        scope,
         accent,
-        bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%)`,
+        bg: `linear-gradient(140deg, ${accent}33, #0b0b0f 70%), #09090b`,
       });
-    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
-
-    const times = s.commitTimes ?? [];
+    const times = this.commitTimes();
     if (times.length) {
-      add(
-        'commits',
-        'Commits',
-        String(times.length),
-        `analysed${s.knowledge.partial ? ' (capped)' : ''}`,
-        '#818cf8',
-      );
+      const { complete, limit } = s.history.scope;
+      const caption =
+        s.status !== 'ready'
+          ? 'read so far'
+          : complete
+            ? 'in the whole history'
+            : s.incomplete || limit === null
+              ? 'read before the analysis stopped'
+              : 'the most recent ones';
+      add('commits', 'Commits', String(times.length), caption, '#818cf8');
     }
     // The contributor who removed the most lines across the analysed history
     // (knowledge.authors is sorted by knowledge, not by lines deleted). Shown
@@ -3259,9 +3365,9 @@ export class InsightsView {
     if (hottest) {
       add(
         'hottest',
-        'Most-churned file',
+        'Hottest file',
         this.label(hottest.path),
-        plural(hottest.metric.revisions, 'change'),
+        `${plural(hottest.metric.revisions, 'change')}, the recent ones weigh most`,
         '#fb923c',
       );
     }
@@ -3289,6 +3395,7 @@ export class InsightsView {
           oldestAlive,
           `${plural(report.aliveLines, 'line')} still live`,
           '#a78bfa',
+          'whole history', // the Age walk always reads all of it
         );
       }
     }
@@ -3304,9 +3411,11 @@ export class InsightsView {
 
   /** Renders a card as a 1080² poster PNG and downloads it. */
   protected async exportCard(card: WrappedCard): Promise<void> {
+    if (!this.exportsReady()) return;
     try {
       const blob = await svgToPngBlob(wrappedPoster(card, this.repoName()), 1080, 1080, 1);
-      downloadBlob(`${fileSlug(this.repoName())}-wrapped-${card.key}.png`, blob);
+      const name = [this.repoName(), 'wrapped', card.key, card.scope].map(fileSlug).join('-');
+      downloadBlob(`${name}.png`, blob);
     } catch {
       // Rasterization unsupported in this browser — nothing to download.
     }
@@ -3321,11 +3430,15 @@ export class InsightsView {
     // Applying a file filter is a coupling action — show that tab. Keyed on
     // the focused *file*: the state object is republished on every streamed
     // progress update, and reacting to its identity would snap the user back
-    // to Coupling every few commits for the whole walk.
-    let lastFocus: string | undefined;
+    // to Coupling every few commits for the whole walk. The first run only
+    // records a focus cached from a previous open — reacting to it would
+    // override the tab a deep link just asked for.
+    let lastFocus = '';
+    let firstRun = true;
     effect(() => {
-      const file = this.focus()?.focus;
-      if (file && file !== lastFocus) this.tab.set('coupling');
+      const file = this.focusPath();
+      if (!firstRun && file && file !== lastFocus) this.tab.set('coupling');
+      firstRun = false;
       lastFocus = file;
     });
     // The Age tab is local-only; if it's not offered (e.g. after opening a hosted
@@ -3458,7 +3571,7 @@ export class InsightsView {
         lx: point.x,
         ly: point.y + r + 22,
         anchor: 'middle',
-        fill: TEAM_COLORS[component % TEAM_COLORS.length],
+        fill: SERIES_COLORS[component % SERIES_COLORS.length],
         commits: dev.commits,
         files: dev.files,
         collaborators: dev.collaborators,
@@ -3513,9 +3626,8 @@ export class InsightsView {
   }
 
   protected nodeTitle(node: TeamNode): string {
-    const mates =
-      node.collaborators === 1 ? '1 collaborator' : `${node.collaborators} collaborators`;
-    return `${node.name} — ${node.commits} commits, ${node.files} files, ${mates}`;
+    const mates = plural(node.collaborators, 'collaborator');
+    return `${node.name} — ${plural(node.commits, 'commit')}, ${plural(node.files, 'file')}, ${mates}`;
   }
 
   protected fillFor(id: string): string {
@@ -3533,10 +3645,7 @@ export class InsightsView {
    * collaboration never reads as a flat `0%`), or `0%` only when truly nil.
    */
   protected tieLabel(mate: Collaborator): string {
-    const strength = blendStrength(mate.strength, mate.temporalStrength, this.temporalWeight());
-    const pct = Math.round(strength * 100);
-    if (pct > 0) return `${pct}%`;
-    return strength > 0 ? '<1%' : '0%';
+    return percent(blendStrength(mate.strength, mate.temporalStrength, this.temporalWeight()));
   }
 
   /** Selects a developer, or clears the selection when they are clicked again. */
@@ -3576,9 +3685,9 @@ export class InsightsView {
     return heatColor(author.departed, RISK_THRESHOLDS);
   }
 
-  /** A holder's share of the repo's authored knowledge, 0–100. */
+  /** A holder's share of the repo's authored knowledge, 0..1. */
   protected holderShare(author: AuthorPresence): number {
-    return Math.round((author.knowledge / this.totalKnowledge()) * 100);
+    return author.knowledge / this.totalKnowledge();
   }
 
   /**
@@ -3668,8 +3777,27 @@ export class InsightsView {
     return this.hasTabData() ? ['csv', 'json'] : [];
   });
 
+  /** True while the active tab's walk is still streaming results. */
+  protected readonly analysisRunning = computed(() => {
+    if (this.tab() === 'age') {
+      const status = this.survival()?.status;
+      return status === 'reading' || status === 'computing';
+    }
+    return this.shown()?.status === 'computing';
+  });
+
+  /**
+   * Exports unlock only once the walk completes — a mid-walk snapshot looks
+   * self-consistent but can differ enormously from the finished figures.
+   */
+  protected readonly exportsReady = computed(() => {
+    if (this.tab() === 'age') return this.survival()?.status === 'ready';
+    return this.shown()?.status === 'ready';
+  });
+
   /** Whether the active data tab has rows worth exporting. */
   private readonly hasTabData = computed(() => {
+    if (this.tab() === 'coupling' && this.focus()) return this.focusRelated().length > 0;
     const s = this.state();
     if (!s) return false;
     switch (this.tab()) {
@@ -3688,44 +3816,59 @@ export class InsightsView {
       case 'busfactor':
         return s.knowledge.authors.length > 0;
       case 'wrapped':
-        return (s.commitTimes?.length ?? 0) > 0;
+        return this.punch().total > 0;
       default:
         return false;
     }
   });
 
   protected exportHint(format: 'csv' | 'json' | 'png'): string {
-    const what = this.tab() === 'age' ? 'survival report' : `${this.tab()} table`;
-    return `Download the ${what} as ${format.toUpperCase()}`;
+    const shown = this.shown();
+    const what = shown ? `${this.tab()} table` : 'survival report';
+    const scope = shown ? scopeName(shown.history.scope) : 'whole history';
+    return `Download the ${what} as ${format.toUpperCase()} (${scope})`;
   }
 
   /** Saves the active tab's data in the chosen format. */
   protected exportCurrent(format: 'csv' | 'json' | 'png'): void {
-    const slug = fileSlug(this.repoName());
+    if (!this.exportsReady()) return;
+    const repo = fileSlug(this.repoName());
     if (this.tab() === 'age') {
       const report = this.report();
-      if (!report) return;
+      const walk = this.survival();
+      if (!report || !walk) return;
+      const name = `${repo}-code-survival-whole-history`;
       if (format === 'png') {
-        void this.exportSurvivalPng(slug);
+        void this.exportSurvivalPng(name);
       } else {
-        const json = toJson(survivalJson(report, this.cohortBucket()));
-        downloadText(`${slug}-code-survival.json`, JSON_MIME, json);
+        const scope = { commits: walk.read, mainlineCommits: walk.total, complete: true };
+        const json = toJson({ scope, ...survivalJson(report, this.cohortBucket()) });
+        downloadText(`${name}.json`, JSON_MIME, json);
       }
       return;
     }
     const dataset = this.tabDataset();
-    if (!dataset) return;
-    const modules = this.tab() === 'coupling' && this.granularity() === 'modules';
-    const name = `${slug}-${this.tab()}${modules ? '-modules' : ''}`;
+    const shown = this.shown();
+    if (!dataset || !shown) return;
+    const { scope } = shown.history;
+    // The file name states what the figures cover: a CSV has no room for it.
+    const modules = this.tab() === 'coupling' && !scope.focus && this.granularity() === 'modules';
+    const name = [
+      repo,
+      this.tab(),
+      ...(modules ? ['modules'] : []),
+      ...(scope.focus ? [fileSlug(scope.focus.slice(-MAX_FILE_NAME_PATH))] : []),
+      scopeSlug(scope),
+    ].join('-');
     if (format === 'csv') {
       downloadText(`${name}.csv`, CSV_MIME, toCsv(dataset.headers, dataset.rows));
     } else {
-      downloadText(`${name}.json`, JSON_MIME, toJson(dataset.json));
+      downloadText(`${name}.json`, JSON_MIME, toJson({ scope, ...dataset.json }));
     }
   }
 
   /** Rasterizes the Age tab's three SVG charts into one PNG and downloads it. */
-  private async exportSurvivalPng(slug: string): Promise<void> {
+  private async exportSurvivalPng(name: string): Promise<void> {
     const svgs = Array.from(
       this.host.nativeElement.querySelectorAll<SVGSVGElement>('svg[data-chart-title]'),
     );
@@ -3742,17 +3885,40 @@ export class InsightsView {
         inner: svg.innerHTML,
       };
     });
-    const header = `${this.repoName()} · code survival (${this.survival()?.total ?? 0} commits)`;
+    const scope = this.survivalScope()
+      .map(({ text }) => text)
+      .join(' · ');
+    const header = `${this.repoName()} · code survival · ${scope}`;
     const { markup, width, height } = composeStackedSvg(fragments, { header });
     try {
-      downloadBlob(`${slug}-code-survival.png`, await svgToPngBlob(markup, width, height, 2));
+      downloadBlob(`${name}.png`, await svgToPngBlob(markup, width, height, 2));
     } catch {
       // Rasterization unsupported in this browser — nothing to download.
     }
   }
 
   /** CSV header + rows and the JSON payload for the active data tab, or null. */
-  private tabDataset(): { headers: string[]; rows: unknown[][]; json: unknown } | null {
+  private tabDataset(): { headers: string[]; rows: unknown[][]; json: object } | null {
+    if (this.tab() === 'coupling') {
+      const f = this.focus();
+      if (f) {
+        // Export what the focused screen shows — its partner files, not the
+        // overview pairs behind it. Uncapped: the file carries the full list.
+        const related = relatedFiles(f.result, this.focusPath(), Infinity);
+        if (!related.length) return null;
+        return {
+          headers: ['file', 'coChanges', 'confidence'],
+          rows: related.map((r) => [r.path, r.support, round(r.confidence, 4)]),
+          json: {
+            related: related.map((r) => ({
+              file: r.path,
+              coChanges: r.support,
+              confidence: round(r.confidence, 4),
+            })),
+          },
+        };
+      }
+    }
     const s = this.state();
     if (!s) return null;
     switch (this.tab()) {
@@ -3778,7 +3944,6 @@ export class InsightsView {
             h.size,
           ]),
           json: {
-            commitsUsed: s.result.commitsUsed,
             hotspots: s.hotspots.map((h) => ({
               path: h.path,
               score: round(h.metric.score),
@@ -3801,7 +3966,6 @@ export class InsightsView {
             headers: ['moduleA', 'moduleB', 'coChanges', 'degree'],
             rows: modules.pairs.map((p) => [p.a, p.b, p.support, round(p.degree, 4)]),
             json: {
-              commitsUsed: modules.commitsUsed,
               modulePairs: modules.pairs.map((p) => ({
                 moduleA: p.a,
                 moduleB: p.b,
@@ -3817,7 +3981,6 @@ export class InsightsView {
           headers: ['fileA', 'fileB', 'coChanges', 'degree'],
           rows: pairs.map((p) => [p.a, p.b, p.support, round(p.degree, 4)]),
           json: {
-            commitsUsed: s.result.commitsUsed,
             pairs: pairs.map((p) => ({
               fileA: p.a,
               fileB: p.b,
@@ -3883,7 +4046,6 @@ export class InsightsView {
             f.busFactor,
           ]),
           json: {
-            commitsUsed: k.commitsUsed,
             authors: k.authors.map((a) => ({
               name: a.name,
               commits: a.commits,

@@ -36,7 +36,9 @@ describe('RecentRepos', () => {
     const recents = new RecentRepos();
     recents.record(repo({ owner: 'o', repo: 'r', provider: 'github' }));
     recents.record(repo({ owner: 'o', repo: 'r', provider: 'gitlab' }));
-    recents.record(repo({ owner: 'o', repo: 'r', provider: 'github', host: 'https://ghe.example.com' }));
+    recents.record(
+      repo({ owner: 'o', repo: 'r', provider: 'github', host: 'https://ghe.example.com' }),
+    );
 
     expect(recents.entries()).toHaveLength(3);
   });

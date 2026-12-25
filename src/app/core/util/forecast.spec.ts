@@ -35,19 +35,16 @@ describe('computeForecast', () => {
     expect(forecast.files).toEqual([]);
   });
 
-  it('drops sweeping commits and undated commits', () => {
-    const huge = Array.from({ length: 30 }, (_, i) => `f${i}.ts`);
-    const forecast = computeForecast(
-      [
-        { authoredAt: at(5), files: huge }, // > maxCommitFiles → ignored
-        { authoredAt: 'nope', files: ['a.ts'] }, // undated → ignored
-        { authoredAt: at(10), files: ['a.ts'] }, // window 10…40, split at 25
-        { authoredAt: at(30), files: ['a.ts'] },
-        { authoredAt: at(35), files: ['a.ts'] },
-        { authoredAt: at(40), files: ['a.ts'] },
-      ],
-      { maxCommitFiles: 25 },
-    );
+  it('ignores commits without files, such as sweeps, and undated ones', () => {
+    const forecast = computeForecast([
+      { authoredAt: at(-90), files: [] }, // no files → must not stretch the window
+      { authoredAt: 'nope', files: ['a.ts'] }, // undated
+      { authoredAt: at(10), files: ['a.ts'] }, // window 10…40, split at 25
+      { authoredAt: at(30), files: ['a.ts'] },
+      { authoredAt: at(35), files: ['a.ts'] },
+      { authoredAt: at(40), files: ['a.ts'] },
+    ]);
+    expect(forecast.from).toBe(T0 + 10 * DAY);
     expect(forecast.files.map((f) => f.path)).toEqual(['a.ts']);
     expect(forecast.files[0].recent).toBe(3); // days 30/35/40
     expect(forecast.files[0].prior).toBe(1); // day 10

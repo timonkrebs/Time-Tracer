@@ -5,6 +5,7 @@ import { CSV_MIME, JSON_MIME, fileSlug, round, toCsv, toJson } from '../../core/
 import { downloadText } from '../../core/util/download';
 import { FileRisk, OwnershipSummary } from '../../core/util/ownership';
 import { basename } from '../../core/util/path-label';
+import { plural, pluralNoun } from '../../core/util/plural';
 import { relativeTime, shortDate } from '../../core/util/relative-time';
 
 /** Top authors shown before collapsing the rest into a "+N more" line. */
@@ -45,7 +46,7 @@ const MAX_AUTHORS = 8;
       </div>
 
       <ul class="mt-2 space-y-1.5">
-        @for (author of topAuthors(); track author.name) {
+        @for (author of topAuthors(); track author.id) {
           <li>
             <div class="flex items-baseline gap-2 text-xs">
               <span class="min-w-0 flex-1 truncate text-zinc-200" [title]="author.name">{{
@@ -61,7 +62,7 @@ const MAX_AUTHORS = 8;
                 ></div>
               </div>
               <span class="w-24 shrink-0 text-right text-[10px] text-zinc-600">
-                {{ author.lines }} {{ author.lines === 1 ? 'line' : 'lines' }}
+                {{ plural(author.lines, 'line') }}
               </span>
             </div>
           </li>
@@ -72,7 +73,8 @@ const MAX_AUTHORS = 8;
       }
       @if (summary().olderLines > 0 || summary().pendingLines > 0) {
         <p class="mt-2 text-[11px] text-zinc-600">
-          {{ summary().attributedLines }} of {{ summary().totalLines }} lines attributed
+          {{ summary().attributedLines }} of {{ summary().totalLines }}
+          {{ pluralNoun(summary().totalLines, 'line') }} attributed
           @if (summary().pendingLines > 0) {
             · {{ summary().pendingLines }} still computing
           }
@@ -87,6 +89,8 @@ const MAX_AUTHORS = 8;
 export class OwnershipSummaryView {
   readonly summary = input.required<OwnershipSummary>();
 
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
   protected readonly topAuthors = computed(() => this.summary().authors.slice(0, MAX_AUTHORS));
   protected readonly extraAuthors = computed(() =>
     Math.max(0, this.summary().authors.length - MAX_AUTHORS),
@@ -172,7 +176,9 @@ export class OwnershipSummaryView {
                 }
               }
             }
-            @if (s.authors.length) {
+            <!-- Export waits for the blame to finish: a mid-computation
+                 breakdown misattributes the lines still pending. -->
+            @if (s.authors.length && s.pendingLines === 0) {
               <div class="mt-2 flex items-center gap-1.5 text-[10px] text-zinc-600">
                 <span>Export</span>
                 <button
@@ -204,16 +210,24 @@ export class OwnershipSummaryView {
           <h3 class="text-[11px] font-medium tracking-wide text-zinc-500 uppercase">
             Folder · {{ folderLabel() }}
           </h3>
+          @if (historicalView()) {
+            <p
+              class="mt-0.5 text-[10px] text-zinc-600"
+              title="Folder ownership always reads the branch tip; the file section above follows the commit you are viewing."
+            >
+              at branch tip — not the viewed commit
+            </p>
+          }
           @if (currentFolder(); as fo) {
             <p class="mt-1 mb-2 text-[11px] text-zinc-600">
               @if (fo.status === 'computing') {
-                Scanning {{ fo.filesScanned }}/{{ fo.filesTotal }} files…
+                Scanning {{ fo.filesScanned }}/{{ fo.filesTotal }}
+                {{ pluralNoun(fo.filesTotal, 'file') }}…
               } @else {
                 <span
                   class="cursor-help underline decoration-dotted underline-offset-2"
                   [title]="tooltip(fo.files)"
-                  >{{ fo.filesScanned }}
-                  {{ fo.filesScanned === 1 ? 'file' : 'files' }} scanned</span
+                  >{{ plural(fo.filesScanned, 'file') }} scanned</span
                 >{{ fo.capped ? ' · largest ' + fo.filesTotal + ' of ' + fo.matchedTotal : '' }}
               }
             </p>
@@ -281,7 +295,7 @@ export class OwnershipSummaryView {
                           @if (f.owner) {
                             {{ f.owner.name }}
                           } @else {
-                            {{ round(f.staleLines) }} lines
+                            {{ plural(round(f.staleLines), 'line') }}
                           }
                         </span>
                       </div>
@@ -326,7 +340,7 @@ export class OwnershipSummaryView {
                     class="rounded border border-indigo-400/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/20"
                     (click)="scanAll.emit()"
                   >
-                    Scan all {{ fo.matchedTotal }} files
+                    Scan all {{ plural(fo.matchedTotal, 'file') }}
                   </button>
                 }
                 <!-- A chart folded from cache has nothing to clear; only an
@@ -390,12 +404,21 @@ export class OwnershipPanel {
   readonly folderCap = input<number>(30);
   /** Total files under the folder (so the prompt can offer an uncapped scan). */
   readonly folderFileCount = input<number>(0);
+  /**
+   * True while the viewer shows a historical revision. The file section above
+   * follows that commit, but the folder scan always reads the branch tip —
+   * flagged so the two aren't read as one point in time.
+   */
+  readonly historicalView = input(false);
 
   readonly closed = output<void>();
   readonly scanFolder = output<void>();
   /** Request an uncapped scan of every file under the folder. */
   readonly scanAll = output<void>();
   readonly clearFolder = output<void>();
+
+  protected readonly plural = plural;
+  protected readonly pluralNoun = pluralNoun;
 
   /** Authors vs. Risk view of the scanned folder. */
   protected readonly folderTab = signal<'authors' | 'risk'>('authors');
@@ -448,10 +471,14 @@ export class OwnershipPanel {
     this.folderRisk().reduce((max, file) => Math.max(max, file.riskScore), 0),
   );
 
-  /** Whether the active folder tab (authors/risk) has rows to export. */
+  /**
+   * Whether the active folder tab (authors/risk) has rows to export. Gated on
+   * the scan finishing — a mid-scan export looks complete but only covers the
+   * files attributed so far.
+   */
   protected readonly folderExportable = computed(() => {
     const folder = this.currentFolder();
-    if (!folder) return false;
+    if (!folder || folder.status !== 'ready') return false;
     return this.folderTab() === 'risk'
       ? this.folderRisk().length > 0
       : folder.summary.authors.length > 0;
@@ -485,16 +512,27 @@ export class OwnershipPanel {
 
 /** An author-share table (per file or folder) as CSV. */
 function ownersToCsv(summary: OwnershipSummary): string {
-  return toCsv(
-    ['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'],
-    summary.authors.map((a) => [a.name, a.lines, round(a.share, 4), a.lastAuthoredAt, a.lastSha]),
-  );
+  const rows: unknown[][] = summary.authors.map((a) => [
+    a.name,
+    a.lines,
+    round(a.share, 4),
+    a.lastAuthoredAt,
+    a.lastSha,
+  ]);
+  // Lines predating the loaded history would otherwise silently vanish — the
+  // shares above cover only attributed lines, so name the remainder.
+  if (summary.olderLines > 0) {
+    rows.push(['(unattributed: older than loaded history)', summary.olderLines, '', '', '']);
+  }
+  return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
 
 /** An author-share summary (per file or folder) as a JSON-friendly object. */
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
+    // Lines older than the loaded history pages — author shares exclude them.
+    olderLines: summary.olderLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,
     latest: summary.latest,

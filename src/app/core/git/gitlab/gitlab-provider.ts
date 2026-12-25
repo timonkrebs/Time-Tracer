@@ -338,7 +338,6 @@ function apiBase(slug: RepoSlug): string {
   return `${slug.host ? stripTrailingSlash(slug.host) : PUBLIC_HOST}/api/v4`;
 }
 
-
 function projectId(slug: RepoSlug): string {
   return encodeURIComponent(`${slug.owner}/${slug.repo}`);
 }

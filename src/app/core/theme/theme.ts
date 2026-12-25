@@ -17,9 +17,9 @@ const CYCLE: readonly ThemePreference[] = ['auto', 'light', 'dark'];
 /**
  * Drives the app's light/dark theme. The preference (`auto`/`light`/`dark`) is
  * persisted in localStorage; the *resolved* theme is written to a `data-theme`
- * attribute on `<html>`, which the stylesheet keys off to remap the neutral
- * colour ramp (see `styles.css`). In `auto` mode the OS preference is followed
- * live via a `matchMedia` listener.
+ * attribute on `<html>`, which the stylesheet keys off to remap the colour ramps
+ * and the chart colours (see `styles.css`). In `auto` mode the OS preference is
+ * followed live via a `matchMedia` listener.
  *
  * A tiny inline script in `index.html` applies the same resolution before first
  * paint, so there is no flash of the wrong theme; this service simply keeps the

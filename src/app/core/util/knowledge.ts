@@ -12,29 +12,24 @@
  *
  * Honest about its limits: "knowledge" here is *authored* knowledge only
  * (commits — not reviews or reading), and "gone" is inferred purely from commit
- * silence within the analysed window, never asserted. A capped walk can mistake
- * an active contributor for a departed one, so the model carries a `partial`
- * flag the UI surfaces.
+ * silence within the analysed window, never asserted. A capped walk knows less
+ * than there is to know, which the UI points out next to the figures.
  *
  * Pure and deterministic given `now`, so it stays decoupled from the store and
  * is easy to test; the store feeds it the same commits it already walks for
  * hotspots and coupling.
  */
 
+import { HistoryCommit } from './history-dataset';
 import { DEFAULT_HALF_LIFE_DAYS } from './hotspots';
 
 /** A commit reduced to the fields the knowledge model needs. */
-export interface KnowledgeCommit {
-  readonly authorName: string;
-  /** ISO 8601 author date. */
-  readonly authoredAt: string;
-  readonly files: readonly string[];
-  /** Lines removed across the commit's files, when the provider reports them. */
-  readonly deletions?: number;
-}
+export type KnowledgeCommit = Pick<HistoryCommit, 'author' | 'authoredAt' | 'files' | 'deletions'>;
 
 /** A contributor's presence across the analysed history. */
 export interface AuthorPresence {
+  /** Identity of the author, see `AuthorIdentity`. */
+  readonly id: string;
   readonly name: string;
   /** Commits authored (bots excluded; sweeps and empty commits still count). */
   readonly commits: number;
@@ -56,6 +51,7 @@ export interface AuthorPresence {
 
 /** One contributor's stake in a single file's authored knowledge. */
 export interface FileExpert {
+  readonly id: string;
   readonly name: string;
   /** Fraction of the file's recency-weighted authored knowledge, 0..1. */
   readonly share: number;
@@ -89,23 +85,16 @@ export interface KnowledgeRisk {
   readonly orphanedShare: number;
   /** Ranking key: {@link size} × {@link orphanedShare} — how much code has gone quiet. */
   readonly riskScore: number;
-  /** True when the underlying walk may be missing older history. */
-  readonly partial: boolean;
 }
 
 export interface KnowledgeModel {
-  /** Commits that counted (after dropping bots and over-large ones). */
-  readonly commitsUsed: number;
   /** Contributors, by recency-weighted knowledge then commits then name. */
   readonly authors: readonly AuthorPresence[];
   /** Files, most knowledge-loss risk first. */
   readonly files: readonly KnowledgeRisk[];
-  /** True when the walk may be missing older history (a capped analysis). */
-  readonly partial: boolean;
 }
 
 const DAY_MS = 86_400_000;
-const DEFAULT_MAX_COMMIT_FILES = 25;
 
 /**
  * Default inactivity half-life, in days. With ~120 days a contributor silent
@@ -114,19 +103,6 @@ const DEFAULT_MAX_COMMIT_FILES = 25;
  * for an actively developed repository.
  */
 export const DEFAULT_INACTIVITY_HALF_LIFE_DAYS = 120;
-
-/**
- * Matches automated authors (CI, dependency bots) so they are not mistaken for
- * human experts. Anchored to keep false positives out ("Abbot", "robot" do not
- * match). Callers can override via `ignoreAuthor`.
- */
-const BOT_PATTERN =
-  /\[bot\]$|^(dependabot|renovate(-bot)?|greenkeeper|github-actions|semantic-release|snyk-bot|mergify|imgbot|allcontributors)(\[bot\])?$/i;
-
-/** Whether an author name looks like an automated account. */
-export function isBotAuthor(name: string): boolean {
-  return BOT_PATTERN.test(name.trim());
-}
 
 /**
  * Lower-bound orphaned share for each risk level: level `n` covers shares from
@@ -149,6 +125,7 @@ export function riskLevel(orphanedShare: number): 0 | 1 | 2 | 3 | 4 {
 }
 
 interface AuthorAcc {
+  readonly name: string;
   commits: number;
   deletions: number;
   knowledge: number;
@@ -169,14 +146,12 @@ interface AuthorAcc {
  * stays low-risk through its low orphaned share rather than being boosted for
  * being busy.
  *
- * Bots are dropped (see {@link isBotAuthor}). A commit grants no per-file
- * expertise when it touches more than `maxCommitFiles` (sweeps, merges,
- * formatters), no files at all (e.g. it touched only generated/vendored paths
- * the caller filtered out), or carries no parseable date — one refactor or
- * lockfile bump does not make its author an "expert", and undated authorship is
- * left out rather than shown as safely owned. Each still counts toward the
- * author's presence, so recent activity is not mistaken for going silent. Pure
- * and deterministic given `now`, so tests can pin the reference time.
+ * Automated accounts are left out: nobody can ask them about the code. A commit
+ * grants no per-file expertise when none of its files count (a formatter sweep,
+ * a lockfile bump) or it carries no parseable date — undated authorship is left
+ * out rather than shown as safely owned. Each still counts toward the author's
+ * presence, so recent activity is not mistaken for going silent. Pure and
+ * deterministic given `now`, so tests can pin the reference time.
  */
 export function computeKnowledgeRisk(
   commits: Iterable<KnowledgeCommit>,
@@ -185,86 +160,66 @@ export function computeKnowledgeRisk(
     now?: number;
     halfLifeDays?: number;
     inactivityHalfLifeDays?: number;
-    maxCommitFiles?: number;
-    partial?: boolean;
-    /** Override the bot filter (e.g. `() => false` to count every author). */
-    ignoreAuthor?: (name: string) => boolean;
   } = {},
 ): KnowledgeModel {
   const now = options.now ?? Date.now();
   const halfLifeDays = options.halfLifeDays ?? DEFAULT_HALF_LIFE_DAYS;
   const inactivityHalfLifeDays =
     options.inactivityHalfLifeDays ?? DEFAULT_INACTIVITY_HALF_LIFE_DAYS;
-  const maxCommitFiles = options.maxCommitFiles ?? DEFAULT_MAX_COMMIT_FILES;
-  const ignore = options.ignoreAuthor ?? isBotAuthor;
-  const partial = options.partial ?? false;
 
   const authorAcc = new Map<string, AuthorAcc>();
   // file -> (author -> recency-weighted knowledge), plus the file's total.
   const fileAuthors = new Map<string, Map<string, number>>();
   const fileWeight = new Map<string, number>();
-  let commitsUsed = 0;
 
-  for (const commit of commits) {
-    const name = commit.authorName;
-    if (!name || ignore(name)) continue;
-    const files = [...new Set(commit.files)];
+  for (const { author, authoredAt, files, deletions } of commits) {
+    if (author.bot) continue;
+    const { id, name } = author;
 
-    const t = Date.parse(commit.authoredAt);
+    const t = Date.parse(authoredAt);
     const dated = !Number.isNaN(t);
     // Future-dated commits (clock skew) are clamped to weight 1.
     const ageDays = dated ? Math.max(0, (now - t) / DAY_MS) : 0;
     const weight = dated ? 2 ** (-ageDays / halfLifeDays) : 0;
 
-    // A commit grants per-file expertise only when it touches a workable number
-    // of real files *and* we can date it. A sweep (big merge, formatting pass,
-    // license-header change) touches too many to mean expertise; a commit left
-    // empty after generated/vendored files were filtered out upstream touches
-    // none; and an undated commit (weight 0) would add a contributor at a 0%
-    // share, making a file look safely owned when we have no basis to judge its
-    // turnover. None grant per-file knowledge — but each is still a commit, so it
-    // counts toward the author's presence (a recent sweep or lockfile bump means
-    // they have *not* gone silent).
-    const expertise = dated && files.length > 0 && files.length <= maxCommitFiles;
+    // An undated commit (weight 0) would add a contributor at a 0% share, making
+    // a file look safely owned when we have no basis to judge its turnover.
+    const expertise = dated && files.length > 0;
 
-    const acc = authorAcc.get(name) ?? {
-      commits: 0,
-      deletions: 0,
-      knowledge: 0,
-      lastMs: -Infinity,
-      lastIso: null,
-    };
+    let acc = authorAcc.get(id);
+    if (!acc) {
+      acc = { name, commits: 0, deletions: 0, knowledge: 0, lastMs: -Infinity, lastIso: null };
+      authorAcc.set(id, acc);
+    }
     acc.commits++;
     // Every commit's removed lines count toward the eliminator tally — sweeps
     // and big deletions included — independent of the per-file expertise gate.
-    acc.deletions += Math.max(0, commit.deletions ?? 0);
+    acc.deletions += Math.max(0, deletions);
     if (expertise) acc.knowledge += weight;
     if (dated && t > acc.lastMs) {
       acc.lastMs = t;
-      acc.lastIso = commit.authoredAt;
+      acc.lastIso = authoredAt;
     }
-    authorAcc.set(name, acc);
 
     if (!expertise) continue;
-    commitsUsed++;
-
     for (const file of files) {
       let byAuthor = fileAuthors.get(file);
       if (!byAuthor) fileAuthors.set(file, (byAuthor = new Map()));
-      byAuthor.set(name, (byAuthor.get(name) ?? 0) + weight);
+      byAuthor.set(id, (byAuthor.get(id) ?? 0) + weight);
       fileWeight.set(file, (fileWeight.get(file) ?? 0) + weight);
     }
   }
 
   const presence = new Map<string, AuthorPresence>();
-  for (const [name, acc] of authorAcc) {
+  for (const [id, acc] of authorAcc) {
     const inactiveDays =
       acc.lastMs === -Infinity ? Infinity : Math.max(0, (now - acc.lastMs) / DAY_MS);
     const departed = Number.isFinite(inactiveDays)
       ? 1 - 2 ** (-inactiveDays / inactivityHalfLifeDays)
       : 1;
-    presence.set(name, {
-      name,
+    presence.set(id, {
+      id,
+      name: acc.name,
       commits: acc.commits,
       deletions: acc.deletions,
       knowledge: acc.knowledge,
@@ -282,18 +237,16 @@ export function computeKnowledgeRisk(
   for (const [path, byAuthor] of fileAuthors) {
     const total = fileWeight.get(path) ?? 0;
     const ranked = [...byAuthor.entries()]
-      .map(([name, knowledge]) => ({ name, knowledge }))
-      .sort((a, b) => b.knowledge - a.knowledge || a.name.localeCompare(b.name));
+      .map(([id, knowledge]) => ({ author: presence.get(id)!, knowledge }))
+      .sort((a, b) => b.knowledge - a.knowledge || a.author.name.localeCompare(b.author.name));
 
-    const experts: FileExpert[] = ranked.map(({ name, knowledge }) => {
-      const p = presence.get(name)!;
-      return {
-        name,
-        share: total > 0 ? knowledge / total : 0,
-        lastActiveAt: p.lastActiveAt,
-        active: p.active,
-      };
-    });
+    const experts: FileExpert[] = ranked.map(({ author, knowledge }) => ({
+      id: author.id,
+      name: author.name,
+      share: total > 0 ? knowledge / total : 0,
+      lastActiveAt: author.lastActiveAt,
+      active: author.active,
+    }));
 
     // Bus factor: top contributors needed to own more than half the knowledge.
     let busFactor = 0;
@@ -305,8 +258,7 @@ export function computeKnowledgeRisk(
     }
 
     let orphanedShare = 0;
-    for (const expert of experts)
-      orphanedShare += expert.share * presence.get(expert.name)!.departed;
+    for (const expert of experts) orphanedShare += expert.share * presence.get(expert.id)!.departed;
 
     const size = sizes.get(path) ?? 0;
     files.push({
@@ -324,7 +276,6 @@ export function computeKnowledgeRisk(
       // Some providers (GitLab, Bitbucket Server) report no tree sizes; fall back
       // to a flat weight so the ranking degrades to orphaned share, not all-zero.
       riskScore: (size || 1) * orphanedShare,
-      partial,
     });
   }
   files.sort(
@@ -334,5 +285,5 @@ export function computeKnowledgeRisk(
       a.path.localeCompare(b.path),
   );
 
-  return { commitsUsed, authors, files, partial };
+  return { authors, files };
 }

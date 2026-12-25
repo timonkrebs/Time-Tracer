@@ -6,9 +6,11 @@ import git from 'isomorphic-git';
 
 import { GIT_PROVIDERS } from '../../core/git/git-provider';
 import { GithubProvider } from '../../core/git/github/github-provider';
+import { FsLike } from '../../core/git/local/fsa-fs';
 import { LocalGitProvider } from '../../core/git/local/local-provider';
 import { LocalRepos } from '../../core/git/local/local-repos';
 import { createMemFs } from '../../core/git/local/mem-fs';
+import { routes as appRoutes } from '../../app.routes';
 import { ViewerPage } from './viewer-page';
 
 const NEW_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -142,7 +144,8 @@ const GAP_OLD_COMMIT = {
 // exercise pagination ("Load all") and blame re-attribution as older commits
 // arrive. Version at commit i has lines L0…L(30-i); each newer commit appends
 // one line, so line 1 (L0) is born in the oldest commit — beyond page one.
-const pagedSha = (i: number): string => `paged${String(i).padStart(35, '0')}`;
+// Hex-only (like real shas): the viewer drops `?at=` values that can't be one.
+const pagedSha = (i: number): string => `9a9ed${String(i).padStart(35, '0')}`;
 const PAGED_COMMITS = Array.from({ length: 31 }, (_, i) => ({
   sha: pagedSha(i),
   html_url: `https://github.com/acme/rocket/commit/${pagedSha(i)}`,
@@ -225,18 +228,25 @@ describe('ViewerPage (integration)', () => {
     '/repos/acme/rocket/commits': (url: URL) => {
       const path = url.searchParams.get('path');
       const ref = url.searchParams.get('sha');
+      const from = <T extends { sha: string }>(...commits: T[]): T[] =>
+        commits.slice(
+          Math.max(
+            0,
+            commits.findIndex((c) => c.sha === ref),
+          ),
+        );
       if (path === 'src/engine.ts') return [RENAME_COMMIT];
-      if (path === 'src/thruster.ts')
-        return ref === OLD_SHA ? [OLD_COMMIT] : [RENAME_COMMIT, OLD_COMMIT];
-      if (path === 'src/multi.ts') return [RUN_COMMIT, MIDDLE_COMMIT, ROOT_COMMIT];
-      if (path === 'src/move.ts') return [MOVE_EDIT_COMMIT, MOVE_COMMIT, MOVE_ROOT_COMMIT];
-      if (path === 'src/gap.ts') return [GAP_NEW_COMMIT, GAP_OLD_COMMIT];
+      if (path === 'src/thruster.ts') return from(RENAME_COMMIT, OLD_COMMIT);
+      if (path === 'src/multi.ts') return from(RUN_COMMIT, MIDDLE_COMMIT, ROOT_COMMIT);
+      if (path === 'src/move.ts') return from(MOVE_EDIT_COMMIT, MOVE_COMMIT, MOVE_ROOT_COMMIT);
+      if (path === 'src/gap.ts')
+        return ref === GAP_GHOST_SHA ? [GAP_OLD_COMMIT] : from(GAP_NEW_COMMIT, GAP_OLD_COMMIT);
       if (path === 'NOTES.md') return [OLD_COMMIT];
       if (path === 'PAGED.md') {
         const page = Number(url.searchParams.get('page') ?? '1');
-        return PAGED_COMMITS.slice((page - 1) * 30, page * 30);
+        return from(...PAGED_COMMITS).slice((page - 1) * 30, page * 30);
       }
-      return [NEW_COMMIT, OLD_COMMIT];
+      return from(NEW_COMMIT, OLD_COMMIT);
     },
     '/repos/acme/rocket/contents/PAGED.md': (url: URL) => {
       const i = PAGED_COMMITS.findIndex((c) => c.sha === url.searchParams.get('ref'));
@@ -459,8 +469,32 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('acme/rocket');
       expect(text).toContain('README.md');
       expect(text).toContain('src');
-      expect(text).toContain('4 files · 1 folders');
+      expect(text).toContain('4 files · 1 folder');
     });
+  });
+
+  it('names the browser tab after the open file and repository', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('README.md · acme/rocket · Time Tracer');
+    });
+
+    // A query-param navigation keeps the tab named (no static route title).
+    await harness.navigateByUrl('/r/acme/rocket?path=src/engine.ts');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('engine.ts · acme/rocket · Time Tracer');
+    });
+
+    await harness.navigateByUrl('/r/acme/rocket?insights=hotspots');
+    await vi.waitFor(() => {
+      expect(document.title).toBe('Insights · acme/rocket · Time Tracer');
+    });
+  });
+
+  it('leaves the viewer routes without a static title the router would re-apply', () => {
+    const viewerRoutes = appRoutes.filter((route) => route.path && route.path !== '**');
+    expect(viewerRoutes.length).toBeGreaterThan(0);
+    for (const route of viewerRoutes) expect(route.title).toBeUndefined();
   });
 
   it('switches branches through the header selector', async () => {
@@ -470,7 +504,9 @@ describe('ViewerPage (integration)', () => {
     });
 
     // Open the branch selector; the list loads lazily on first open.
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       const options = harness.routeNativeElement!.querySelectorAll('[role="option"]');
       expect(options.length).toBe(2);
@@ -495,7 +531,9 @@ describe('ViewerPage (integration)', () => {
     const branchCalls = (): number =>
       fetchMock.mock.calls.filter((call) => String(call[0]).includes('/branches')).length;
     expect(branchCalls()).toBe(1);
-    harness.routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!.click();
+    harness
+      .routeNativeElement!.querySelector<HTMLButtonElement>('[title="Switch branch"]')!
+      .click();
     await vi.waitFor(async () => {
       await textOnScreen();
       expect(harness.routeNativeElement!.querySelectorAll('[role="option"]').length).toBe(2);
@@ -509,6 +547,53 @@ describe('ViewerPage (integration)', () => {
       expect(await textOnScreen()).toContain('README.md');
     });
     expect(branchCalls()).toBe(1);
+  });
+
+  it('deep-links Insights with a named tab and keeps unknown values closed', async () => {
+    // A named tab (and the legacy `1`) opens the panel.
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+    await harness.navigateByUrl('/r/acme/rocket?insights=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).not.toBeNull();
+    });
+
+    // A value that names no tab stays on the file browser.
+    await harness.navigateByUrl('/r/acme/rocket?insights=bogus');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-file-tree')).not.toBeNull();
+    });
+  });
+
+  it('drops an at value that cannot name a commit and says so', async () => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${'0'.repeat(40)}`);
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain("isn't a valid commit id");
+      expect(text).toContain('Go!'); // the newest version renders, not a dead state
+      expect(text).not.toContain('Viewing at');
+    });
+  });
+
+  it('lets the Branch Explorer win when a deep link carries both panels', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?insights=coupling&graph=1');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(harness.routeNativeElement!.querySelector('app-branch-explorer')).not.toBeNull();
+      expect(harness.routeNativeElement!.querySelector('app-insights-view')).toBeNull();
+      const pressed = (label: string): string | null =>
+        harness
+          .routeNativeElement!.querySelector(`[aria-label="${label}"]`)!
+          .getAttribute('aria-pressed');
+      expect(pressed('Branch Explorer')).toBe('true');
+      expect(pressed('Repository insights')).toBe('false');
+    });
   });
 
   it('collapses and restores the file tree', async () => {
@@ -951,6 +1036,30 @@ describe('ViewerPage (integration)', () => {
 
     press('ArrowRight'); // → Newer → back to the tip
     await vi.waitFor(() => expect(router.url).not.toContain('at='));
+  });
+
+  it('keeps the file-view shortcuts away from the hidden file in Insights and the Branch Explorer', async () => {
+    for (const panel of ['insights=hotspots', 'graph=1']) {
+      await harness.navigateByUrl(`/r/acme/rocket?path=README.md&${panel}`);
+      await textOnScreen();
+
+      const arrow = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(arrow);
+      press('b');
+      press('h');
+      await textOnScreen();
+
+      // No commit stepped behind the panel, blame and history untouched, and
+      // the arrow key left free for the panel's own scrolling.
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(router.url).not.toContain('at=');
+      expect(router.url).not.toContain('blame=0');
+      expect(harness.routeNativeElement!.querySelector('app-file-history')).toBeNull();
+    }
   });
 
   it('does not fire shortcuts while the finder overlay is open', async () => {
@@ -1458,8 +1567,9 @@ describe('ViewerPage (integration)', () => {
   });
 });
 
-describe('ViewerPage · local folder ownership', () => {
+describe('ViewerPage · local repository', () => {
   let harness: RouterTestingHarness;
+  let fs: FsLike;
 
   async function textOnScreen(): Promise<string> {
     await harness.fixture.whenStable();
@@ -1482,7 +1592,7 @@ describe('ViewerPage · local folder ownership', () => {
     // the folder section the auto-scan fills in.
     localStorage.setItem('time-tracer.owners-open', '1');
 
-    const fs = createMemFs();
+    fs = createMemFs();
     await git.init({ fs, dir: '/', defaultBranch: 'main' });
     await fs.promises.writeFile('/readme.md', 'hello world\n');
     await git.add({ fs, dir: '/', filepath: 'readme.md' });
@@ -1531,6 +1641,45 @@ describe('ViewerPage · local folder ownership', () => {
     });
     // The opt-in prompt is gone because the chart is already shown.
     expect(await textOnScreen()).not.toContain('Scan this folder');
+  });
+
+  it('stays on the branch of the viewed commit for the version before', async () => {
+    const commitOn = async (parent: string[], minute: number, name: string, text: string) => {
+      const blob = new TextEncoder().encode(text);
+      const oid = await git.writeBlob({ fs, dir: '/', blob });
+      const tree = await git.writeTree({
+        fs,
+        dir: '/',
+        tree: [{ mode: '100644', path: 'readme.md', oid, type: 'blob' }],
+      });
+      const timestamp = 1_700_000_000 + minute * 60;
+      const by = { name, email: `${name}@example.com`, timestamp, timezoneOffset: 0 };
+      const message = `by ${name}`;
+      return git.writeCommit({
+        fs,
+        dir: '/',
+        commit: { message, tree, parent, author: by, committer: by },
+      });
+    };
+    // By date, the side branch's edit comes right before the viewed one.
+    const root = await commitOn([], 0, 'Ada', 'one\ntwo\n');
+    const before = await commitOn([root], 1, 'Grace', 'one\nmain\ntwo\n');
+    const side = await commitOn([root], 2, 'Linus', 'side\none\ntwo\n');
+    const viewed = await commitOn([before], 3, 'Ada', 'one\nmain\n2\n');
+    const merge = await commitOn([viewed, side], 4, 'Ada', 'side\none\nmain\n2\n');
+    await git.writeRef({ fs, dir: '/', ref: 'refs/heads/main', value: merge, force: true });
+
+    await harness.navigateByUrl(`/local/demo?path=readme.md&at=${viewed}&view=diff`);
+    const diff = (): string =>
+      harness.routeNativeElement!.querySelector('app-diff-view')?.textContent ?? '';
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(diff().match(/Grace/g)).toHaveLength(2); // on both sides
+    });
+    expect(diff()).not.toContain('Linus');
+
+    clickButton('◂ Before');
+    await vi.waitFor(() => expect(TestBed.inject(Router).url).toContain(`at=${before}`));
   });
 
   it('keeps the chart from cache after Clear, without bringing back the prompt', async () => {

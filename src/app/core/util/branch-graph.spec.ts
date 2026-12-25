@@ -125,6 +125,39 @@ describe('layoutBranchGraph', () => {
     expect(commitNode(graph, 'f1').labels).toEqual(['main']);
   });
 
+  it('drops a recovered lane name that collides with a real ref', () => {
+    // A fork-sync merge records "from someone/main" — recovering 'main' would
+    // draw a second lane labelled like the real branch.
+    const graph = layoutBranchGraph(
+      [
+        { ...commit('m', ['c2', 'f2'], 5), summary: 'Merge pull request #12 from someone/main' },
+        commit('f2', ['f1'], 4),
+        commit('c2', ['c1'], 3),
+        commit('f1', ['c1'], 2),
+        commit('c1', [], 1),
+      ],
+      new Map([['main', 'm']]),
+    );
+
+    expect(graph.lanes.length).toBe(2);
+    expect(graph.lanes[1]).toMatchObject({ label: null, inferred: true });
+  });
+
+  it('keeps a recovered lane name that collides with nothing', () => {
+    const graph = layoutBranchGraph(
+      [
+        { ...commit('m', ['c2', 'f2'], 5), summary: "Merge branch 'feature/x'" },
+        commit('f2', ['f1'], 4),
+        commit('c2', ['c1'], 3),
+        commit('f1', ['c1'], 2),
+        commit('c1', [], 1),
+      ],
+      new Map([['main', 'm']]),
+    );
+
+    expect(graph.lanes[1]).toMatchObject({ label: 'feature/x', inferred: true });
+  });
+
   it('ignores tips whose commits are not loaded', () => {
     const graph = layoutBranchGraph(
       [commit('c1', [], 1)],

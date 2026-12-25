@@ -2,7 +2,8 @@
  * Composes the Age tab's separate SVG charts into one standalone SVG document
  * and rasterizes it to a PNG — so a code-survival report can be saved as an
  * image. `composeStackedSvg` is pure (markup in, markup out) and testable;
- * `svgToPngBlob` does the browser-only canvas rasterization.
+ * `svgToPngBlob` does the browser-only canvas rasterization. Colours may be the
+ * page's CSS variables, so the image comes out in the theme that is on screen.
  */
 
 /** One chart fragment to stack: its coordinate space and serialized children. */
@@ -47,9 +48,9 @@ const DEFAULTS = {
   gap: 18,
   titleHeight: 22,
   headerHeight: 34,
-  background: '#09090b',
-  textColor: '#e4e4e7',
-  mutedColor: '#a1a1aa',
+  background: 'var(--color-zinc-950)',
+  textColor: 'var(--color-zinc-200)',
+  mutedColor: 'var(--color-zinc-400)',
 } as const;
 
 const FONT = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
@@ -57,8 +58,9 @@ const FONT = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-se
 /**
  * Stacks `fragments` vertically into one SVG of fixed width, each scaled
  * uniformly to the content width and preceded by its title, under an optional
- * header. Charts keep their own (self-contained, hex-coloured) markup, so the
- * result rasterizes faithfully without external styles.
+ * header. Charts keep their own markup, so their colours have to be in attributes
+ * and not in classes: a standalone image does not have the page's stylesheet. For
+ * the same reason the root sets the font, which axis labels inherit on the page.
  */
 export function composeStackedSvg(
   fragments: readonly SvgChartFragment[],
@@ -102,21 +104,37 @@ export function composeStackedSvg(
   const height = Math.max(r(y - o.gap + o.padding), o.padding * 2);
   const markup =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${o.width}" height="${height}" ` +
-    `viewBox="0 0 ${o.width} ${height}">` +
+    `viewBox="0 0 ${o.width} ${height}" font-family="${FONT}">` +
     `<rect width="100%" height="100%" fill="${o.background}"/>` +
     parts.join('') +
     `</svg>`;
   return { markup, width: o.width, height };
 }
 
-/** Rasterizes standalone SVG `markup` to a PNG Blob via an offscreen canvas. */
+/**
+ * Puts in the values of the CSS variables that `markup` refers to. Unknown ones
+ * stay as they are.
+ */
+export function resolveVariables(markup: string, valueOf: (name: string) => string): string {
+  return markup.replace(
+    /var\((--[\w-]+)\)/g,
+    (reference: string, name: string) => valueOf(name).trim() || reference,
+  );
+}
+
+/**
+ * Rasterizes standalone SVG `markup` to a PNG Blob via an offscreen canvas. CSS
+ * variables get the values they have on the page right now.
+ */
 export async function svgToPngBlob(
   markup: string,
   width: number,
   height: number,
   scale = 2,
 ): Promise<Blob> {
-  const image = await loadImage('data:image/svg+xml;base64,' + base64Utf8(markup));
+  const page = getComputedStyle(document.documentElement);
+  const resolved = resolveVariables(markup, (name) => page.getPropertyValue(name));
+  const image = await loadImage('data:image/svg+xml;base64,' + base64Utf8(resolved));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -135,7 +153,7 @@ function text(
 ): string {
   const spacing = opts.letterSpacing ? ` letter-spacing="${opts.letterSpacing}"` : '';
   return (
-    `<text x="${r(x)}" y="${r(y)}" font-family="${FONT}" font-size="${opts.size}" ` +
+    `<text x="${r(x)}" y="${r(y)}" font-size="${opts.size}" ` +
     `font-weight="${opts.weight}" fill="${opts.fill}"${spacing}>${content}</text>`
   );
 }

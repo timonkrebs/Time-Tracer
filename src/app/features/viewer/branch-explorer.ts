@@ -28,8 +28,10 @@ import {
   compareCommits,
   layoutBranchGraph,
 } from '../../core/util/branch-graph';
+import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { CopyButton } from './copy-button';
+import { SERIES_COLORS } from './series-colors';
 
 /** Horizontal space per commit column. */
 const COL_W = 32;
@@ -43,20 +45,8 @@ const PAD_B = 16;
 /** Commit dot radius (large enough for the fill level to read at a glance). */
 const DOT_R = 6.5;
 
-/** Categorical lane colours (same accents the Insights team graph uses). */
-const LANE_COLORS = [
-  '#818cf8',
-  '#34d399',
-  '#fbbf24',
-  '#f472b6',
-  '#60a5fa',
-  '#a78bfa',
-  '#fb923c',
-  '#22d3ee',
-];
-
 /** Tag chips share one accent so they read as tags on any lane. */
-const TAG_COLOR = '#eab308';
+const TAG_COLOR = 'var(--chart-yellow)';
 
 /** Everything but the compared commits fades to this while comparing. */
 const DIM_OPACITY = 0.2;
@@ -182,7 +172,7 @@ interface SizeScale {
       <h2 class="text-sm font-semibold text-zinc-100">Branch Explorer</h2>
       @if (view(); as v) {
         <span class="text-xs text-zinc-500">
-          {{ v.commitCount }} commits · {{ v.laneCount }} {{ v.laneCount === 1 ? 'lane' : 'lanes' }}
+          {{ plural(v.commitCount, 'commit') }} · {{ plural(v.laneCount, 'lane') }}
         </span>
       }
       @if (message(); as note) {
@@ -215,6 +205,14 @@ interface SizeScale {
           title="The repository holds more tags than the listing window, so some commits may be missing their tag chips."
         >
           tags capped
+        </span>
+      }
+      @if (sizes()?.capped) {
+        <span
+          class="rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300"
+          title="Sizing fetches one diff per commit and each run is capped, so some dots are still unfilled — run 'Size remaining commits' to continue."
+        >
+          sizes capped
         </span>
       }
       @if (sizesLegend(); as legend) {
@@ -277,11 +275,15 @@ interface SizeScale {
           #addButton
           type="button"
           class="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
-          [disabled]="loadingMore()"
+          [disabled]="loadingMore() || noneToAdd()"
           (click)="toggleAdd()"
           aria-haspopup="listbox"
           [attr.aria-expanded]="addOpen()"
-          title="Add more branches to the graph (one request per branch)"
+          [title]="
+            noneToAdd()
+              ? 'Every branch is already loaded.'
+              : 'Add more branches to the graph (one request per branch)'
+          "
         >
           + Add branch
         </button>
@@ -319,7 +321,7 @@ interface SizeScale {
                         type="button"
                         role="option"
                         [attr.aria-selected]="pendingAdds().has(name)"
-                        class="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs text-zinc-200 transition-colors hover:bg-white/5"
+                        class="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-xs text-zinc-200 transition-colors hover:bg-overlay/5"
                         (click)="toggleBranch(name)"
                       >
                         <span
@@ -436,7 +438,7 @@ interface SizeScale {
                     [attr.y]="lane.stripeY"
                     [attr.width]="v.width"
                     [attr.height]="laneHeight"
-                    fill="#ffffff"
+                    fill="var(--color-overlay)"
                     fill-opacity="0.025"
                   />
                 }
@@ -480,8 +482,8 @@ interface SizeScale {
                     [attr.y]="pill.y + 3"
                     text-anchor="middle"
                     font-size="9"
-                    [attr.fill]="pill.color"
-                    class="pointer-events-none select-none"
+                    [style.color]="pill.color"
+                    class="series-text pointer-events-none select-none"
                   >
                     {{ pill.count }}
                   </text>
@@ -517,7 +519,7 @@ interface SizeScale {
                       [attr.cy]="dot.y"
                       [attr.r]="dotRadius + 4"
                       fill="none"
-                      stroke="#818cf8"
+                      stroke="var(--chart-indigo)"
                       stroke-width="2"
                     />
                   }
@@ -576,8 +578,8 @@ interface SizeScale {
                       text-anchor="middle"
                       font-size="9"
                       font-family="ui-monospace, monospace"
-                      [attr.fill]="chip.color"
-                      class="select-none"
+                      [style.color]="chip.color"
+                      class="series-text select-none"
                     >
                       {{ chip.text }}
                     </text>
@@ -680,7 +682,7 @@ interface SizeScale {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full items-center gap-2 rounded px-2 py-0.5 text-left font-mono text-[11px] transition-colors hover:bg-white/5"
+                          class="flex w-full items-center gap-2 rounded px-2 py-0.5 text-left font-mono text-[11px] transition-colors hover:bg-overlay/5"
                           (click)="
                             openFile.emit({
                               path: file.path,
@@ -819,7 +821,7 @@ interface SizeScale {
             }
             <button
               type="button"
-              class="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+              class="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-overlay/10 hover:text-zinc-200"
               (click)="selectedSha.set(null)"
               aria-label="Close commit details"
             >
@@ -832,6 +834,8 @@ interface SizeScale {
   `,
 })
 export class BranchExplorer {
+  protected readonly plural = plural;
+
   /** Graph state from the store; null until the first load kicks off. */
   readonly state = input<BranchGraphState | null>(null);
   /** Per-commit change sizes (the dot fill levels); null until requested. */
@@ -973,7 +977,8 @@ export class BranchExplorer {
     const state = this.sizes();
     if (state?.status === 'sizing') return `Sizing ${state.scanned}/${state.total}…`;
     if (!state) return 'Commit sizes';
-    return this.sizesPending() > 0 ? 'Size newer commits' : null;
+    // Sizing runs newest-first, so what's left unsized is the older commits.
+    return this.sizesPending() > 0 ? 'Size remaining commits' : null;
   });
 
   protected readonly errorMessage = computed(() => {
@@ -1014,7 +1019,7 @@ export class BranchExplorer {
     const y = (lane: number): number => PAD_T + lane * LANE_H + LANE_H / 2;
     const width = PAD_L + graph.columnCount * COL_W + PAD_R;
     const height = PAD_T + graph.lanes.length * LANE_H + PAD_B;
-    const color = (lane: number): string => LANE_COLORS[lane % LANE_COLORS.length];
+    const color = (lane: number): string => SERIES_COLORS[lane % SERIES_COLORS.length];
 
     const lanes: LaneView[] = graph.lanes.map((lane) => ({
       y: y(lane.index),
@@ -1175,6 +1180,18 @@ export class BranchExplorer {
   protected readonly comparePicking = computed(
     () => this.compareFrom() !== null && this.compareView() === null,
   );
+
+  /**
+   * A loaded, untruncated branch list with nothing left to add — the "+ Add
+   * branch" affordance disables rather than opening an inert search box.
+   * Unknown (false) before the list has loaded, since it loads lazily.
+   */
+  protected readonly noneToAdd = computed(() => {
+    const state = this.branches();
+    if (state?.status !== 'ready' || state.truncated) return false;
+    const loaded = this.readyState()?.heads ?? new Map<string, string>();
+    return state.names.every((name) => loaded.has(name));
+  });
 
   /** Branches not yet in the graph, filtered by the dropdown query. */
   protected readonly addableBranches = computed<readonly string[]>(() => {
@@ -1375,7 +1392,7 @@ function pillView(
     width: Math.max(22, 12 + label.length * 6),
     color,
     count: node.count,
-    title: `${node.count} commits — click to expand`,
+    title: `${plural(node.count, 'commit')} — click to expand`,
   };
 }
 
@@ -1413,8 +1430,8 @@ function dotView(
     }
     title +=
       size.additions + size.deletions > 0
-        ? `\n+${size.additions} −${size.deletions} · ${size.files} files`
-        : `\n${size.files} ${size.files === 1 ? 'file' : 'files'}`;
+        ? `\n+${size.additions} −${size.deletions} · ${plural(size.files, 'file')}`
+        : `\n${plural(size.files, 'file')}`;
     if (node.isMerge) title += ' (whole merge)';
   }
 
