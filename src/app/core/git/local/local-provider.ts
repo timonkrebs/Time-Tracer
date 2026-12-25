@@ -206,11 +206,12 @@ export class LocalGitProvider implements GitProvider {
   private readonly workingSizes = new WeakMap<FsLike, Map<string, number | null>>();
 
   /**
-   * Tree entries by oid, per fs. Tree oids are content-addressed and immutable,
-   * so a walk that revisits the same subtree across adjacent commits (the common
-   * case) reads it once instead of re-parsing it. Dies with the fs via WeakMap.
+   * Tree entries by oid. Tree oids are content-addressed and immutable, so a
+   * walk that revisits the same subtree across adjacent commits (the common
+   * case) reads it once instead of re-parsing it. That holds for any folder: one
+   * that is opened again, to see new commits, only has to read what is new.
    */
-  private readonly treeCache = new WeakMap<FsLike, Map<string, readonly TreeChild[]>>();
+  private readonly treeCache = new Map<string, readonly TreeChild[]>();
 
   /**
    * isomorphic-git's own object cache, per fs. Without it every `readBlob`/
@@ -750,15 +751,13 @@ export class LocalGitProvider implements GitProvider {
     return walk;
   }
 
-  /** A tree's entries, memoised per fs+oid (see {@link treeCache}). */
+  /** A tree's entries, memoised by oid (see {@link treeCache}). */
   private async readTreeCached(fs: FsLike, oid: string): Promise<readonly TreeChild[]> {
-    let perFs = this.treeCache.get(fs);
-    if (!perFs) this.treeCache.set(fs, (perFs = new Map()));
-    let entries = perFs.get(oid);
+    let entries = this.treeCache.get(oid);
     if (!entries) {
-      entries = (await this.read(fs, (git, repo) => git.readTree({ ...repo, oid })))
-        .tree as TreeChild[];
-      perFs.set(oid, entries);
+      const { tree } = await this.read(fs, (git, repo) => git.readTree({ ...repo, oid }));
+      entries = tree as TreeChild[];
+      this.treeCache.set(oid, entries);
     }
     return entries;
   }

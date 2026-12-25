@@ -271,6 +271,18 @@ describe('LocalGitProvider', () => {
     expect(all.map((c) => c.sha)).toEqual([c3, c2, c1]);
   });
 
+  it('reads no directory twice, not even when the folder is opened again', async () => {
+    await provider.listCommits(slug, { path: 'hello.txt' });
+    const readTree = vi.spyOn(git, 'readTree');
+
+    TestBed.inject(LocalRepos).register('demo', { promises: fs.promises });
+    const commits = await provider.listCommits(slug, { path: 'hello.txt' });
+
+    expect(commits.map((c) => c.sha)).toEqual([c3, c2, c1]);
+    expect(readTree).not.toHaveBeenCalled();
+    readTree.mockRestore();
+  });
+
   it('extends an unfiltered walk by at least doubling (paging stays linear)', async () => {
     const logSpy = vi.spyOn(git, 'log');
     await provider.listCommits(slug, { ref: 'main', perPage: 1, page: 1 });
