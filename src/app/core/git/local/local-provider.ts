@@ -102,14 +102,12 @@ interface ReadCommitResult {
   oid: string;
   commit: {
     message: string;
+    /** The oid of the root tree. */
+    tree: string;
     parent: string[];
     author: { name: string; email: string; timestamp: number; timezoneOffset?: number };
+    committer: { timestamp: number };
   };
-}
-
-/** A {@link ReadCommitResult} that also carries the oid of the root tree. */
-interface TreeCommitResult extends ReadCommitResult {
-  commit: ReadCommitResult['commit'] & { tree: string };
 }
 
 /** One entry of a git tree, as returned by isomorphic-git's `readTree`. */
@@ -176,8 +174,8 @@ export class LocalGitProvider implements GitProvider {
 
   /**
    * Commit-log walks memoised per filesystem, then per `<ref>\0<path>`.
-   * isomorphic-git's `log` can neither resume nor page — it re-walks from the
-   * tip on every call. A ref keeps its commit (see {@link refs}), so the ordered
+   * {@link log} can neither resume nor page — it re-walks from the tip on every
+   * call. A ref keeps its commit (see {@link refs}), so the ordered
    * walk is stable and safe to reuse; a WeakMap lets it die with the fs.
    */
   private readonly logCache = new WeakMap<FsLike, Map<string, CommitLogCache>>();
@@ -199,9 +197,9 @@ export class LocalGitProvider implements GitProvider {
 
   /**
    * Working-tree `stat` sizes per fs (`path → size`, null when absent from
-   * the working tree). The folder is read-only for the session, so repeated
-   * tree loads — branch switches, the rename search's per-sha trees — skip
-   * the two FS round trips per file after the first walk.
+   * the working tree), as of when the folder was opened. Repeated tree loads —
+   * branch switches, the rename search's per-sha trees — skip the two FS round
+   * trips per file after the first walk.
    */
   private readonly workingSizes = new WeakMap<FsLike, Map<string, number | null>>();
 
@@ -281,7 +279,7 @@ export class LocalGitProvider implements GitProvider {
       await fs.promises.stat('/.git/HEAD');
     } catch {
       throw new RepoProviderError(
-        'This folder can no longer be read: it was moved, its drive is not connected, or its permission was withdrawn. Reload the folder once that is solved, or pick it again on the start page.',
+        'This folder can no longer be read: it was moved, its drive is not connected, or its permission was withdrawn. Reconnect or reload it once that is solved. If it was moved, you can then choose its new place.',
         'disconnected',
       );
     }
@@ -306,7 +304,7 @@ export class LocalGitProvider implements GitProvider {
     return oid;
   }
 
-  private async commitAt(fs: FsLike, ref: string): Promise<TreeCommitResult> {
+  private async commitAt(fs: FsLike, ref: string): Promise<ReadCommitResult> {
     const oid = await this.resolve(fs, ref);
     return this.read(
       fs,
@@ -316,7 +314,7 @@ export class LocalGitProvider implements GitProvider {
   }
 
   /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
-  private async commitIfCloned(fs: FsLike, ref: string): Promise<TreeCommitResult | null> {
+  private async commitIfCloned(fs: FsLike, ref: string): Promise<ReadCommitResult | null> {
     try {
       return await this.commitAt(fs, ref);
     } catch (error) {
@@ -326,16 +324,20 @@ export class LocalGitProvider implements GitProvider {
     }
   }
 
+  /** The commits at which a shallow clone (`git clone --depth`) ends, else none. */
+  private async oldestCloned(fs: FsLike): Promise<ReadonlySet<string>> {
+    const list = (await fs.promises.readFile('/.git/shallow', 'utf8').catch(() => '')) as string;
+    return new Set(list.split('\n').filter((line) => line !== ''));
+  }
+
   /**
-   * The parents that the oldest commits of a shallow clone (`git clone --depth`) still
-   * name. The clone was made without them, unless another branch brought one along.
+   * The parents that the oldest commits of a shallow clone still name. The clone was
+   * made without them, unless another branch brought one along.
    */
   private async leftOut(fs: FsLike): Promise<ReadonlySet<string>> {
     let parents = this.leftOutParents.get(fs);
     if (!parents) {
-      // Only a shallow clone has this file. It lists the oldest commits.
-      const list = (await fs.promises.readFile('/.git/shallow', 'utf8').catch(() => '')) as string;
-      const oldest = list.split('\n').filter((line) => line !== '');
+      const oldest = [...(await this.oldestCloned(fs))];
       const commits = await Promise.all(oldest.map((oid) => this.commitAt(fs, oid)));
       parents = new Set(commits.flatMap(({ commit }) => commit.parent));
       // No parents can also mean that the file could not be read.
@@ -344,10 +346,30 @@ export class LocalGitProvider implements GitProvider {
     return parents;
   }
 
-  /** The commits reachable from `ref`, newest first, down to `depth` of them. */
-  private async log(fs: FsLike, ref: string, depth?: number): Promise<TreeCommitResult[]> {
-    const { oid } = await this.commitAt(fs, ref);
-    return this.read(fs, (git, repo) => git.log({ ...repo, ref: oid, depth }));
+  /**
+   * At most `depth` of the commits reachable from `ref`, in the order of `git log`.
+   * The library's own log goes through a part of the history again whenever a commit
+   * is dated before its parent, which can take forever.
+   */
+  private async log(fs: FsLike, ref: string, depth = Infinity): Promise<ReadCommitResult[]> {
+    const oldest = await this.oldestCloned(fs);
+    const open = [await this.commitAt(fs, ref)]; // by date, the newest last
+    const met = new Set([open[0].oid]);
+    const log: ReadCommitResult[] = [];
+    for (let next = open.pop(); next; next = open.pop()) {
+      log.push(next);
+      if (log.length === depth) break;
+      if (oldest.has(next.oid)) continue;
+      for (const oid of next.commit.parent) {
+        if (met.has(oid)) continue;
+        met.add(oid);
+        const parent = await this.read(fs, (git, repo) => git.readCommit({ ...repo, oid }));
+        const date = parent.commit.committer.timestamp;
+        const later = open.findIndex(({ commit }) => commit.committer.timestamp >= date);
+        open.splice(later < 0 ? open.length : later, 0, parent);
+      }
+    }
+    return log;
   }
 
   private async readBlob(fs: FsLike, oid: string): Promise<Uint8Array> {
@@ -572,7 +594,7 @@ export class LocalGitProvider implements GitProvider {
    * the ref and every later one (and every later page) is a cache slice.
    *
    * An unfiltered walk grows the cached prefix on demand; each extension at
-   * least doubles the depth because `log` cannot resume — it re-walks from the
+   * least doubles the depth because {@link log} cannot resume — it re-walks from the
    * tip on every call, and per-page growth would make paging the whole history
    * (the Age and co-change walks) quadratic in commits.
    */
@@ -672,8 +694,8 @@ export class LocalGitProvider implements GitProvider {
    * prune a side branch whose edit a merge discarded — that pruning needs
    * per-path graph state and would forfeit the one-pass walk, and the
    * discarded edit is still a real version of the file worth travelling to.
-   * Idempotent and cached per fs+ref; safe because the repo is read-only for
-   * the session.
+   * Idempotent and cached per fs+ref; safe because a ref keeps its commit
+   * while the folder is open (see {@link refs}).
    */
   async primeHistories(slug: RepoSlug, ref: string): Promise<void> {
     await this.ensurePrimed(this.fs(slug), ref);
@@ -699,7 +721,6 @@ export class LocalGitProvider implements GitProvider {
     const log = await this.log(fs, ref);
     const infos = log.map(mapCommit);
     const treeOf = new Map(log.map((entry) => [entry.oid, entry.commit.tree]));
-    const readTree = (oid: string): Promise<readonly TreeChild[]> => this.readTreeCached(fs, oid);
 
     // The log is newest-first, so appending keeps each path's history newest-first.
     const histories = new Map<string, CommitInfo[]>();
@@ -709,7 +730,7 @@ export class LocalGitProvider implements GitProvider {
       const parents = entry.commit.parent;
       const firstParentTree = parents[0] ? (treeOf.get(parents[0]) ?? null) : null;
       const changed: TreeChange[] = [];
-      await this.diffTrees(readTree, firstParentTree, entry.commit.tree, '', changed);
+      await this.diffTrees(fs, firstParentTree, entry.commit.tree, '', changed);
       let touched: readonly TreeChange[] = changed;
       const sourceOf = new Map<string, string | null>(changed.map(({ path }) => [path, null]));
       if (changed.length > 0) sources.set(entry.oid, sourceOf);
@@ -722,7 +743,7 @@ export class LocalGitProvider implements GitProvider {
         for (let p = 1; p < parents.length && keep.size > 0; p++) {
           const parentTree = treeOf.get(parents[p]) ?? null;
           const other: TreeChange[] = [];
-          await this.diffTrees(readTree, parentTree, entry.commit.tree, '', other);
+          await this.diffTrees(fs, parentTree, entry.commit.tree, '', other);
           const differing = new Set(other.map((change) => change.path));
           for (const path of keep.keys()) {
             if (differing.has(path)) continue;
@@ -777,7 +798,7 @@ export class LocalGitProvider implements GitProvider {
    * A null tree means "absent" (root commit, or an added/removed subtree).
    */
   private async diffTrees(
-    readTree: (oid: string) => Promise<readonly TreeChild[]>,
+    fs: FsLike,
     aTree: string | null,
     bTree: string | null,
     prefix: string,
@@ -785,8 +806,8 @@ export class LocalGitProvider implements GitProvider {
   ): Promise<void> {
     if (aTree === bTree) return;
     const before = new Map<string, TreeChild>();
-    if (aTree) for (const e of await readTree(aTree)) before.set(e.path, e);
-    const after = bTree ? await readTree(bTree) : [];
+    if (aTree) for (const e of await this.readTreeCached(fs, aTree)) before.set(e.path, e);
+    const after = bTree ? await this.readTreeCached(fs, bTree) : [];
 
     for (const e of after) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;
@@ -795,11 +816,11 @@ export class LocalGitProvider implements GitProvider {
       if (e.type === 'tree') {
         // A blob replaced by a directory: the old blob is gone, its files are new.
         if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
-        await this.diffTrees(readTree, prev?.type === 'tree' ? prev.oid : null, e.oid, path, out);
+        await this.diffTrees(fs, prev?.type === 'tree' ? prev.oid : null, e.oid, path, out);
       } else if (e.type === 'blob') {
         if (prev?.type === 'tree') {
           // A directory replaced by a blob: its files are gone, the blob is new.
-          await this.diffTrees(readTree, prev.oid, null, path, out);
+          await this.diffTrees(fs, prev.oid, null, path, out);
           out.push({ path, status: 'added', oid: e.oid });
         } else if (!prev || prev.type !== 'blob') {
           out.push({ path, status: 'added', oid: e.oid }); // new blob (or a gitlink turned into a file)
@@ -811,13 +832,13 @@ export class LocalGitProvider implements GitProvider {
         // emitted. But if it replaced a tracked blob or directory, that prior
         // content is gone — still record its removal.
         if (prev?.type === 'blob') out.push({ path, status: 'removed', oid: prev.oid });
-        else if (prev?.type === 'tree') await this.diffTrees(readTree, prev.oid, null, path, out);
+        else if (prev?.type === 'tree') await this.diffTrees(fs, prev.oid, null, path, out);
       }
     }
     // Whatever is left in `before` was removed by this commit.
     for (const e of before.values()) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;
-      if (e.type === 'tree') await this.diffTrees(readTree, e.oid, null, path, out);
+      if (e.type === 'tree') await this.diffTrees(fs, e.oid, null, path, out);
       else if (e.type === 'blob') out.push({ path, status: 'removed', oid: e.oid });
       // a removed gitlink (submodule) is likewise skipped.
     }
@@ -837,9 +858,8 @@ export class LocalGitProvider implements GitProvider {
     // primitive the co-change and Age walks call for every commit.
     const parent = parentOid ? await this.commitIfCloned(fs, parentOid) : null;
     const parentTree = parent?.commit.tree ?? null;
-    const readTree = (oid: string): Promise<readonly TreeChild[]> => this.readTreeCached(fs, oid);
     const changes: TreeChange[] = [];
-    await this.diffTrees(readTree, parentTree, commit.tree, '', changes);
+    await this.diffTrees(fs, parentTree, commit.tree, '', changes);
 
     const renames = await findRenames(
       changes.filter(({ status }) => status === 'removed'),

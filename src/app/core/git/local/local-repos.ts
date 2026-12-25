@@ -21,12 +21,22 @@ export function supportsLocalRepos(): boolean {
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function';
 }
 
+/** Whether a repository was moved or deleted. Without permission there is no telling. */
+async function isGone(handle: FileSystemDirectoryHandle): Promise<boolean> {
+  try {
+    await handle.getDirectoryHandle('.git');
+    return false;
+  } catch (error) {
+    return (error as { name?: string }).name === 'NotFoundError';
+  }
+}
+
 /**
  * Registry of locally opened repositories: maps a repo name to the fs the
- * git provider reads from. A name stands for one folder and never moves to
- * another. Directory handles are persisted in IndexedDB (they survive
- * reloads), but re-reading after a reload needs the user to re-grant
- * permission — `reconnect` does that from a user gesture.
+ * git provider reads from. A name stands for one folder and does not move to
+ * another as long as that one is there. Directory handles are persisted in
+ * IndexedDB (they survive reloads), but re-reading after a reload needs the user
+ * to re-grant permission — `reconnect` does that from a user gesture.
  */
 @Injectable({ providedIn: 'root' })
 export class LocalRepos {
@@ -56,11 +66,11 @@ export class LocalRepos {
 
   /**
    * Opens the directory picker and registers the chosen repository, to be read
-   * afresh even if it was open before. Resolves with the name it goes by (see
-   * {@link nameFor}), or null when the user cancelled.
+   * afresh even if it was open before. Resolves with the name it goes by (that of
+   * the folder it replaces, else see {@link nameFor}), or null when the user cancelled.
    * Rejects when the folder does not contain a `.git` directory.
    */
-  async pick(): Promise<string | null> {
+  async pick(replaced?: string): Promise<string | null> {
     const picker = (window as DirectoryPickerWindow).showDirectoryPicker;
     if (!picker) {
       throw new Error('This browser does not support opening local folders.');
@@ -77,7 +87,7 @@ export class LocalRepos {
     } catch {
       throw new Error(`"${handle.name}" does not look like a git repository (no .git folder).`);
     }
-    const name = await this.nameFor(handle);
+    const name = replaced ?? (await this.nameFor(handle));
     this.handles.set(name, handle);
     this.fsByName.set(name, createFsaFs(handle));
     void this.persistHandle(name, handle);
@@ -86,20 +96,22 @@ export class LocalRepos {
 
   /**
    * The name a folder goes by in the URL and in the recent list: its own, or
-   * numbered (`app (2)`) when that already stands for a different folder.
+   * numbered (`app (2)`) when that already stands for a different folder. One that
+   * is gone gives its name back: the links to a folder that was moved work again
+   * once it is picked at its new place.
    */
   private async nameFor(handle: FileSystemDirectoryHandle): Promise<string> {
     for (let n = 1; ; n++) {
       const name = n === 1 ? handle.name : `${handle.name} (${n})`;
       const known = await this.handleFor(name);
-      if (!known || (await known.isSameEntry(handle))) return name;
+      if (!known || (await known.isSameEntry(handle)) || (await isGone(known))) return name;
     }
   }
 
   /**
    * Reads the persisted handle into memory ahead of a `reconnect`, so the
    * permission prompt lands within the triggering click's activation window.
-   * Resolves true when a handle exists.
+   * Resolves true when there is one, so that `reconnect` could work.
    */
   async preload(name: string): Promise<boolean> {
     return (await this.handleFor(name)) !== null;
@@ -107,8 +119,9 @@ export class LocalRepos {
 
   /**
    * Connects a known folder: after a page reload, re-requesting permission, or
-   * once more, to read it afresh. Must be called from a user gesture. Resolves
-   * true when reading works.
+   * once more, to read it afresh. If it is no longer where it was, the user picks
+   * its new place. Must be called from a user gesture. Resolves true when reading
+   * works.
    */
   async reconnect(name: string): Promise<boolean> {
     const handle: PermissionedHandle | null = await this.handleFor(name);
@@ -118,13 +131,9 @@ export class LocalRepos {
       const granted = await handle.requestPermission?.({ mode: 'read' });
       if (granted !== 'granted') return false;
     }
+    if (await isGone(handle)) return (await this.pick(name)) !== null;
     this.fsByName.set(name, createFsaFs(handle));
     return true;
-  }
-
-  /** Whether there is a handle for `name` (reconnect could work). */
-  async hasStoredHandle(name: string): Promise<boolean> {
-    return (await this.handleFor(name)) !== null;
   }
 
   /**

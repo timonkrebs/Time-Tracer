@@ -34,20 +34,25 @@ describe('LocalRepos', () => {
   it('resolves reconnect to false when no handle is stored', async () => {
     // jsdom has no IndexedDB, which doubles as the storage-unavailable path.
     await expect(repos.reconnect('memoizr')).resolves.toBe(false);
-    await expect(repos.hasStoredHandle('memoizr')).resolves.toBe(false);
     await expect(repos.preload('memoizr')).resolves.toBe(false);
   });
 
   describe('picking folders', () => {
     /** A folder on disk; every pick of it yields a new handle, as in the browser. */
     class FakeFolder {
+      /** Why it cannot be read: `NotFoundError` once it was moved or deleted. */
+      failure: string | null = null;
+
       constructor(readonly name: string) {}
 
       handle(): FileSystemDirectoryHandle {
         const handle = {
           name: this.name,
           folder: this,
-          getDirectoryHandle: async () => handle,
+          getDirectoryHandle: async () => {
+            if (this.failure) throw new DOMException('', this.failure);
+            return handle;
+          },
           isSameEntry: async (other: { folder: FakeFolder }) => other.folder === this,
           queryPermission: async () => 'granted',
         };
@@ -101,6 +106,32 @@ describe('LocalRepos', () => {
 
       await expect(pick(yours)).resolves.toBe('app (2)');
       await expect(pick(mine)).resolves.toBe('app');
+    });
+
+    it('gives a folder that was moved its name back when it is picked at the new place', async () => {
+      const old = new FakeFolder('app');
+      await pick(old);
+
+      old.failure = 'NotAllowedError'; // it may well be there
+      await expect(pick(new FakeFolder('app'))).resolves.toBe('app (2)');
+      old.failure = 'NotFoundError';
+      await expect(pick(new FakeFolder('app'))).resolves.toBe('app');
+    });
+
+    it('asks where a folder is now that was moved, and keeps its name', async () => {
+      const [old, moved] = [new FakeFolder('app'), new FakeFolder('renamed')];
+      await pick(old);
+      const before = repos.fsFor('app');
+      old.failure = 'NotFoundError';
+
+      pickerWindow.showDirectoryPicker = async () => {
+        throw new DOMException('', 'AbortError'); // cancelled
+      };
+      await expect(repos.reconnect('app')).resolves.toBe(false);
+      pickerWindow.showDirectoryPicker = async () => moved.handle();
+      await expect(repos.reconnect('app')).resolves.toBe(true);
+      expect(repos.fsFor('app')).not.toBe(before);
+      expect(repos.isConnected('renamed')).toBe(false);
     });
 
     it('reads a folder afresh when it is picked again', async () => {

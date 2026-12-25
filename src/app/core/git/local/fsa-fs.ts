@@ -202,7 +202,8 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       },
       async stat(path: string): Promise<FsStats> {
         const segments = splitPath(path);
-        if (segments.length === 0) return makeStats('dir', 0, 0);
+        // The library looks for `.git` ahead of every single object it reads.
+        if (dirCache.has(segments.join('/'))) return makeStats('dir', 0, 0);
         try {
           const file = await fileOf(path);
           return makeStats('file', file.size, file.lastModified);
