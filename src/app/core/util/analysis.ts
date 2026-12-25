@@ -70,16 +70,15 @@ export function aggregateInsights({
   // project or an old tag is not read as if everyone had left since.
   const now = scope.to === null ? undefined : Date.parse(scope.to);
   const knowledge = computeKnowledgeRisk(commits, sizes, { now });
+  // A listing that is cut off lacks files that exist; the history knows some that do not.
+  const exists = (path: string): boolean =>
+    truncated ? !history.deleted.has(path) : sizes.has(path);
   return {
     result,
     hotspots: computeHotspots(commits, sizes, { now }),
     teamGraph: computeTeamGraph(commits),
-    // Knowledge-loss risk only makes sense for files that still exist, so drop any
-    // touched in history but since deleted from the current tree (absent from `sizes`).
-    knowledge: {
-      ...knowledge,
-      files: knowledge.files.filter((file) => truncated || sizes.has(file.path)),
-    },
+    // Knowledge-loss risk only makes sense for files that still exist.
+    knowledge: { ...knowledge, files: knowledge.files.filter((file) => exists(file.path)) },
     forecast: computeForecast(commits),
   };
 }

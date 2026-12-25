@@ -71,24 +71,56 @@ describe('OwnershipPanel', () => {
     expect(t).toContain('Bus factor 1'); // Ada owns 75%
   });
 
-  it('says where and why a folder scan has stopped', async () => {
-    fixture.componentRef.setInput('folder', {
+  it('says where and why a folder scan has stopped, and goes on when asked to', async () => {
+    const stopped: FolderOwnershipState = {
       status: 'error',
       path: 'src/app',
       summary: FILE_SUMMARY,
       filesTotal: 3,
       filesScanned: 1,
-      matchedTotal: 3,
-      capped: false,
+      matchedTotal: 5,
+      capped: true,
       files: ['a.ts', 'b.ts', 'c.ts'],
       message: 'GitHub rate limit reached.',
-    } satisfies FolderOwnershipState);
+    };
+    fixture.componentRef.setInput('folder', stopped);
     await fixture.whenStable();
 
     expect(text()).toContain('Stopped after 1 of 3 files');
-    expect(text()).toContain('GitHub rate limit reached.');
+    const message = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
+    expect(message.textContent).toContain('GitHub rate limit reached.');
     expect(text()).toContain('Ada'); // what it has found stays
     expect(button('CSV')).toBeUndefined();
+
+    button('Try again')!.click();
+    expect([scanned, scannedAll]).toEqual([1, 0]);
+    fixture.componentRef.setInput('folder', { ...stopped, matchedTotal: 3, capped: false });
+    await fixture.whenStable();
+    button('Try again')!.click();
+    expect([scanned, scannedAll]).toEqual([1, 1]); // it was a scan of every file
+  });
+
+  it('calls the code of a folder recent only once every file was read', async () => {
+    const folder: FolderOwnershipState = {
+      status: 'error',
+      path: 'src/app',
+      summary: FILE_SUMMARY,
+      riskFiles: [],
+      filesTotal: 2,
+      filesScanned: 0,
+      matchedTotal: 2,
+      capped: false,
+      files: ['src/app/a.ts', 'src/app/b.ts'],
+    };
+    fixture.componentRef.setInput('folder', folder);
+    await fixture.whenStable();
+    button('Risk')!.click();
+    await fixture.whenStable();
+    expect(text()).not.toContain('No files at risk');
+
+    fixture.componentRef.setInput('folder', { ...folder, status: 'ready', filesScanned: 2 });
+    await fixture.whenStable();
+    expect(text()).toContain('No files at risk');
   });
 
   it('names the unattributed remainder in exports instead of reporting as complete', async () => {

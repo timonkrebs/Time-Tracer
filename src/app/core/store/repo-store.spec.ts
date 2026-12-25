@@ -673,7 +673,11 @@ describe('RepoStore', () => {
   it.each<[string, () => Promise<void>, () => unknown]>([
     ['a file', () => store.openFile('README.md'), () => store.selectedFile()],
     ['a version', () => store.openFile('README.md', 'c1'), () => store.selectedFile()],
-    ['the history', () => store.loadHistory('README.md'), () => store.historyError()],
+    [
+      'the history',
+      () => store.openFile('README.md').then(() => store.loadHistory('README.md')),
+      () => store.historyError(),
+    ],
     ['blame', () => store.loadBlame('README.md'), () => store.blameFor('README.md', null)],
     [
       'a comparison',
@@ -701,6 +705,7 @@ describe('RepoStore', () => {
   describe('file history', () => {
     beforeEach(async () => {
       await store.loadRepo(slug);
+      await store.openFile('README.md');
     });
 
     it('loads the first page for the snapshot ref', async () => {
@@ -798,7 +803,6 @@ describe('RepoStore', () => {
         page === 3
           ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
           : Promise.resolve(Array.from({ length: 30 }, (_, i) => commit(`p${page}-${i}`)));
-      await store.openFile('README.md');
       await store.loadHistory('README.md');
       await store.loadAllHistory();
       await store.loadBlame('README.md'); // the viewer does this whenever the history grows
@@ -816,12 +820,13 @@ describe('RepoStore', () => {
       };
       await store.loadHistory('README.md');
       const all = store.loadAllHistory();
-      await store.loadHistory('src/deep/main.ts');
+      await store.openFile('src/deep/main.ts');
       second.resolve(Array.from({ length: 30 }, (_, i) => commit(`p2-${i}`)));
       await all;
 
       expect(provider.listCommitsCalls.filter((c) => c.path === 'README.md')).toHaveLength(2);
-      await store.loadHistory('README.md');
+      expect(store.history()).toEqual([]);
+      await store.openFile('README.md');
       expect(store.history()).toHaveLength(60);
       expect(store.historyHasMore()).toBe(true);
     });
@@ -831,12 +836,13 @@ describe('RepoStore', () => {
       provider.listCommitsResult = () => slow.promise;
       const first = store.loadHistory('README.md');
       provider.listCommitsResult = () => Promise.resolve([commit('m1')]);
+      await store.openFile('src/deep/main.ts');
       await store.loadHistory('src/deep/main.ts');
       slow.resolve([commit('r1')]);
       await first;
       expect(store.history().map((c) => c.sha)).toEqual(['m1']);
 
-      await store.loadHistory('README.md');
+      await store.openFile('README.md');
       expect(store.history().map((c) => c.sha)).toEqual(['r1']);
       expect(provider.listCommitsCalls).toHaveLength(2);
     });
@@ -1485,6 +1491,9 @@ describe('RepoStore', () => {
       await store.loadHistory('README.md');
       await store.loadBlame('README.md');
       expect(ownerShas()).toEqual(['older']);
+      const blame = store.selectedBlame();
+      await store.loadBlame('README.md');
+      expect(store.selectedBlame()).toBe(blame); // there is nothing new to go by
       const shown = store.history();
 
       await store.loadMoreHistory();
@@ -1763,7 +1772,7 @@ describe('RepoStore', () => {
       await store.startLineTrace('src/deep/main.ts', 'm1', { start: 1, end: 1 });
 
       expect(traceShas()).toEqual(['m1']);
-      expect(store.historyPath()).toBe('README.md');
+      expect(store.history().map((c) => c.sha)).toEqual(['r1']);
     });
 
     it('can be tried again when older commits could not be loaded', async () => {
@@ -1898,14 +1907,42 @@ describe('RepoStore', () => {
     describe('with parallel branches', () => {
       // Same shape as the blame case: b1 and b2 branch off b0, m1 (unlisted)
       // merges b1, m2 merges b2; the listing interleaves them by date.
-      beforeEach(() => {
+      const merged: ConstructorParameters<typeof FilePast>[0] = [
+        [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
+        [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
+        [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
+        [commit('b1', ['b0']), 'A\nP1\nB\nC\n'],
+        [commit('b0'), 'A\nB\nC\n'],
+      ];
+
+      beforeEach(() => new FilePast(merged).serve(provider, 'm2'));
+
+      it('follows them when they are loaded only while it is on its way', async () => {
+        // The first page, n1 … n30, is a straight line.
+        const newer = Array.from({ length: 30 }, (_, i) => `n${i + 1}`);
         new FilePast([
-          [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
-          [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
-          [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
-          [commit('b1', ['b0']), 'A\nP1\nB\nC\n'],
-          [commit('b0'), 'A\nB\nC\n'],
-        ]).serve(provider, 'm2');
+          ...newer.map((sha, i): [CommitInfo, string] => [
+            commit(sha, [newer[i + 1] ?? 'm2']),
+            `A\nP1\nB\nP2\nC\nedited by ${sha}\n`,
+          ]),
+          ...merged,
+        ]).serve(provider, 'n1');
+        const { listCommitsResult, fileAtRefResult } = provider;
+        provider.listCommitsResult = async (options) => {
+          const from = ((options.page ?? 1) - 1) * 30;
+          return (await listCommitsResult(options)).slice(from, from + 30);
+        };
+        provider.fileAtRefResult = async (path, ref) => {
+          if (ref === 'n9') await store.loadAllHistory();
+          return fileAtRefResult(path, ref);
+        };
+
+        await store.openFile('README.md', 'n1');
+        await store.startLineTrace('README.md', 'n1', { start: 2, end: 2 });
+
+        expect(store.history()).toHaveLength(34);
+        expect(traceShas()).toEqual(['b1']);
+        expect(store.lineTrace()?.origin).toEqual({ sha: 'b1', range: { start: 2, end: 2 } });
       });
 
       it('follows a line from the first-parent side back to its own commit', async () => {
@@ -2312,15 +2349,23 @@ describe('RepoStore', () => {
           : Promise.resolve({ entries, truncated: false });
       // README at creation is 'line1\nline2\n'; the deleted file differs by
       // one character in line 2 — exact-line similarity would see only 50%.
+      let refused = true;
       provider.fileAtRefResult = (path) =>
-        Promise.resolve({
-          kind: 'text',
-          path,
-          sha: path === 'README.md' ? 'BLOB0' : `c-${path}`,
-          size: 12,
-          text: path === 'docs/legacy.md' ? 'line1\nline2x\n' : 'line1\nline2\n',
-        });
+        path === 'docs/legacy.md' && refused
+          ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+          : Promise.resolve({
+              kind: 'text',
+              path,
+              sha: path === 'README.md' ? 'BLOB0' : `c-${path}`,
+              size: 12,
+              text: path === 'docs/legacy.md' ? 'line1\nline2x\n' : 'line1\nline2\n',
+            });
 
+      // Without the text of the deleted file, its rank would be a guess.
+      await store.loadRenameCandidates('README.md');
+      expect(store.selectedRenames()).toMatchObject({ status: 'error', message: 'limit reached' });
+
+      refused = false;
       await store.loadRenameCandidates('README.md');
 
       const state = store.selectedRenames();
@@ -2467,6 +2512,49 @@ describe('RepoStore', () => {
         filesTotal: 2,
       });
       expect(store.folderOwnership()?.summary.attributedLines).toBe(1);
+    });
+
+    it('passes over a listed file that is not there, such as a submodule', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
+      const { fileResult } = provider;
+      provider.fileResult = (entry) =>
+        entry.path === 'README.md'
+          ? Promise.reject(new RepoProviderError('File was not found.', 'not-found'))
+          : fileResult(entry);
+
+      await store.computeFolderOwnership('');
+
+      expect(store.folderOwnership()).toMatchObject({ status: 'ready', filesScanned: 2 });
+      expect(store.folderOwnership()?.summary.attributedLines).toBe(1);
+
+      // Should it turn up after all, it is read the next time.
+      provider.fileResult = fileResult;
+      await store.computeFolderOwnership('');
+      expect(store.folderOwnership()?.summary.attributedLines).toBe(2);
+    });
+
+    it('stops at a file whose older versions it cannot read, annotated before or not', async () => {
+      const newer = Array.from({ length: 30 }, (_, i) => commit(`n${i + 1}`)); // one page
+      provider.listCommitsResult = ({ page = 1 }) =>
+        Promise.resolve(page === 1 ? newer : [commit('oldest')]);
+      const { fileAtRefResult } = provider;
+      provider.fileAtRefResult = (path, ref) =>
+        ref === 'oldest'
+          ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+          : fileAtRefResult(path, 'any');
+      provider.fileResult = (entry) => fileAtRefResult(entry.path, 'any');
+      for (const path of ['README.md', 'src/deep/main.ts']) {
+        await store.openFile(path);
+        await store.loadHistory(path);
+        await store.loadBlame(path);
+        await store.loadMoreHistory();
+        await store.loadBlame(path);
+        expect(store.selectedBlame()).toMatchObject({ status: 'ready', message: 'limit reached' });
+      }
+
+      expect(store.folderOwnershipFromCache('')).toBeNull();
+      await store.computeFolderOwnership('');
+      expect(store.folderOwnership()).toMatchObject({ status: 'error', message: 'limit reached' });
     });
 
     it('scans recursively under a subfolder', async () => {
@@ -3287,6 +3375,18 @@ describe('RepoStore', () => {
         .map((p) => (p.a === 'README.md' ? p.b : p.a))
         .sort();
       expect(partners).toEqual(['rare.ts', 'src/deep/main.ts']);
+    });
+
+    it('says why the filter for a file has failed, instead of showing the one before', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
+      await store.computeCoChangeFor('README.md');
+      provider.listCommitsResult = () =>
+        Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+
+      await store.computeCoChangeFor('src/deep/main.ts');
+
+      expect(store.coupleFocus()).toMatchObject({ status: 'error', message: 'limit reached' });
+      expect(store.coupleFocus()?.history.scope.focus).toBe('src/deep/main.ts');
     });
 
     it('keeps the overview when a file filter is applied and then cleared', async () => {

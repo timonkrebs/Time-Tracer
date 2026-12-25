@@ -620,7 +620,6 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [blameActive]="blameOn()"
                   [historyActive]="historyOpen()"
                   [highlightRange]="activeHighlightRange()"
-                  [beforeAvailable]="hunkBeforeAvailable()"
                   (retry)="store.retryDiff()"
                   (before)="onHunkBefore($event)"
                   (trace)="onHunkTrace($event)"
@@ -691,7 +690,6 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   (traceSelect)="onTraceSelect($event)"
                   (loadMore)="store.loadMoreHistory()"
                   (loadAll)="store.loadAllHistory()"
-                  (retry)="store.loadMoreHistory()"
                   (closed)="toggleHistory()"
                   (findRenames)="onFindRenames()"
                   (candidateSelect)="onCandidateSelect($event)"
@@ -936,65 +934,21 @@ export class ViewerPage {
     return this.store.history().findIndex((c) => c.sha === at);
   });
 
-  private readonly historyReadyForPath = computed(
-    () =>
-      this.store.historyStatus() === 'ready' &&
-      this.store.historyPath() === this.store.selectedPath(),
-  );
-
-  /**
-   * A failed history load keeps the commits already paged in: stepping among
-   * them still works, so the arrows only lock where the anchor is genuinely
-   * missing (e.g. the initial load itself failed and nothing is loaded).
-   */
-  private readonly historyErroredForPath = computed(
-    () =>
-      this.store.historyStatus() === 'error' &&
-      this.store.historyPath() === this.store.selectedPath(),
+  /** Whether the history of the file is there, up to a page that failed perhaps. */
+  private readonly historySettled = computed(() =>
+    ['ready', 'error'].includes(this.store.historyStatus()),
   );
 
   protected readonly olderDisabled = computed(() => {
-    if (this.store.historyStatus() === 'error') {
-      if (!this.historyErroredForPath()) return true;
-      const history = this.store.history();
-      if (!this.store.viewAt()) return history.length === 0;
-      const idx = this.anchorIndex();
-      // Past the end of the loaded commits, older means re-fetching the page
-      // that just failed — locked; the history panel offers the retry.
-      return idx === -1 || idx + 1 >= history.length;
-    }
-    if (!this.historyReadyForPath()) {
-      // Unknown yet — stepping will load the history on demand.
-      return !this.store.viewAt() ? false : true;
-    }
+    // Unknown yet — stepping will load the history on demand.
+    if (!this.historySettled()) return this.store.viewAt() !== null;
     const history = this.store.history();
     if (!this.store.viewAt()) return history.length === 0;
     const idx = this.anchorIndex();
-    if (idx === -1) return true;
-    return idx + 1 >= history.length && !this.store.historyHasMore();
+    return idx === -1 || (idx + 1 >= history.length && !this.store.historyHasMore());
   });
 
-  protected readonly newerDisabled = computed(() => {
-    if (!this.store.viewAt()) return true; // already at the newest version
-    if (this.store.historyStatus() === 'error') {
-      return !this.historyErroredForPath() || this.anchorIndex() === -1;
-    }
-    return this.historyReadyForPath() && this.anchorIndex() === -1;
-  });
-
-  /**
-   * Whether a hunk's "◂ Before" can lead anywhere: false once the loaded
-   * history shows the viewed commit created the file (nothing earlier).
-   */
-  protected readonly hunkBeforeAvailable = computed(() => {
-    const diff = this.store.selectedDiff();
-    if (diff?.status === 'ready') return !!diff.basePath;
-    if (!this.store.viewAt()) return false;
-    if (!this.historyReadyForPath()) return true; // unknown yet — the handler resolves it
-    const idx = this.anchorIndex();
-    if (idx === -1) return false;
-    return idx + 1 < this.store.history().length || this.store.historyHasMore();
-  });
+  protected readonly newerDisabled = computed(() => this.anchorIndex() === -1);
 
   protected readonly errorTitle = computed(() => {
     switch (this.store.error()?.kind) {
@@ -1591,7 +1545,7 @@ export class ViewerPage {
     let anchor = this.store.viewAt();
     if (!anchor) {
       const url = this.router.url;
-      if (!this.historyReadyForPath()) await this.store.loadHistory(path);
+      await this.store.loadHistory(path);
       anchor = (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha ?? null;
       if (!anchor || !this.isStillAt(url)) return;
     }
@@ -1741,7 +1695,7 @@ export class ViewerPage {
     const path = this.store.selectedPath();
     if (!path) return;
     const url = this.router.url;
-    if (!this.historyReadyForPath()) await this.store.loadHistory(path);
+    await this.store.loadHistory(path);
     if (!this.isStillAt(url)) return;
     const history = this.store.history();
     const at = this.store.viewAt();
@@ -1786,8 +1740,8 @@ export class ViewerPage {
    */
   protected async reconnectLocal(): Promise<void> {
     const name = this.repo();
-    const ok = await this.localRepos.reconnect(name).catch(() => null);
-    const canAskAgain = ok === false && (await this.localRepos.hasStoredHandle(name));
+    const ok = await this.localRepos.reconnect(name).catch(() => false);
+    const canAskAgain = ok || (await this.localRepos.preload(name));
     // The permission prompt leaves time to move on to another repository.
     const shown = this.store.slug();
     if (shown?.provider !== 'local' || shown.repo !== name) return;

@@ -577,6 +577,13 @@ interface Quadrant {
             role="status"
           >
             Stopped early — showing partial insights from the commits loaded so far. {{ note }}
+            <button
+              type="button"
+              class="font-medium underline underline-offset-2 transition hover:text-amber-100"
+              (click)="tryAgain()"
+            >
+              Try again
+            </button>
           </div>
         }
         @if (analysisRunning()) {
@@ -2616,6 +2623,14 @@ export class InsightsView {
     const { complete, commits, limit } = s.history.scope;
     return !complete && commits === limit;
   });
+  /** Repeats the walk behind the figures on screen after it was stopped. */
+  protected tryAgain(): void {
+    const { focus, limit, commits } = this.shown()!.history.scope;
+    if (focus) this.focusFile.emit(focus);
+    // An overview that is complete up to its limit was kept by a "Load all" that got nowhere.
+    else if (limit === null || commits === limit) this.loadAll.emit();
+    else this.analyze.emit();
+  }
   /** Says that the overview does not cover the whole history, '' when it does. */
   protected readonly partialNote = computed(() => {
     const s = this.state();

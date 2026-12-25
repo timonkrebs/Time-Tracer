@@ -253,6 +253,15 @@ describe('buildHistory', () => {
       ).toEqual([['b.ts'], ['b.ts']]);
     });
 
+    it('names the files that are gone for good, not those that moved or came back', () => {
+      const { deleted } = build([
+        walked([add('back.ts')]),
+        walked([remove('gone.ts'), remove('back.ts'), rename('old.ts', 'new.ts')]),
+        walked([edit('gone.ts'), edit('back.ts'), edit('old.ts')]),
+      ]);
+      expect([...deleted]).toEqual(['gone.ts']);
+    });
+
     it('does not bring a deleted file back as the one its path was renamed to', () => {
       expect(
         filesOf(

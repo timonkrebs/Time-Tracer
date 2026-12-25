@@ -235,6 +235,7 @@ export class OwnershipSummaryView {
             </p>
             @if (fo.message) {
               <p
+                [attr.role]="fo.status === 'error' ? 'alert' : null"
                 class="mb-2 text-xs"
                 [class]="fo.status === 'error' ? 'text-rose-400' : 'text-zinc-600'"
               >
@@ -314,7 +315,7 @@ export class OwnershipSummaryView {
                   weigh more), averaged per file, then scaled by √(line count) so size counts
                   without dominating.
                 </p>
-              } @else {
+              } @else if (fo.status === 'ready') {
                 <p class="text-xs text-zinc-600">No files at risk — the code here is recent.</p>
               }
             }
@@ -341,6 +342,15 @@ export class OwnershipSummaryView {
             }
             @if (fo.capped || !fo.fromCache) {
               <div class="mt-3 flex flex-wrap items-center gap-2">
+                @if (fo.status === 'error') {
+                  <button
+                    type="button"
+                    class="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
+                    (click)="fo.capped ? scanFolder.emit() : scanAll.emit()"
+                  >
+                    Try again
+                  </button>
+                }
                 @if (fo.capped) {
                   <button
                     type="button"

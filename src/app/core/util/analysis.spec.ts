@@ -12,7 +12,7 @@ function commitAt(sha: string, authoredAt: string, name: string): HistoryCommit 
 }
 
 function dataset(commits: readonly HistoryCommit[], scope: Partial<HistoryScope>): HistoryDataset {
-  return { commits, scope: { ...EMPTY_HISTORY.scope, ...scope } };
+  return { ...EMPTY_HISTORY, commits, scope: { ...EMPTY_HISTORY.scope, ...scope } };
 }
 
 const SIZES = new Map([['src/a.ts', 100]]);
@@ -56,6 +56,13 @@ describe('aggregateInsights', () => {
     const { knowledge } = aggregateInsights({ history, sizes: SIZES, truncated: true });
 
     expect(knowledge.files.map((file) => file.path).sort()).toEqual(['src/a.ts', 'src/b.ts']);
+
+    const { knowledge: later } = aggregateInsights({
+      history: { ...history, deleted: new Set(['src/b.ts']) },
+      sizes: SIZES,
+      truncated: true,
+    });
+    expect(later.files.map((file) => file.path)).toEqual(['src/a.ts']);
   });
 
   it('yields nothing but coupling for the history of a single file', () => {

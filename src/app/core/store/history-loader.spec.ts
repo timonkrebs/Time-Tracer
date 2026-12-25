@@ -221,6 +221,18 @@ describe('HistoryLoader', () => {
     expect(arrivals).toEqual([['a.ts', ['other']]]);
   });
 
+  it('forgets a failure as well that is still on its way on clear', async () => {
+    hold('a.ts#1');
+    failing.add('a.ts#1');
+    const stale = loader.load('a.ts');
+    loader.clear();
+    const fresh = loader.load('b.ts');
+    release('a.ts#1');
+    await Promise.all([stale, fresh]);
+
+    expect(loader.of('a.ts')).toMatchObject({ status: 'idle', error: null });
+  });
+
   it('is reactive, across a clear as well', async () => {
     const shown = computed(() => loader.of('b.ts').commits.length);
     expect(shown()).toBe(0);

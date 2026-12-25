@@ -290,7 +290,7 @@ export interface BlameState {
   readonly lines: readonly BlameOwner[];
   /** True when some lines predate the loaded history pages. */
   readonly truncated: boolean;
-  /** History entries it had to go by — used to extend after loading more. */
+  /** Pages of the history it had to go by — used to extend after loading more. */
   readonly processed: number;
   readonly message?: string;
 }
@@ -553,9 +553,6 @@ export class RepoStore {
    */
   private readonly _fileMetrics = signal<ReadonlyMap<string, FileMetric>>(new Map());
 
-  /** The path whose history the panel shows; the steppers and the trace go by it, too. */
-  private readonly _historyPath = signal<string | null>(null);
-
   /** The Branch Explorer's commit graph, when opened. */
   private readonly _branchGraph = signal<BranchGraphState | null>(null);
   /** Bumped to cancel a superseded or cleared graph load. */
@@ -619,8 +616,8 @@ export class RepoStore {
   /** Results of {@link versionCommit} by {@link fileKey}. */
   private readonly versionCommits = new Map<string, Promise<CommitInfo | null>>();
   /**
-   * Where the file last left each path for (null: deleted), out of every file
-   * list fetched.
+   * Where the file last left each path for (null: deleted), out of the file
+   * lists that the Insights walks have read.
    */
   private readonly departures = new Map<
     string,
@@ -672,8 +669,7 @@ export class RepoStore {
   readonly viewAt = this._viewAt.asReadonly();
   readonly expandedDirs = this._expanded.asReadonly();
 
-  readonly historyPath = this._historyPath.asReadonly();
-  private readonly shownHistory = computed(() => this.histories.of(this._historyPath()));
+  private readonly shownHistory = computed(() => this.histories.of(this._selectedPath()));
   readonly history = computed(() => this.shownHistory().commits);
   readonly historyStatus = computed(() => this.shownHistory().status);
   readonly historyError = computed(() => this.shownHistory().error);
@@ -905,7 +901,6 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
-    this._historyPath.set(null);
     this.commitFilesCache.clear();
     this.versionCommits.clear();
     this.departures.clear();
@@ -1218,8 +1213,7 @@ export class RepoStore {
   }
 
   private canExtendBlame(path: string, state: BlameState): boolean {
-    const { commits, hasMore } = this.histories.of(path);
-    return commits.length > state.processed || !hasMore; // the last page can be empty
+    return this.histories.of(path).pages > state.processed;
   }
 
   private async runBlame(key: string, path: string, at: string | null): Promise<void> {
@@ -1232,7 +1226,7 @@ export class RepoStore {
       this.setBlameState(key, { ...(kept ?? nothing), message });
     };
 
-    const historyState = await this.historyFor(path);
+    const historyState = await this.histories.load(path);
     if (seq !== this.loadSeq) return;
     if (historyState.pages === 0) {
       fail('error', historyState.error ?? 'The file history could not be loaded.');
@@ -1269,7 +1263,12 @@ export class RepoStore {
     const blamedLines = splitLines(v0.file.text);
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
     const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
-      this.setBlameState(key, { status, lines: [...owners], truncated, processed: history.length });
+      this.setBlameState(key, {
+        status,
+        lines: [...owners],
+        truncated,
+        processed: historyState.pages,
+      });
 
     if (anchor === -1) {
       owners.fill('older'); // than the pages loaded so far
@@ -1557,37 +1556,26 @@ export class RepoStore {
   }
 
   /**
-   * Shows the commit history of `path` (commits reachable from the snapshot ref
-   * that touched the path) in the panel, and loads its first page if need be.
-   * Note: like `git log -- <path>`, the listing does not follow renames —
-   * that is exactly where the planned rename-candidate feature picks up.
+   * Loads the first page of the commit history of `path`, if need be: the commits
+   * reachable from the snapshot ref that touched the path. Like `git log -- <path>`,
+   * the listing does not follow renames, see {@link loadRenameCandidates}.
    */
   async loadHistory(path: string): Promise<void> {
     if (!this._slug() || this._phase() !== 'ready') return;
-    this._historyPath.set(path);
     await this.histories.load(path);
   }
 
-  /**
-   * The history of `path` for blame and traces, which can be about another file
-   * than the open one. Only the open file's goes into the panel.
-   */
-  private historyFor(path: string): Promise<PathHistory> {
-    if (this._selectedPath() === path) this._historyPath.set(path);
-    return this.histories.load(path);
-  }
-
-  /** Loads the next page of the history in the panel, or the one that failed last. */
+  /** Loads the next page of the open file's history, or the one that failed last. */
   async loadMoreHistory(): Promise<void> {
-    const path = this._historyPath();
+    const path = this._selectedPath();
     if (path !== null) await this.histories.loadMore(path);
   }
 
-  /** Loads every remaining page of the history in the panel, while it is shown there. */
+  /** Loads every remaining page of the open file's history, for as long as it is open. */
   async loadAllHistory(): Promise<void> {
-    const path = this._historyPath();
+    const path = this._selectedPath();
     if (path === null) return;
-    await this.histories.loadAll(path, () => this._historyPath() === path);
+    await this.histories.loadAll(path, () => this._selectedPath() === path);
   }
 
   /**
@@ -1995,7 +1983,7 @@ export class RepoStore {
     const seq = this.loadSeq;
     const place = ({ commits }: PathHistory): number =>
       commits.findIndex((c) => c.sha === anchorSha);
-    let history = await this.historyFor(path);
+    let history = await this.histories.load(path);
     if (seq !== this.loadSeq || run !== this.traceRun) return;
     if (history.pages === 0) {
       fail(history.error ?? 'The file history could not be loaded.');
@@ -2085,7 +2073,7 @@ export class RepoStore {
     const blames: FolderScan['blames'][number][] = [];
     for (const { path } of files) {
       const blame = cached.get(fileKey(path, null));
-      if (!blame || blame.status !== 'ready') return null;
+      if (blame?.status !== 'ready' || blame.message) return null;
       blames.push({ path, lines: blame.lines });
     }
     return this.summarizeScan({
@@ -2173,9 +2161,14 @@ export class RepoStore {
         // open file's own), so only finished attributions are aggregated.
         await this.loadBlame(entry.path, null);
         if (!live()) return;
-        const blame = this._blames().get(fileKey(entry.path, null));
-        if (blame?.status === 'error') {
-          failure ??= blame.message ?? 'A file could not be read.';
+        const key = fileKey(entry.path, null);
+        const blame = this._blames().get(key);
+        const file = this._files().get(key);
+        // Some hosts list a submodule like a file, and then there is nothing to read.
+        const absent = file?.status === 'error' && file.kind === 'not-found';
+        // A blame that has been stopped on the way back keeps the lines it knows, with a message.
+        if (blame?.message && blame.status !== 'unavailable' && !absent) {
+          failure ??= blame.message;
           return;
         }
         if (blame?.status === 'ready') blames.push({ path: entry.path, lines: blame.lines });
@@ -3057,11 +3050,6 @@ export class RepoStore {
       seq === this.loadSeq && run === this.traceRun && this._lineTrace() !== null;
 
     const slug = this._slug();
-    if (slug && needsParentWalk(slug, this.histories.of(path).commits)) {
-      await this.walkParentTrace(run, path, index, range);
-      return;
-    }
-
     const state = this._lineTrace()!;
     const commits = [...state.commits];
     const hits = [...state.hits];
@@ -3091,6 +3079,8 @@ export class RepoStore {
         if (!live()) return;
       }
       const { commits: history, hasMore } = this.histories.of(path);
+      // Asked at every step: more pages can arrive on the way.
+      if (slug && needsParentWalk(slug, history)) return this.walkParentTrace(run, path, i, r);
       const newer = history[i];
       const older = history[i + 1];
 
@@ -3300,7 +3290,8 @@ export class RepoStore {
    * alignment. `'commit'` scope compares only the files the introducing
    * commit touched — a moved block's source shrank or vanished right there,
    * so deleted files are prime suspects. `'snapshot'` scope widens to the
-   * whole parent tree (same-extension files first, capped).
+   * whole parent tree: the files of the commit first, then those with the same
+   * extension, capped.
    */
   async searchTraceOrigins(scope: HunkOriginScope): Promise<void> {
     const slug = this._slug();

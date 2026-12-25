@@ -21,8 +21,8 @@ import { CopyButton } from './copy-button';
 /**
  * Commit history of the selected file. Clicking a commit shows the file as it
  * was at that commit ("time travel"); the top row returns to the snapshot ref.
- * Like `git log -- <path>`, the list stops at renames — continuing past them
- * is the upcoming rename-candidates milestone.
+ * Like `git log -- <path>`, the list stops at renames; below its last commit
+ * the reader can look for the file that it was renamed from.
  *
  * While a line trace is active (a hunk's "Trace"), the list shows only the
  * commits that changed the traced lines, with a banner to clear the filter.
@@ -355,7 +355,7 @@ import { CopyButton } from './copy-button';
                 </button>
               }
               @if (status() === 'error') {
-                <p class="px-3 pt-3 text-xs leading-5 text-rose-400">{{ error() }}</p>
+                <p role="alert" class="px-3 pt-3 text-xs leading-5 text-rose-400">{{ error() }}</p>
               }
               @if (status() === 'loading-more') {
                 <p class="px-3 py-2 text-center text-[11px] text-zinc-500">Loading…</p>
@@ -381,7 +381,7 @@ import { CopyButton } from './copy-button';
                 <button
                   type="button"
                   class="mx-3 my-2 rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
-                  (click)="retry.emit()"
+                  (click)="loadMore.emit()"
                 >
                   Try again
                 </button>
@@ -499,7 +499,6 @@ export class FileHistory {
   readonly loadMore = output<void>();
   /** "Load all": page in every remaining commit at once. */
   readonly loadAll = output<void>();
-  readonly retry = output<void>();
   readonly closed = output<void>();
   readonly findRenames = output<void>();
   readonly candidateSelect = output<RenameCandidate>();
