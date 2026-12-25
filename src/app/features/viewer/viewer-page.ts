@@ -657,7 +657,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [repoName]="repoLabel()"
                   [fileSummary]="store.selectedOwnership()"
                   [fileRisk]="store.selectedFileRisk()"
-                  [blameUnavailable]="fileBlameUnavailable()"
+                  [blameNotice]="store.selectedBlame()?.message ?? null"
                   [folderPath]="selectedFolder()"
                   [folder]="folderOwnershipView()"
                   [folderCap]="folderCap"
@@ -867,15 +867,6 @@ export class ViewerPage {
     const scan = this.store.folderOwnership();
     if (scan && scan.path === folder) return scan;
     return this.store.folderOwnershipFromCache(folder);
-  });
-
-  /** Reason the file's authorship can't be shown (binary/too-large/error), or null. */
-  protected readonly fileBlameUnavailable = computed(() => {
-    const blame = this.store.selectedBlame();
-    if (blame && (blame.status === 'unavailable' || blame.status === 'error')) {
-      return blame.message ?? 'Blame is not available for this file.';
-    }
-    return null;
   });
 
   /** Files under the selected file's folder — drives the "scan all" option. */

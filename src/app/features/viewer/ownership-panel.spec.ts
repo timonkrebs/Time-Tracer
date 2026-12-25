@@ -56,10 +56,16 @@ describe('OwnershipPanel', () => {
   });
 
   it('surfaces the reason when blame is unavailable rather than annotating forever', async () => {
-    fixture.componentRef.setInput('blameUnavailable', 'Blame is only available for text files.');
+    fixture.componentRef.setInput('blameNotice', 'Blame is only available for text files.');
     await fixture.whenStable();
     expect(text()).toContain('Blame is only available for text files.');
     expect(text()).not.toContain('Annotating this file');
+
+    // Blame can also stop on its way.
+    fixture.componentRef.setInput('blameNotice', 'limit reached');
+    fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
+    await fixture.whenStable();
+    expect(text()).toMatch(/limit reached.*Ada/);
   });
 
   it('renders per-author shares and the bus factor once a summary is set', async () => {

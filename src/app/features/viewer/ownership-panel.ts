@@ -160,6 +160,9 @@ export class OwnershipSummaryView {
           <p class="mt-0.5 mb-2 truncate font-mono text-xs text-zinc-400" [title]="path()">
             {{ baseName() }}
           </p>
+          @if (blameNotice(); as notice) {
+            <p class="mb-2 text-xs text-zinc-600">{{ notice }}</p>
+          }
           @if (fileSummary(); as s) {
             <app-ownership-summary [summary]="s" />
             @if (fileRisk(); as r) {
@@ -199,9 +202,7 @@ export class OwnershipSummaryView {
                 </button>
               </div>
             }
-          } @else if (blameUnavailable(); as reason) {
-            <p class="text-xs text-zinc-600">{{ reason }}</p>
-          } @else {
+          } @else if (!blameNotice()) {
             <p class="text-xs text-zinc-600">Annotating this file…</p>
           }
         </section>
@@ -413,8 +414,8 @@ export class OwnershipPanel {
   readonly fileSummary = input<OwnershipSummary | null>(null);
   /** Knowledge-loss risk of the selected file (orphaned lines), or null. */
   readonly fileRisk = input<FileRisk | null>(null);
-  /** Reason the file's authorship can't be shown (binary/too-large/error), or null. */
-  readonly blameUnavailable = input<string | null>(null);
+  /** Why no line of the file has an author, or not every line; null when nothing is wrong. */
+  readonly blameNotice = input<string | null>(null);
   /** Parent folder of the selected file ('' for the repository root). */
   readonly folderPath = input<string>('');
   readonly folder = input<FolderOwnershipState | null>(null);

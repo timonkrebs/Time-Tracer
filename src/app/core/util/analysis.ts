@@ -50,7 +50,7 @@ const EMPTY_FORECAST: Forecast = { files: [], splitAt: 0, from: 0, to: 0 };
 export function aggregateInsights({
   history,
   sizes,
-  truncated,
+  truncated = false,
   minSupport,
 }: AggregateInput): AggregateResult {
   const { commits, scope } = history;
@@ -72,7 +72,7 @@ export function aggregateInsights({
   const knowledge = computeKnowledgeRisk(commits, sizes, { now });
   // A listing that is cut off lacks files that exist; the history knows some that do not.
   const exists = (path: string): boolean =>
-    truncated ? !history.deleted.has(path) : sizes.has(path);
+    sizes.has(path) || (truncated && !history.deleted.has(path));
   return {
     result,
     hotspots: computeHotspots(commits, sizes, { now }),

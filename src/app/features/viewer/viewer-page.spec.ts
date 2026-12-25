@@ -1050,6 +1050,21 @@ describe('ViewerPage (integration)', () => {
     expect(localStorage.getItem('time-tracer.owners-open')).toBe('0');
   });
 
+  it('names the reason in the Owners panel when blame fails, with blame display off', async () => {
+    localStorage.setItem('time-tracer.owners-open', '1');
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) =>
+      new URL(url).searchParams.has('path') ? new Response('{}', { status: 502 }) : answer(url),
+    );
+    await harness.navigateByUrl('/r/acme/rocket?path=README.md&blame=0');
+
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      const panel = harness.routeNativeElement!.querySelector('app-ownership-panel');
+      expect(panel?.textContent).toContain('failed with status 502');
+    });
+  });
+
   it('keeps the folder scan opt-in for a networked provider', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
     await vi.waitFor(async () => {

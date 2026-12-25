@@ -57,8 +57,9 @@ describe('aggregateInsights', () => {
 
     expect(knowledge.files.map((file) => file.path).sort()).toEqual(['src/a.ts', 'src/b.ts']);
 
+    // The listing decides on `src/a.ts`: a merge can keep what a branch has deleted.
     const { knowledge: later } = aggregateInsights({
-      history: { ...history, deleted: new Set(['src/b.ts']) },
+      history: { ...history, deleted: new Set(['src/a.ts', 'src/b.ts']) },
       sizes: SIZES,
       truncated: true,
     });
