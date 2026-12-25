@@ -26,6 +26,18 @@ describe('AccessTokens', () => {
     expect(TestBed.inject(AccessTokens).tokenFor('azd')).toBe('azd-pat');
   });
 
+  it('knows what another tab has stored or cleared since', () => {
+    const tokens = TestBed.inject(AccessTokens);
+    expect(tokens.tokenFor('gitlab')).toBe('');
+
+    for (const token of ['glpat-new', null]) {
+      if (token) localStorage.setItem('time-tracer.token.gitlab', token);
+      else localStorage.removeItem('time-tracer.token.gitlab');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'time-tracer.token.gitlab' }));
+      expect(tokens.tokenFor('gitlab')).toBe(token ?? '');
+    }
+  });
+
   it('keys self-hosted tokens by instance origin', () => {
     const tokens = TestBed.inject(AccessTokens);
     const slug = { provider: 'github', host: 'https://ghe.example.com' };

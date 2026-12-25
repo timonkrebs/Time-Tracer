@@ -125,7 +125,7 @@ describe('LoaderPage', () => {
     const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
     form.dispatchEvent(new Event('submit'));
 
-    vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/r/other/repo');
+    fixture.destroy(); // by the time of the answer, the reader may be back on another start page
     answer(null);
     await new Promise((resolve) => setTimeout(resolve));
 
@@ -364,15 +364,84 @@ describe('LoaderPage', () => {
 
     it('is removed with the explicit Clear control', async () => {
       TestBed.inject(AccessTokens).setToken('https://git.example.com', 'older');
-      await fixture.whenStable();
+      await type(field('host'), 'https://git.example.com');
+      document.dispatchEvent(new Event('visibilitychange'));
       (fixture.nativeElement as HTMLElement)
         .querySelector<HTMLButtonElement>('[aria-label="Clear instance token"]')!
         .click();
       await fixture.whenStable();
 
       expect(field('token').value).toBe('');
+      await type(field('token'), 'n', ''); // going on does not bring it back
       fixture.destroy();
       expect(stored()).toEqual([]);
+    });
+
+    describe('after a look at another tab', () => {
+      const KEY = 'time-tracer.token.https://git.example.com';
+      const lookAway = (): void => {
+        for (const _ of ['away', 'back']) document.dispatchEvent(new Event('visibilitychange'));
+      };
+      /** Another tab stores or clears the token, which the browser reports to this one. */
+      const storeElsewhere = (token: string | null): void => {
+        if (token) localStorage.setItem(KEY, token);
+        else localStorage.removeItem(KEY);
+        window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: token }));
+      };
+
+      it.each(['newer', null])('does not replace what that tab has stored: %s', (token) => {
+        lookAway();
+        storeElsewhere(token);
+        lookAway();
+        fixture.destroy();
+        expect(localStorage.getItem(KEY)).toBe(token);
+      });
+
+      it.each(['newer', 'secret'])(
+        'leaves alone what a window next to it has stored: %s',
+        async (t) => {
+          storeElsewhere(t);
+          await type(field('host'), 'git.example.org');
+          fixture.destroy();
+          expect(localStorage.getItem(KEY)).toBe(t);
+        },
+      );
+
+      it('does not replace what a window next to it has stored', () => {
+        storeElsewhere('newer');
+        fixture.destroy();
+        expect(localStorage.getItem(KEY)).toBe('newer');
+      });
+
+      it('does not come back once that tab has cleared it after it was used here', async () => {
+        await type(field('repo'), 'acme/rocket');
+        field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        expect(localStorage.getItem(KEY)).toBe('secret');
+        storeElsewhere(null);
+        lookAway();
+        expect(localStorage.getItem(KEY)).toBeNull();
+      });
+
+      it('is not left with an address that is corrected afterwards', async () => {
+        lookAway();
+        await type(field('host'), 'git.example.org');
+        fixture.destroy();
+        expect(stored()).toEqual(['time-tracer.token.https://git.example.org']);
+      });
+
+      it.each(['good', 'good, then changed there'])(
+        'does not cost the stored one when it is deleted again: %s',
+        async (before) => {
+          TestBed.inject(AccessTokens).setToken('https://git.example.com', 'good');
+          await type(field('token'), 'hal');
+          lookAway();
+          expect(localStorage.getItem(KEY)).toBe('hal');
+          if (before !== 'good') storeElsewhere('newer');
+          await type(field('token'), '');
+          fixture.destroy();
+          expect(localStorage.getItem(KEY)).toBe(before === 'good' ? 'good' : 'newer');
+        },
+      );
     });
   });
 
@@ -424,7 +493,7 @@ describe('LoaderPage', () => {
       .find((b) => (b.textContent ?? '').includes('demo'))!
       .click();
 
-    if (left) vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/r/other/repo');
+    if (left) fixture.destroy();
     answer(true);
     await new Promise((resolve) => setTimeout(resolve));
 

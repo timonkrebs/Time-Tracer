@@ -42,7 +42,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
 @Component({
   selector: 'app-loader-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block h-full', '(document:visibilitychange)': 'saveCustomToken()' },
+  host: { class: 'block h-full', '(document:visibilitychange)': 'keepCustomToken()' },
   imports: [ThemeToggle],
   template: `
     <div class="fixed top-4 right-4 z-10">
@@ -556,6 +556,7 @@ export class LoaderPage {
   private readonly localRepos = inject(LocalRepos);
   protected readonly recents = inject(RecentRepos);
   protected readonly tokens = inject(AccessTokens);
+  private readonly destroyRef = inject(DestroyRef);
 
   constructor() {
     // Read stored handles for local Recents up front: a Recent click then
@@ -563,7 +564,7 @@ export class LoaderPage {
     for (const recent of this.recents.entries()) {
       if (recent.provider === 'local') void this.localRepos.preload(recent.repo);
     }
-    inject(DestroyRef).onDestroy(() => this.saveCustomToken());
+    this.destroyRef.onDestroy(() => this.keepCustomToken());
   }
 
   protected readonly examples = EXAMPLES;
@@ -732,7 +733,6 @@ export class LoaderPage {
     // re-split against the repo's actual refs.
     let { ref, path } = parsed;
     if (ref && path && provider.resolveRefPath && !COMMIT_SHA_PATTERN.test(ref)) {
-      const url = this.router.url;
       this.busyAction.set(action);
       try {
         const resolved = await provider.resolveRefPath(
@@ -753,7 +753,7 @@ export class LoaderPage {
       } finally {
         this.busyAction.set(null);
       }
-      if (this.router.url !== url) return; // the page was left meanwhile
+      if (this.destroyRef.destroyed) return; // the page was left meanwhile
     }
 
     const queryParams: Record<string, string> = {};
@@ -766,7 +766,7 @@ export class LoaderPage {
   }
 
   protected onCustomHostInput(event: Event): void {
-    this.customHost.set((event.target as HTMLInputElement).value);
+    this.editToken(() => this.customHost.set((event.target as HTMLInputElement).value));
     this.customError.set(null);
   }
 
@@ -776,13 +776,40 @@ export class LoaderPage {
   }
 
   protected onCustomTokenInput(event: Event): void {
-    this.customToken.set((event.target as HTMLInputElement).value);
+    this.editToken(() => this.customToken.set((event.target as HTMLInputElement).value));
   }
 
   /** Persists the token of the form under the host key of its instance (write-only). */
-  protected saveCustomToken(): void {
-    if (!this.customToken().trim() || !this.customTokenKey()) return;
-    this.tokens.setToken(this.customTokenKey(), this.customToken());
+  private saveCustomToken(): void {
+    const token = this.customToken().trim();
+    if (!token || !this.customTokenKey()) return;
+    this.tokens.setToken(this.customTokenKey(), token);
+    this.entry = { before: token, saved: true };
+  }
+
+  /** The stored token when the form was last edited, and whether its own was saved since. */
+  private entry = { before: '', saved: false };
+
+  /**
+   * Saves the token for now when the page may not come back, unless another tab has
+   * stored or cleared one since.
+   */
+  protected keepCustomToken(): void {
+    const { before, saved } = this.entry;
+    if (saved || this.tokens.tokenFor(this.customTokenKey()) !== before) return;
+    this.saveCustomToken();
+    this.entry = { before, saved: true };
+  }
+
+  /** Changes the address or the token, and takes back what was only saved for now. */
+  private editToken(change: () => void): void {
+    const key = this.customTokenKey();
+    const token = this.customToken().trim();
+    if (this.entry.saved && token && this.tokens.tokenFor(key) === token) {
+      this.tokens.setToken(key, this.entry.before);
+    }
+    change();
+    this.entry = { before: this.tokens.tokenFor(this.customTokenKey()), saved: false };
   }
 
   /** Hostname of an instance origin, for compact display. */
@@ -822,12 +849,11 @@ export class LoaderPage {
       // Reconnect inside this click's user activation, then navigate: a
       // stored handle usually re-grants without a prompt, so the repo opens
       // directly instead of dead-ending at the reconnect error page.
-      const url = this.router.url;
       this.busyAction.set('local');
       void this.localRepos
         .reconnect(recent.repo)
         .catch(() => false)
-        .then(() => this.router.url === url && this.router.navigate(['/local', recent.repo]))
+        .then(() => !this.destroyRef.destroyed && this.router.navigate(['/local', recent.repo]))
         .finally(() => this.busyAction.set(null));
       return;
     }
