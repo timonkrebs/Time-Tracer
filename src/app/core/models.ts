@@ -127,10 +127,7 @@ export type RepoFile =
       readonly size: number;
     };
 
-/**
- * A single commit. Not yet surfaced in the UI; provider support exists so the
- * planned history/blame milestone can traverse a file's timeline.
- */
+/** A single commit. */
 export interface CommitInfo {
   readonly sha: string;
   readonly message: string;

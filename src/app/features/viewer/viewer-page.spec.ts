@@ -490,7 +490,7 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(async () => {
       const text = await textOnScreen();
       expect(text).toContain('Access denied');
-      expect(text).toContain('rejected the personal access token');
+      expect(text).toContain('GitHub requires authentication');
     });
   });
 

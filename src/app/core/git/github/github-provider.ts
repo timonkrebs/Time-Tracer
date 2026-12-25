@@ -414,7 +414,9 @@ export class GithubProvider implements GitProvider {
 
     if (response.status === 401) {
       throw new RepoProviderError(
-        'GitHub rejected the personal access token — check it on the start page, or clear it to browse anonymously.',
+        token
+          ? 'GitHub rejected the personal access token — check it on the start page, or clear it to browse anonymously.'
+          : 'GitHub requires authentication — add a personal access token on the start page.',
         'unauthorized',
       );
     }

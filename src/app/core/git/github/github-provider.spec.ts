@@ -210,6 +210,16 @@ describe('GithubProvider', () => {
     });
   });
 
+  it('asks for a token when a server lets nobody in without one', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ message: 'Must authenticate' }, { status: 401 }));
+
+    const enterprise = { ...slug, host: 'git.acme.test' };
+    await expect(provider.getMetadata(enterprise)).rejects.toMatchObject({
+      kind: 'unauthorized',
+      message: 'GitHub requires authentication — add a personal access token on the start page.',
+    });
+  });
+
   it('maps 409 to empty-repo', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ message: 'Git Repository is empty.' }, { status: 409 }),

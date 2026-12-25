@@ -12,6 +12,7 @@ import {
   RepoTagList,
   RepoTree,
   TreeEntry,
+  TreeEntryKind,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { AccessTokens } from '../access-tokens';
@@ -38,7 +39,7 @@ interface AzdRepoResponse {
 interface AzdItem {
   path: string;
   objectId: string;
-  gitObjectType: 'tree' | 'blob' | string;
+  gitObjectType: 'tree' | 'blob' | 'commit' | string;
   isFolder?: boolean;
   size?: number;
 }
@@ -133,7 +134,7 @@ export class AzdProvider implements GitProvider {
       entries.push({
         path,
         name: path.slice(path.lastIndexOf('/') + 1),
-        kind: item.isFolder || item.gitObjectType === 'tree' ? 'dir' : 'file',
+        kind: kindOf(item),
         sha: item.objectId,
         ...(item.size !== undefined ? { size: item.size } : {}),
       });
@@ -158,12 +159,12 @@ export class AzdProvider implements GitProvider {
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
     // Two steps: item metadata for the blob id, then the raw blob. The items
     // JSON endpoint only inlines text content, so bytes go through blobs.
+    const notFound = `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`;
     const meta = await this.requestJson<AzdItem>(
       `${repoApi(slug)}/items?path=${encodeURIComponent(`/${path}`)}&${versionParams(ref)}&${API_VERSION}`,
-      {
-        notFound: `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`,
-      },
+      { notFound },
     );
+    if (kindOf(meta) !== 'file') throw new RepoProviderError(notFound, 'not-found');
     if ((meta.size ?? 0) > MAX_FILE_SIZE_BYTES) {
       return { kind: 'too-large', path, sha: meta.objectId, size: meta.size ?? 0 };
     }
@@ -226,7 +227,7 @@ export class AzdProvider implements GitProvider {
     const files: CommitFileChange[] = [];
     for (const change of data.changes) {
       const path = change.item.path?.replace(/^\//, '');
-      if (!path || change.item.isFolder || change.item.gitObjectType === 'tree') continue;
+      if (!path || kindOf(change.item) === 'dir') continue;
       const type = change.changeType;
       const status = type.includes('rename')
         ? 'renamed'
@@ -331,6 +332,12 @@ export class AzdProvider implements GitProvider {
 function repoApi(slug: RepoSlug): string {
   const ownerPath = slug.owner.split('/').map(encodeURIComponent).join('/');
   return `https://dev.azure.com/${ownerPath}/_apis/git/repositories/${encodeURIComponent(slug.repo)}`;
+}
+
+/** A submodule is listed as the commit that it points at. */
+function kindOf(item: Partial<Pick<AzdItem, 'isFolder' | 'gitObjectType'>>): TreeEntryKind {
+  if (item.isFolder || item.gitObjectType === 'tree') return 'dir';
+  return item.gitObjectType === 'commit' ? 'submodule' : 'file';
 }
 
 function versionParams(ref: string): string {

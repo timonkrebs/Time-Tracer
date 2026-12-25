@@ -155,6 +155,29 @@ describe('BitbucketCloudProvider', () => {
     expect(urls[4]).toContain('/filehistory/c2/a.ts');
   });
 
+  it('follows every slash-containing branch again once the repository is loaded again', async () => {
+    let head = 'c1';
+    fetchMock.mockImplementation(async (url: string) =>
+      jsonResponse(
+        url.includes('/refs/branches/')
+          ? { target: { hash: head } }
+          : { values: url.includes('/src/') ? [{ path: 'a.ts', type: 'commit_file' }] : [] },
+      ),
+    );
+    const listedFrom = async (): Promise<string> => {
+      await provider.listCommits(slug, { ref: 'feature/foo' }); // in the Branch Explorer
+      return /c\d/.exec(String(fetchMock.mock.calls.at(-1)![0]))![0];
+    };
+    await provider.getTree(slug, 'main');
+    expect(await listedFrom()).toBe('c1');
+
+    head = 'c2';
+    await provider.getTree(slug, 'a'.repeat(40)); // for the rename search
+    expect(await listedFrom()).toBe('c1');
+    await provider.getTree(slug, 'main');
+    expect(await listedFrom()).toBe('c2');
+  });
+
   it('reads a file at a slash-containing branch', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ name: 'feature/foo', target: { hash: 'cafebabe' } }))

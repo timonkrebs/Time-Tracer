@@ -115,6 +115,28 @@ describe('AzdProvider', () => {
     ]);
   });
 
+  it('tells a submodule from a file', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ value: [{ path: '/lib', objectId: 'c9', gitObjectType: 'commit' }] }),
+    );
+
+    const { entries } = await provider.getTree(slug, 'develop');
+
+    expect(entries).toEqual([{ path: 'lib', name: 'lib', kind: 'submodule', sha: 'c9' }]);
+  });
+
+  it.each(['tree', 'commit'])(
+    'has no file where the path is a %s at the ref',
+    async (gitObjectType) => {
+      fetchMock.mockResolvedValue(jsonResponse({ path: '/docs', objectId: 'x9', gitObjectType }));
+
+      await expect(provider.getFileAtRef(slug, 'docs', 'b'.repeat(40))).rejects.toMatchObject({
+        kind: 'not-found',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('uses versionType=commit for sha refs', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ value: [{ path: '/a.txt', objectId: 'b1', gitObjectType: 'blob' }] }),
