@@ -2009,6 +2009,57 @@ describe('RepoStore', () => {
       expect(state?.total).toBe(1);
     });
 
+    it('keeps the files the commit touched in the wider search', async () => {
+      await traceIntroducedBlock();
+      provider.commitFilesResult = () =>
+        Promise.resolve([{ path: 'src/old.ts', status: 'removed' }]);
+      // More files of the traced one's type than the wider search compares.
+      const others = Array.from({ length: 40 }, (_, i) => `docs/${i}.md`);
+      const all = ['README.md', 'src/old.ts', ...others].map(
+        (path): TreeEntry => ({ path, name: path, kind: 'file', sha: path, size: 2 }),
+      );
+      provider.treeResult = () => Promise.resolve({ entries: all, truncated: false });
+      const fileAt = provider.fileAtRefResult;
+      provider.fileAtRefResult = (path, ref) =>
+        others.includes(path) ? text(path, path, 'something else\n') : fileAt(path, ref);
+
+      await store.searchTraceOrigins('snapshot');
+
+      expect(store.traceOrigins()).toMatchObject({
+        status: 'ready',
+        candidates: [{ path: 'src/old.ts', score: 1 }],
+        capped: true,
+      });
+    });
+
+    it('does not count a file it could not read as one without a match', async () => {
+      await traceIntroducedBlock();
+      provider.commitFilesResult = () =>
+        Promise.resolve([
+          { path: 'src/old.ts', status: 'removed' },
+          { path: 'src/older.ts', status: 'removed' },
+        ]);
+      const fileAt = provider.fileAtRefResult;
+      provider.fileAtRefResult = (path, ref) =>
+        path === 'src/older.ts'
+          ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+          : fileAt(path, ref);
+
+      await store.searchTraceOrigins('commit');
+      expect(store.traceOrigins()).toMatchObject({
+        status: 'error',
+        message: 'limit reached',
+        candidates: [{ path: 'src/old.ts' }], // found before that
+      });
+
+      provider.fileAtRefResult = fileAt;
+      await store.searchTraceOrigins('commit');
+      expect(store.traceOrigins()).toMatchObject({
+        status: 'ready',
+        candidates: [{ path: 'src/old.ts' }, { path: 'src/older.ts' }],
+      });
+    });
+
     it('is unavailable when the introducing commit is the root', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1', [])]);
       provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
@@ -2103,6 +2154,26 @@ describe('RepoStore', () => {
       // Sorted by confidence, identical first.
       expect(state.candidates[0].path).toBe('docs/old-name.md');
     });
+
+    it.each(['README.md', 'SIMILAR.md'])(
+      'asks again when %s could not be read',
+      async (failing) => {
+        const fileAt = provider.fileAtRefResult;
+        provider.fileAtRefResult = (path, ref) =>
+          path === failing
+            ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+            : fileAt(path, ref);
+        await store.loadRenameCandidates('README.md');
+        expect(store.selectedRenames()).toEqual({ status: 'error', message: 'limit reached' });
+
+        provider.fileAtRefResult = fileAt;
+        await store.loadRenameCandidates('README.md');
+        const state = store.selectedRenames();
+        const similar =
+          state?.status === 'ready' && state.candidates.find((c) => c.path === 'SIMILAR.md');
+        expect(similar).toMatchObject({ reasons: ['similar-content', 'heuristic'] });
+      },
+    );
 
     it('caches the result and does not rerun the search', async () => {
       await store.loadRenameCandidates('README.md');

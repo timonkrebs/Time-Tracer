@@ -281,6 +281,15 @@ import { CopyButton } from './copy-button';
                           }}
                         </p>
                       }
+                      @if (o.capped) {
+                        <p class="mt-1 text-[10px] leading-4 text-zinc-600">
+                          {{
+                            o.scope === 'commit'
+                              ? 'Only the first ' + o.total + ' files of the commit were compared.'
+                              : 'Capped search — closest-named files only.'
+                          }}
+                        </p>
+                      }
                       @if (o.scope === 'commit') {
                         <button
                           type="button"
@@ -290,10 +299,6 @@ import { CopyButton } from './copy-button';
                         >
                           Search the whole snapshot
                         </button>
-                      } @else if (o.capped) {
-                        <p class="mt-1 text-[10px] leading-4 text-zinc-600">
-                          Capped search — closest-named files only.
-                        </p>
                       }
                     }
                   } @else {

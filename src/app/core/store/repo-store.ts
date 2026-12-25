@@ -1540,6 +1540,16 @@ export class RepoStore {
   }
 
   /**
+   * The text of `path` at `ref`, to compare it with another file. Null when there
+   * is none; rejects when it could not be read, which says nothing about it.
+   */
+  private async textAt(path: string, ref: string): Promise<string | null> {
+    const version = await this.versionText(path, ref);
+    if (version.kind === 'error') throw new RepoProviderError(version.message, 'unknown');
+    return version.kind === 'text' ? version.text : null;
+  }
+
+  /**
    * Shows the commit history of `path` (commits reachable from the snapshot ref
    * that touched the path) in the panel, and loads its first page if need be.
    * Note: like `git log -- <path>`, the listing does not follow renames —
@@ -3305,7 +3315,7 @@ export class RepoStore {
     };
     this._traceOrigins.set(base);
     const fail = (status: 'unavailable' | 'error', message: string): void =>
-      this._traceOrigins.set({ ...base, status, message });
+      this._traceOrigins.update((found) => ({ ...(found ?? base), status, message }));
 
     try {
       const commit = await this.resolveCommit(slug, origin.sha);
@@ -3340,31 +3350,30 @@ export class RepoStore {
         changes.filter((c) => c.status === 'removed').map((change) => change.path),
       );
 
-      let paths: string[];
-      let capped: boolean;
-      if (scope === 'commit') {
-        // Renamed entries live under their previous path at the parent.
-        const touched = changes
+      // Renamed entries live under their previous path at the parent.
+      const touched = new Set(
+        changes
           .filter((c) => c.status !== 'added')
           .map((c) => (c.status === 'renamed' && c.previousPath ? c.previousPath : c.path))
-          .filter((p) => p !== trace.path);
-        const unique = [...new Set(touched)];
-        capped = unique.length > ORIGIN_COMMIT_CAP;
-        paths = unique.slice(0, ORIGIN_COMMIT_CAP);
-      } else {
+          .filter((p) => p !== trace.path),
+      );
+      let paths = [...touched].slice(0, ORIGIN_COMMIT_CAP);
+      let capped = touched.size > ORIGIN_COMMIT_CAP;
+      if (scope === 'snapshot') {
         const entries = await this.treeAt(slug, parentSha);
         if (!live()) return;
         const ext = extensionOf(trace.path);
-        const all = entries
+        const others = entries
           .filter((entry) => entry.kind === 'file' && entry.path !== trace.path)
+          .filter((entry) => !paths.includes(entry.path))
           .sort((a, b) => {
             const extDelta =
               Number(extensionOf(b.path) === ext) - Number(extensionOf(a.path) === ext);
             return extDelta !== 0 ? extDelta : a.path.localeCompare(b.path);
           })
           .map((entry) => entry.path);
-        capped = all.length > ORIGIN_SNAPSHOT_CAP;
-        paths = all.slice(0, ORIGIN_SNAPSHOT_CAP);
+        capped = others.length > ORIGIN_SNAPSHOT_CAP;
+        paths = [...paths, ...others.slice(0, ORIGIN_SNAPSHOT_CAP)];
       }
 
       const tracedText = blockState.file.text;
@@ -3387,21 +3396,19 @@ export class RepoStore {
       };
       publish('searching');
       for (const path of paths) {
-        const state = await this.ensureFile(path, parentSha);
+        const text = await this.textAt(path, parentSha);
         if (!live()) return;
         scanned++;
-        if (state.status === 'ready' && state.file.kind === 'text') {
-          const match = findBlockOrigin(block, splitLines(state.file.text));
-          if (match) {
-            candidates.push({
-              path,
-              line: match.line,
-              score: match.score,
-              fileSimilarity: lineSimilarity(state.file.text, tracedText),
-              deleted: deleted.has(path),
-              parentSha,
-            });
-          }
+        const match = text === null ? null : findBlockOrigin(block, splitLines(text));
+        if (text !== null && match) {
+          candidates.push({
+            path,
+            line: match.line,
+            score: match.score,
+            fileSimilarity: lineSimilarity(text, tracedText),
+            deleted: deleted.has(path),
+            parentSha,
+          });
         }
         publish('searching');
       }
@@ -3455,11 +3462,11 @@ export class RepoStore {
         changes.find((c) => c.path === path && c.previousPath)?.previousPath ?? null;
 
       // 2. The file's own content at its creation, for sha/content matching.
+      const v0Text = await this.textAt(path, endCommit.sha);
       const v0 = await this.ensureFile(path, endCommit.sha);
       if (seq !== this.loadSeq) return;
       const v0Sha = v0.status === 'ready' ? v0.file.sha : null;
       const v0Size = v0.status === 'ready' ? v0.file.size : null;
-      const v0Text = v0.status === 'ready' && v0.file.kind === 'text' ? v0.file.text : null;
 
       // 3. Everything that existed just before the path appeared.
       const parentEntries = await this.treeAt(slug, parentSha);
@@ -3515,11 +3522,9 @@ export class RepoStore {
         const entry = files.find((e) => e.path === deletedPath);
         let similarity = 0;
         if (v0Text !== null) {
-          const deletedState = await this.ensureFile(deletedPath, parentSha);
+          const text = await this.textAt(deletedPath, parentSha);
           if (seq !== this.loadSeq) return;
-          if (deletedState.status === 'ready' && deletedState.file.kind === 'text') {
-            similarity = fuzzyLineSimilarity(deletedState.file.text, v0Text);
-          }
+          if (text !== null) similarity = fuzzyLineSimilarity(text, v0Text);
         }
         const reasons: ('deleted-in-commit' | 'similar-content')[] =
           similarity >= 0.5 ? ['deleted-in-commit', 'similar-content'] : ['deleted-in-commit'];
@@ -3563,10 +3568,10 @@ export class RepoStore {
         let confidence = Math.min(score, 0.75);
         const reasons: ('similar-content' | 'heuristic')[] = ['heuristic'];
         if (index < 3 && v0Text !== null) {
-          const candidateState = await this.ensureFile(entry.path, parentSha);
+          const text = await this.textAt(entry.path, parentSha);
           if (seq !== this.loadSeq) return;
-          if (candidateState.status === 'ready' && candidateState.file.kind === 'text') {
-            const similarity = fuzzyLineSimilarity(candidateState.file.text, v0Text);
+          if (text !== null) {
+            const similarity = fuzzyLineSimilarity(text, v0Text);
             confidence = Math.max(confidence, similarity);
             if (similarity >= 0.5) reasons.unshift('similar-content');
           }
