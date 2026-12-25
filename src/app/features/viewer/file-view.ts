@@ -14,7 +14,7 @@ import {
 import { RepoWebLinks } from '../../core/git/git-provider';
 import { FileState } from '../../core/models';
 import { BlameState } from '../../core/store/repo-store';
-import { LineRange } from '../../core/util/line-range';
+import { LineRange, formatRangeLabel } from '../../core/util/line-range';
 import { plural } from '../../core/util/plural';
 import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
 
@@ -463,9 +463,7 @@ export class FileView {
     this.clearSelection();
   }
 
-  protected rangeLabel(range: LineRange): string {
-    return range.start === range.end ? `line ${range.start}` : `lines ${range.start}–${range.end}`;
-  }
+  protected readonly rangeLabel = formatRangeLabel;
 
   protected readonly textInfo = computed(() => {
     const s = this.state();

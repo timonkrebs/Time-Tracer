@@ -2430,13 +2430,22 @@ export class RepoStore {
             const context = this.historyContext();
             authors = context.authors;
             const history = buildHistory(walk(), context);
-            const analyses = await this.analysis.run({
-              history,
-              sizes: this.fileSizes(),
-              minSupport,
-            });
-            if (!live()) return;
-            sink.set({ ...next, history, ...analyses });
+            try {
+              const analyses = await this.analysis.run({
+                history,
+                sizes: this.fileSizes(),
+                minSupport,
+              });
+              if (!live()) return;
+              sink.set({ ...next, history, ...analyses });
+            } catch (error) {
+              // Evaluating the same commits again would fail the same way, so
+              // say so here instead of leaving the view on "computing".
+              if (!live()) return;
+              const reason = error instanceof Error ? error.message : String(error);
+              const message = `The analysis failed: ${reason}`;
+              sink.set({ status: 'error', message, history, ...EMPTY_AGGREGATE });
+            }
           }
         } finally {
           running = null;

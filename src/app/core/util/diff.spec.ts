@@ -59,6 +59,12 @@ describe('splitLines', () => {
     expect(splitLines('a\r\nb\r\n')).toEqual(splitLines('a\nb\n'));
   });
 
+  it('ends a line only at a line feed, as git does', () => {
+    expect(splitLines('a\rb\nc\n')).toEqual(['a\rb', 'c']);
+    // Converted to CRLF twice: still one line per line feed.
+    expect(splitLines('a\r\r\nb\r\r\n')).toEqual(['a\r', 'b\r']);
+  });
+
   it('strips a leading UTF-8 BOM', () => {
     expect(splitLines('﻿a\nb\n')).toEqual(['a', 'b']);
   });
