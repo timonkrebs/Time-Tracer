@@ -75,6 +75,22 @@ describe('LoaderPage', () => {
     await fixture.whenStable();
   }
 
+  /** A tap: `change` and `click` arrive together, with nothing drawn in between. */
+  async function tapClear(input: HTMLInputElement, name: string): Promise<void> {
+    input.dispatchEvent(new Event('change'));
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>(`[aria-label="Clear ${name} token"]`)!
+      .click();
+    await fixture.whenStable();
+  }
+
+  const TOKEN_FIELDS = [
+    ['github', 'GitHub'],
+    ['gitlab', 'GitLab'],
+    ['bitbucket', 'Bitbucket'],
+    ['azd', 'Azure DevOps'],
+  ];
+
   it('navigates to the viewer for a valid repository URL', async () => {
     enter('https://github.com/angular/angular/tree/main/packages');
     await submit();
@@ -281,20 +297,42 @@ describe('LoaderPage', () => {
     expect(localStorage.getItem('time-tracer.token.github')).toBe('ghp_secret');
   });
 
-  it.each([
-    ['github', 'GitHub'],
-    ['gitlab', 'GitLab'],
-    ['bitbucket', 'Bitbucket'],
-    ['azd', 'Azure DevOps'],
-  ])('stores no half-typed token of %s: deleting it again leaves nothing', async (id, name) => {
+  it.each(TOKEN_FIELDS)(
+    'stores no half-typed token of %s: deleting it again leaves nothing',
+    async (id, name) => {
+      const element = await openTokens();
+
+      const input = element.querySelector<HTMLInputElement>(`#${id}-token`)!;
+      await type(input, 'g', 'gh', 'ghp', 'gh', 'g', '');
+
+      expect(TestBed.inject(AccessTokens).tokenFor(id)).toBe('');
+      expect(localStorage.getItem(`time-tracer.token.${id}`)).toBeNull();
+      expect(element.querySelector(`[aria-label="Clear ${name} token"]`)).toBeNull();
+    },
+  );
+
+  it.each(TOKEN_FIELDS)('"Clear" for %s also empties its field', async (id, name) => {
+    const tokens = TestBed.inject(AccessTokens);
+    tokens.setToken(id, 'stored');
+    const input = (await openTokens()).querySelector<HTMLInputElement>(`#${id}-token`)!;
+
+    await type(input, 'typed');
+    await tapClear(input, name);
+
+    expect(input.value).toBe('');
+    expect(tokens.tokenFor(id)).toBe('');
+  });
+
+  it('takes a token from a password manager that only reports `change`', async () => {
     const element = await openTokens();
+    const input = element.querySelector<HTMLInputElement>('#github-token')!;
+    input.value = 'filled in';
+    await commit(input);
+    expect(TestBed.inject(AccessTokens).tokenFor('github')).toBe('filled in');
 
-    const input = element.querySelector<HTMLInputElement>(`#${id}-token`)!;
-    await type(input, 'g', 'gh', 'ghp', 'gh', 'g', '');
-
-    expect(TestBed.inject(AccessTokens).tokenFor(id)).toBe('');
-    expect(localStorage.getItem(`time-tracer.token.${id}`)).toBeNull();
-    expect(element.querySelector(`[aria-label="Clear ${name} token"]`)).toBeNull();
+    element.querySelector<HTMLButtonElement>('[aria-label="Clear GitHub token"]')!.click();
+    await fixture.whenStable();
+    expect(input.value).toBe('');
   });
 
   it('keeps the stored token when a replacement is typed and deleted again', async () => {
@@ -362,11 +400,10 @@ describe('LoaderPage', () => {
     });
 
     it('is removed with the explicit Clear control', async () => {
-      await enter('git.example.com', 'secret');
-      (fixture.nativeElement as HTMLElement)
-        .querySelector<HTMLButtonElement>('[aria-label="Clear instance token"]')!
-        .click();
-      await fixture.whenStable();
+      TestBed.inject(AccessTokens).setToken('https://git.example.com', 'stored');
+      await type(field('host'), 'git.example.com');
+      await type(field('token'), 'typed');
+      await tapClear(field('token'), 'instance');
 
       expect(field('token').value).toBe('');
       expect(stored()).toEqual([]);

@@ -206,6 +206,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('github')"
+                  (input)="typeToken('github', $event)"
                   (change)="saveToken('github', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
@@ -249,6 +250,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('gitlab')"
+                  (input)="typeToken('gitlab', $event)"
                   (change)="saveToken('gitlab', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
@@ -294,6 +296,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('bitbucket')"
+                  (input)="typeToken('bitbucket', $event)"
                   (change)="saveToken('bitbucket', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
@@ -333,6 +336,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   "
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [value]="draftFor('azd')"
+                  (input)="typeToken('azd', $event)"
                   (change)="saveToken('azd', $event)"
                 />
                 <p class="mt-1 text-[11px] leading-4 text-zinc-600">
@@ -464,6 +468,7 @@ type CustomFlavor = (typeof CUSTOM_FLAVORS)[number]['id'];
                   class="h-9 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/20"
                   [disabled]="!customHost().trim()"
                   [value]="draftFor(customTokenKey())"
+                  (input)="typeToken(customTokenKey(), $event)"
                   (change)="saveToken(customTokenKey(), $event)"
                 />
               </div>
@@ -649,6 +654,11 @@ export class LoaderPage {
     const value = (event.target as HTMLInputElement).value;
     this.setDraft(key, value);
     if (key && value.trim()) this.tokens.setToken(key, value);
+  }
+
+  /** Keeps the draft in step with its field, so that "Clear" or another address empties it. */
+  protected typeToken(key: string, event: Event): void {
+    this.setDraft(key, (event.target as HTMLInputElement).value);
   }
 
   /** Removes a stored token and clears its field. */
