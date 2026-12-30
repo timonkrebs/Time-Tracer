@@ -3,8 +3,8 @@
  * behind the "who do I ask about this?" view.
  *
  * Works on anything shaped like a blame line (so it stays decoupled from the
- * store): an owning commit, the `'older'` marker for lines that predate the
- * loaded history, or `null` for lines still being attributed.
+ * store): an owning commit, the `'older'` marker for lines from further back
+ * than blame has gone, or `null` for lines still being attributed.
  */
 
 import type { TreeEntry } from '../models';
@@ -57,7 +57,7 @@ export interface OwnershipSummary {
   readonly totalLines: number;
   /** Lines with a known owning commit. */
   readonly attributedLines: number;
-  /** Lines older than the loaded history pages. */
+  /** Lines from further back than blame has gone. */
   readonly olderLines: number;
   /** Lines not yet attributed (blame still computing). */
   readonly pendingLines: number;

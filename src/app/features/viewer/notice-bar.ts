@@ -13,8 +13,9 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
     @if (action(); as label) {
       <button
         type="button"
-        class="ml-1 font-medium underline underline-offset-2 transition hover:text-amber-100"
-        (click)="act.emit()"
+        class="ml-1 font-medium underline underline-offset-2 transition hover:text-amber-100 aria-disabled:no-underline aria-disabled:opacity-70"
+        [attr.aria-disabled]="busy() || null"
+        (click)="busy() || act.emit()"
       >
         {{ label }}
       </button>
@@ -24,5 +25,7 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
 export class NoticeBar {
   /** What the reader can do about it, as the label of a button. */
   readonly action = input<string | null>(null);
+  /** Whether that is on its way. The button stays, so that it keeps the focus. */
+  readonly busy = input(false);
   readonly act = output<void>();
 }

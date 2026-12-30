@@ -182,6 +182,17 @@ export class OwnershipSummaryView {
           }
           @if (fileSummary(); as s) {
             <app-ownership-summary [summary]="s" [stopped]="blameFailed()" />
+            @if (blame()?.truncated) {
+              @let looking = blame()?.status === 'computing';
+              <button
+                type="button"
+                class="mt-2 rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500 aria-disabled:opacity-60"
+                [attr.aria-disabled]="looking || null"
+                (click)="looking || blameOlder.emit()"
+              >
+                {{ looking ? 'Looking further back…' : 'Look further back' }}
+              </button>
+            }
             @if (fileRisk(); as r) {
               @if (r.attributedLines > 0) {
                 <p class="mt-2 text-[11px] leading-4 text-zinc-500">
@@ -449,6 +460,8 @@ export class OwnershipPanel {
   readonly closed = output<void>();
   /** The blame of the selected file has failed and should be tried again. */
   readonly retryFile = output<void>();
+  /** The blame of the selected file should go on with the commits before those it has read. */
+  readonly blameOlder = output<void>();
   readonly scanFolder = output<void>();
   /** Request an uncapped scan of every file under the folder. */
   readonly scanAll = output<void>();
@@ -558,8 +571,8 @@ function ownersToCsv(summary: OwnershipSummary): string {
     a.lastAuthoredAt,
     a.lastSha,
   ]);
-  // Lines predating the loaded history would otherwise silently vanish — the
-  // shares above cover only attributed lines, so name the remainder.
+  // Lines from further back would otherwise silently vanish — the shares above
+  // cover only attributed lines, so name the remainder.
   if (summary.olderLines > 0) {
     rows.push(['(unattributed: from commits not read yet)', summary.olderLines, '', '', '']);
   }

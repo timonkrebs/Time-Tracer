@@ -535,8 +535,8 @@ export class RepoStore {
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
   private readonly blameRuns = new Map<string, Promise<void>>();
-  /** For each path, how many pages of its history blame may go by, if more than one. */
-  private readonly blamePages = new Map<string, number>();
+  /** For each path, how many commits blame may go back on a host, if more than a page. */
+  private readonly blameReach = new Map<string, number>();
   /** The commits that touched a path, for every path whose history was needed. */
   private readonly histories = new HistoryLoader(
     HISTORY_PAGE_SIZE,
@@ -918,7 +918,7 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
-    this.blamePages.clear();
+    this.blameReach.clear();
     this.commitFilesCache.clear();
     this.versionCommits.clear();
     this.departures.clear();
@@ -1229,14 +1229,18 @@ export class RepoStore {
   }
 
   /**
-   * Lets blame go one page further back in the history of `path`, whatever the version,
-   * and loads the next page of it. Rejects when that is not possible.
+   * Lets blame go one page further back from the version of `path` at `at` than it has
+   * gone, and loads the history as far as that takes, while it is `wanted`. No effect
+   * while blame is still on its way: an impatient reader has clicked twice. Rejects when
+   * the history could not be loaded.
    */
-  async blameFurther(path: string): Promise<void> {
-    const seq = this.loadSeq;
-    const { error } = await this.histories.loadMore(path);
-    if (error !== null) throw new RepoProviderError(error, 'unknown');
-    if (seq === this.loadSeq) this.blamePages.set(path, (this.blamePages.get(path) ?? 1) + 1);
+  async blameFurther(path: string, at: string | null, wanted: () => boolean): Promise<void> {
+    const blame = this.blameFor(path, at);
+    if (blame?.status !== 'ready' || !blame.truncated) return;
+    const gone = blame.place === -1 ? 0 : blame.processed - blame.place;
+    const reach = gone + HISTORY_PAGE_SIZE;
+    await this.historyTo(path, at, wanted, reach);
+    if (wanted()) this.blameReach.set(path, Math.max(reach, this.blameReach.get(path) ?? 0));
   }
 
   /**
@@ -1246,7 +1250,7 @@ export class RepoStore {
    */
   private historyToBlame(path: string, place: number): PathHistory {
     const history = this.histories.of(path);
-    const end = place + HISTORY_PAGE_SIZE * (this.blamePages.get(path) ?? 1);
+    const end = place + (this.blameReach.get(path) ?? HISTORY_PAGE_SIZE);
     if (this.hasLocalData() || place === -1 || history.commits.length <= end) return history;
     return { ...history, commits: history.commits.slice(0, end), hasMore: true };
   }
@@ -1297,13 +1301,13 @@ export class RepoStore {
 
     const blamedLines = splitLines(v0.file.text);
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
-    // What an earlier walk has found stays on screen until this one gets there.
-    const known = (this._blames().get(key)?.lines ?? []).map((o) => (o === 'older' ? null : o));
+    // What an earlier walk has left on screen stays there until this one gets there.
+    const known = this._blames().get(key);
     const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
       this.setBlameState(key, {
         status,
-        lines: owners.map((owner, j) => owner ?? known[j] ?? null),
-        truncated,
+        lines: owners.map((owner, j) => owner ?? known?.lines[j] ?? null),
+        truncated: truncated || (status === 'computing' && known?.truncated === true),
         place: anchor,
         processed: history.length,
       });
@@ -1515,7 +1519,8 @@ export class RepoStore {
 
   /**
    * The history of `path`, loaded as far back as the version it has at `at` (null:
-   * the current one), and the place there of the commit that made this version.
+   * the current one), and the place there of the commit that made this version. At
+   * least `reach` commits from that one on are loaded, if there are so many.
    * `goOn` is asked before each page after the first; the place is -1 when that
    * ends the search. Rejects when something it takes could not be loaded, and with
    * `not-found` when the version is no part of the history.
@@ -1525,6 +1530,7 @@ export class RepoStore {
     at: string | null,
     goOn = (commits: readonly CommitInfo[]): boolean =>
       this.hasLocalData() || commits.length < SEARCHED_COMMITS,
+    reach = 0,
   ): Promise<{ history: PathHistory; place: number }> {
     const seq = this.loadSeq;
     let history = await this.histories.load(path);
@@ -1540,12 +1546,14 @@ export class RepoStore {
     history = this.histories.of(path); // others may have loaded pages meanwhile
     const placeIn = (commits: readonly CommitInfo[]): number =>
       commits.findIndex(({ sha }) => sha === maker?.sha);
-    const wanted = (commits: readonly CommitInfo[]): boolean =>
-      placeIn(commits) === -1 && goOn(commits);
+    const wanted = (commits: readonly CommitInfo[]): boolean => {
+      const place = placeIn(commits);
+      return (place === -1 || commits.length < place + reach) && goOn(commits);
+    };
     const search = maker !== null && wanted(history.commits);
     if (search) history = await this.histories.loadWhile(path, wanted);
+    if (search && history.error !== null && wanted(history.commits)) throw failure();
     const place = placeIn(history.commits);
-    if (search && place === -1 && history.error !== null) throw failure();
     if (place === -1 && (maker === null || !history.hasMore)) throw notInHistory();
     return { history, place };
   }
@@ -1692,14 +1700,17 @@ export class RepoStore {
     const path = this._selectedPath();
     if (path === null) return;
     if (this.histories.of(path).pages === 0) return this.loadHistory(path, this._viewAt());
-    await this.blameFurther(path).catch(() => {}); // the panel shows what is wrong
+    await this.histories.loadMore(path);
   }
 
-  /** Loads every remaining page of the open file's history, for as long as it is open. */
-  async loadAllHistory(): Promise<void> {
+  /**
+   * Loads every remaining page of the open file's history, for as long as it is open.
+   * Blame may go all the way, too, if it is `blamed`.
+   */
+  async loadAllHistory(blamed = false): Promise<void> {
     const path = this._selectedPath();
     if (path === null) return;
-    this.blamePages.set(path, Infinity);
+    if (blamed) this.blameReach.set(path, Infinity);
     await this.histories.loadWhile(path, () => this._selectedPath() === path);
   }
 

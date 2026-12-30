@@ -703,6 +703,7 @@ interface OpenStep {
                   [historicalView]="!!store.viewAt()"
                   (closed)="toggleOwners()"
                   (retryFile)="onFileRetry(store.selectedPath()!)"
+                  (blameOlder)="onBlameOlder(store.selectedPath()!)"
                   (scanFolder)="onScanFolder()"
                   (scanAll)="onScanAllFolder()"
                   (clearFolder)="store.clearFolderOwnership()"
@@ -727,8 +728,8 @@ interface OpenStep {
                   (commitSelect)="goToCommit($event)"
                   (relatedSelect)="onFileSelect($event)"
                   (traceSelect)="onTraceSelect($event)"
-                  (loadMore)="store.loadMoreHistory()"
-                  (loadAll)="store.loadAllHistory()"
+                  (loadMore)="onLoadOlder(false)"
+                  (loadAll)="onLoadOlder(true)"
                   (closed)="toggleHistory()"
                   (findRenames)="onFindRenames()"
                   (candidateSelect)="onCandidateSelect($event)"
@@ -970,14 +971,22 @@ export class ViewerPage {
     return { path: diff.basePath, sha: diff.baseSha };
   });
 
-  /** The versions on screen that carry annotations: in the changes view also the one before. */
+  /**
+   * The versions whose blame is on screen: next to the lines, in the changes view on both
+   * sides, and as figures in the Owners panel.
+   */
   private readonly versionsToBlame = computed(() => {
     const path = this.path() || null;
-    if (!path) return [];
+    if (!path || !this.ready()) return [];
     const diff = this.diffMode() ? this.store.selectedDiff() : null;
     const head = diff?.status === 'ready' ? diff.headPath : path;
     const before = this.diffMode() ? this.beforeBlameAnchor() : null;
-    return [...(head ? [{ path: head, sha: this.atParam() }] : []), ...(before ? [before] : [])];
+    const sha = this.atParam();
+    return [
+      ...(this.ownersOpen() ? [{ path, sha }] : []),
+      ...(this.blameOn() && head ? [{ path: head, sha }] : []),
+      ...(this.blameOn() && before ? [before] : []),
+    ];
   });
 
   protected readonly leftBlame = computed(() => {
@@ -1113,16 +1122,11 @@ export class ViewerPage {
       });
     });
 
+    // Blame can go on when more commits have been loaded.
     effect(() => {
-      const wanted = this.ready() && this.blameOn();
-      const versions = this.versionsToBlame();
-      // Depend on the loaded history: when more commits are paged in, lines
-      // attributed to "older" (beyond the loaded pages) can finally be traced
-      // to the commit that introduced them, so re-run blame.
-      void this.store.history();
-      untracked(() => {
-        if (wanted) this.loadBlames(versions);
-      });
+      this.versionsToBlame();
+      this.store.history();
+      untracked(() => this.loadBlames());
     });
 
     // The viewer routes carry no static title (the router would re-apply it on
@@ -1130,19 +1134,6 @@ export class ViewerPage {
     // repository, plus the open file and pinned commit or the active panel.
     effect(() => {
       this.title.setTitle(this.pageTitle());
-    });
-
-    // The Owners panel folds blame, so make sure blame is computed for the
-    // selected file even when its gutter display is turned off — and re-fold
-    // it (via re-blame) as more history is paged in.
-    effect(() => {
-      const wanted = this.ready() && this.ownersOpen();
-      const path = this.path() || null;
-      const at = this.atParam();
-      void this.store.history();
-      untracked(() => {
-        if (wanted && path) void this.store.loadBlame(path, at);
-      });
     });
 
     // A folder ownership result belongs to one folder; drop it (cancelling any
@@ -1896,16 +1887,28 @@ export class ViewerPage {
     });
   }
 
-  private loadBlames(versions: readonly { path: string; sha: string | null }[]): void {
-    for (const { path, sha } of versions) void this.store.loadBlame(path, sha);
+  /** Loads the blame on screen, as far as it is not there. */
+  private loadBlames(): void {
+    for (const { path, sha } of this.versionsToBlame()) void this.store.loadBlame(path, sha);
   }
 
   /** Has the blame on screen go further back in the history of `path`. */
   protected onBlameOlder(path: string): void {
+    const shas = this.versionsToBlame().map(({ sha }) => sha);
     void this.step(
-      () => this.store.blameFurther(path),
-      () => this.loadBlames(this.versionsToBlame()),
+      (wanted) => Promise.all(shas.map((sha) => this.store.blameFurther(path, sha, wanted))),
+      () => this.loadBlames(),
     );
+  }
+
+  /** Lists the next commits, or all of them. The blame on screen goes on with them. */
+  protected async onLoadOlder(all: boolean): Promise<void> {
+    const path = this.store.selectedPath()!;
+    const blamed = this.versionsToBlame().length > 0;
+    await (all ? this.store.loadAllHistory(blamed) : this.store.loadMoreHistory());
+    const step = this.openStep();
+    if (step && !step.error) return; // on the way to another version
+    if (this.store.historyStatus() === 'ready') this.onBlameOlder(path);
   }
 
   /** Loads whatever of a file has failed: its content, its history, its blame. */
@@ -1913,13 +1916,13 @@ export class ViewerPage {
     const at = this.store.viewAt();
     void this.store.openFile(path, at);
     void this.store.loadHistory(path, at);
-    if (this.blameOn() || this.ownersOpen()) void this.store.loadBlame(path, at);
+    this.loadBlames();
   }
 
   /** Loads whatever of the changes has failed: the versions, the history, the blame. */
   protected onDiffRetry(): void {
     this.store.retryDiff();
-    if (this.blameOn()) this.loadBlames(this.versionsToBlame());
+    this.loadBlames();
   }
 
   protected abbrev(sha: string): string {

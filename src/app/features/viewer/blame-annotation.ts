@@ -109,7 +109,7 @@ export function buildAnnotationCells(
         ...EMPTY_CELL,
         label: '· · ·',
         title: 'Comes from a commit that has not been read yet. Click to look further back.',
-        labelClass: blockStart ? 'text-zinc-700' : 'text-zinc-700 opacity-60',
+        labelClass: 'text-zinc-500',
       };
     }
     const commit = owner.commit;

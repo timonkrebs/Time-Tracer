@@ -195,8 +195,9 @@ interface BlameWindow {
       } @else {
         @if (blameNotice(); as notice) {
           <app-notice-bar
-            [attr.role]="blameFailed() ? 'alert' : null"
+            [attr.role]="blameFailed() ? 'alert' : 'status'"
             [action]="notice.action"
+            [busy]="blameComputing()"
             (act)="blameFailed() ? retry.emit(s.path) : blameOlder.emit(s.path)"
             >{{ notice.text }}</app-notice-bar
           >
@@ -482,9 +483,12 @@ export class FileView {
   /** What to know about the annotations, and what the reader can do about it. */
   protected readonly blameNotice = computed(() => {
     const blame = this.blameActive() ? this.blame() : null;
-    if (blame?.status === 'ready' && blame.truncated) {
+    if (blame?.truncated) {
       const text = 'Some lines come from commits that have not been read yet.';
-      return { text, action: 'Look further back' };
+      return {
+        text,
+        action: this.blameComputing() ? 'Looking further back…' : 'Look further back',
+      };
     }
     if (blame?.message === undefined) return null;
     return { text: blame.message, action: this.blameFailed() ? 'Try again' : null };

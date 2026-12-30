@@ -89,6 +89,20 @@ describe('FileView blame virtualization', () => {
     const commit = { sha: owner.commit.sha, line: 7 };
     expect(clicks).toEqual([['older', 'big.ts'], ['older', 'big.ts'], commit]);
 
+    // It stays while blame goes on, and so does the focus, but another click is in vain.
+    const button = notice().querySelector('button')!;
+    button.focus();
+    clicks.length = 0;
+    await show({ status: 'computing', truncated: true });
+    expect(notice().getAttribute('role')).toBe('status');
+    expect(notice().textContent).toContain('Looking further back…');
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    button.click();
+    expect(clicks).toEqual([]);
+    await show({ status: 'computing' }); // for the first time
+    expect(notice()).toBeNull();
+
     await show({ status: 'unavailable', message: 'not part of the history' });
     expect(notice().textContent).toContain('not part of the history');
     expect(notice().querySelector('button')).toBeNull();

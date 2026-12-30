@@ -80,6 +80,27 @@ describe('OwnershipPanel', () => {
     expect(text()).toContain('2 still computing');
   });
 
+  it('goes further back for lines without an author, one click at a time', async () => {
+    let clicks = 0;
+    fixture.componentInstance.blameOlder.subscribe(() => clicks++);
+    const blame = { status: 'ready', lines: [], truncated: true, place: 0, processed: 30 };
+    fixture.componentRef.setInput('blame', blame);
+    fixture.componentRef.setInput('fileSummary', summarize(['older', 'older']));
+    await fixture.whenStable();
+    expect(text()).toContain('All lines come from commits that have not been read yet.');
+    button('Look further back')!.click();
+    expect(clicks).toBe(1);
+
+    fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
+    await fixture.whenStable();
+    button('Looking further back…')!.click();
+    expect(clicks).toBe(1);
+
+    fixture.componentRef.setInput('blame', { ...blame, truncated: false });
+    await fixture.whenStable();
+    expect(button('further back')).toBeUndefined();
+  });
+
   it('renders per-author shares and the bus factor once a summary is set', async () => {
     fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
     await fixture.whenStable();

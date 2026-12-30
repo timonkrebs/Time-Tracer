@@ -1270,6 +1270,117 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it('goes further back on both sides of the changes, for one may have come to its end', async () => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=diff`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('· · ·'));
+    const further = vi.spyOn(TestBed.inject(RepoStore), 'blameFurther');
+    clickButton('· · ·');
+    const versions = further.mock.calls.map(([path, at]) => [path, at]);
+    expect(versions).toEqual([28, 29].map((i) => ['PAGED.md', pagedSha(i)]));
+  });
+
+  describe('"Load older commits" in the History panel', () => {
+    const tip = `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&view=file`;
+    const shown = (text: string) =>
+      vi.waitFor(async () => expect(await textOnScreen()).toContain(text));
+    const listed = (commits: number) =>
+      vi.waitFor(async () => {
+        await textOnScreen();
+        expect(TestBed.inject(RepoStore).history()).toHaveLength(commits);
+      });
+
+    it('has the blame on screen go on, and closes the alert of an earlier try', async () => {
+      const answerAgain = refuse((url) => url.searchParams.get('page') === '2');
+      await harness.navigateByUrl(tip);
+      await shown('Look further back');
+      clickButton('Look further back');
+      const alert = () => harness.routeNativeElement!.querySelector('app-notice-bar[role="alert"]');
+      await vi.waitFor(async () => {
+        await textOnScreen();
+        expect(alert()?.textContent).toContain('failed with status 500');
+      });
+
+      answerAgain();
+      clickButton('Load older commits');
+      await shown('01.01.2020 Zoe');
+      expect(alert()).toBeNull();
+    });
+
+    it('leaves it at the message in the panel when that is refused', async () => {
+      await harness.navigateByUrl(tip);
+      await shown('Look further back');
+      let requests = 0;
+      refuse((url) => url.searchParams.get('page') === '2' && ++requests > 0);
+      clickButton('Load older commits');
+      await shown('failed with status 500');
+      await listed(30);
+      expect(requests).toBe(1);
+    });
+
+    it('goes on with the blame of a version that "Search older commits" of a trace brings', async () => {
+      await harness.navigateByUrl(tip.replace(pagedSha(0), pagedSha(1)));
+      await shown('Look further back');
+      const view = harness.fixture.debugElement.query(By.directive(FileView));
+      (view.componentInstance as FileView).trace.emit({ start: 1, end: 1 });
+      await shown('Search older commits');
+      clickButton('Search older commits');
+      await shown('01.01.2020 Zoe');
+    });
+
+    it.each([
+      ['has blame go all the way, too', '', true],
+      ['leaves it alone while it is hidden', '&blame=0', false],
+    ])('next to it, "Load all" %s', async (_, query, blamed) => {
+      const loadAll = vi.spyOn(TestBed.inject(RepoStore), 'loadAllHistory');
+      await harness.navigateByUrl(`${tip}${query}`);
+      await shown('Load all');
+      clickButton('Load all');
+      expect(loadAll).toHaveBeenLastCalledWith(blamed);
+    });
+
+    it('leaves blame alone while that is hidden', async () => {
+      await harness.navigateByUrl(`${tip}&blame=0`);
+      await shown('Load older commits');
+      clickButton('Load older commits');
+      await listed(31);
+
+      press('b');
+      await shown('Look further back');
+      expect(await textOnScreen()).not.toContain('01.01.2020 Zoe');
+    });
+
+    it('does not stop the reader who has taken a step meanwhile', async () => {
+      const release = hold((url) => url.searchParams.get('page') === '2');
+      await harness.navigateByUrl(tip.replace(pagedSha(0), pagedSha(29)));
+      await shown('Load older commits');
+      await shown('Look further back');
+      clickButton('Load older commits');
+      press('ArrowLeft');
+      release();
+      await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(30)}`));
+    });
+  });
+
+  it('goes further back from the Owners panel, where the lines show no annotations', async () => {
+    localStorage.setItem('time-tracer.owners-open', '1');
+    await harness.navigateByUrl(
+      `/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=diff&blame=0`,
+    );
+    const panel = () => harness.routeNativeElement!.querySelector('app-ownership-panel');
+    const wait = (text: string) =>
+      vi.waitFor(async () => {
+        await textOnScreen();
+        expect(panel()?.textContent).toContain(text);
+      });
+    await wait('Look further back');
+    expect(panel()?.textContent).not.toContain('Zoe');
+    clickButton('Look further back');
+    await wait('Zoe');
+    // Only that version was looked into, not the one before, which nobody sees annotated.
+    const store = TestBed.inject(RepoStore);
+    expect(store.blameFor('PAGED.md', pagedSha(29))).toBeNull();
+  });
+
   it('toggles the Owners panel, persists it, and folds blame even with blame display off', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=README.md&blame=0');
     await vi.waitFor(async () => {

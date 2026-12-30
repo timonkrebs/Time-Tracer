@@ -65,11 +65,11 @@ describe('buildAnnotationCells', () => {
     expect(cells[1].labelClass.startsWith(cells[0].labelClass)).toBe(true);
   });
 
-  it('marks lines older than the loaded history', () => {
+  it('marks lines from further back, none of them dimmed: a click goes on from there', () => {
     const cells = buildAnnotationCells(ready(['older', 'older']), 2);
     expect(cells[0].sha).toBeNull();
     expect(cells[0].label).toBe('· · ·');
-    expect(cells[1].labelClass).toContain('opacity-60');
+    expect(cells[1].labelClass).toBe(cells[0].labelClass);
   });
 
   it('caps verbose commit messages in the tooltip', () => {
