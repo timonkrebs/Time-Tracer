@@ -1442,11 +1442,18 @@ export class RepoStore {
     const { commits: history, hasMore } = historyState;
     const { owners } = blame;
     let truncated = false;
-    /** Versions with lines to explain, by the place of the commit that made them. */
-    const waiting = new Map<number, { lines: readonly string[]; pending: Positions }>();
+    /**
+     * Versions with lines to explain, by the place of the commit that made them, each
+     * with the places `seen` on the way there.
+     */
+    const waiting = new Map<
+      number,
+      { lines: readonly string[]; pending: Positions; seen: Set<number> }
+    >();
     waiting.set(anchor, {
       lines: blamedLines,
       pending: new Map(blamedLines.map((_, j) => [j, j])),
+      seen: new Set(),
     });
 
     blame.publish('computing', false);
@@ -1458,8 +1465,9 @@ export class RepoStore {
       // Newest first, so that a commit several branches lead to is examined
       // once, with the lines of all of them.
       const place = Math.min(...waiting.keys());
-      const { lines, pending } = waiting.get(place)!;
+      const { lines, pending, seen } = waiting.get(place)!;
       waiting.delete(place);
+      seen.add(place);
       const commit = history[place];
 
       const parents: { sha: string; lines: readonly string[] }[] = [];
@@ -1483,14 +1491,15 @@ export class RepoStore {
 
       for (const [k, parent] of parents.entries()) {
         if (handed[k].size === 0) continue;
-        const source = await this.placeOfChange(path, parent.sha, history, place);
+        const source = await this.placeOfChange(path, parent.sha, history, seen);
         if (seq !== this.loadSeq) return;
         if (source.kind === 'error') return blame.fail(source.message);
         const version = waiting.get(source.place);
         if (version) {
           for (const [j, position] of handed[k]) version.pending.set(j, position);
         } else if (source.place !== -1) {
-          waiting.set(source.place, { lines: parent.lines, pending: handed[k] });
+          const next = { lines: parent.lines, pending: handed[k], seen: new Set(seen) };
+          waiting.set(source.place, next);
         } else {
           // Further back, or, should a complete listing not name the commit,
           // closest to the one that has the lines from there.
@@ -1543,22 +1552,20 @@ export class RepoStore {
 
   /**
    * The place in `history`, the loaded listing of `path`, of the commit that made
-   * the version a parent has, at `ref`; -1 when it is not (yet) listed. `child` is
-   * the place of the commit that has the version from that parent.
+   * the version a parent has, at `ref`; -1 when it is not (yet) listed. It can be
+   * before the parent's child when a clock was wrong, but no walk comes to a place that
+   * it has `seen`, unless a host names the wrong commit. That would never end: -1.
    */
   private async placeOfChange(
     path: string,
     ref: string,
     history: readonly CommitInfo[],
-    child: number,
+    seen: ReadonlySet<number>,
   ): Promise<{ kind: 'place'; place: number } | { kind: 'error'; message: string }> {
     try {
       const maker = await this.versionCommit(path, ref);
       const place = history.findIndex(({ sha }) => sha === maker?.sha);
-      // A host that names a newer commit would send the walks in circles.
-      const { lastChange } = this.registry.byId(this._slug()!.provider);
-      const trusted = maker?.sha === ref || place > child || lastChange !== undefined;
-      return { kind: 'place', place: trusted ? place : -1 };
+      return { kind: 'place', place: seen.has(place) ? -1 : place };
     } catch (error) {
       return { kind: 'error', message: toRepoProviderError(error).message };
     }
@@ -3316,6 +3323,7 @@ export class RepoStore {
     let i = index;
     let r = range;
     let text: string | null = null;
+    const seen = new Set<number>();
     for (let step = 0; ; step++) {
       if (step % WALK_YIELD_EVERY === WALK_YIELD_EVERY - 1) {
         await yieldToBrowser();
@@ -3365,7 +3373,7 @@ export class RepoStore {
         return;
       }
 
-      const source = await this.placeOfChange(path, follow.sha, history, i);
+      const source = await this.placeOfChange(path, follow.sha, history, seen.add(i));
       if (!live()) return;
       if (source.kind === 'error') return versionError(source.message);
       if (source.place === -1) {

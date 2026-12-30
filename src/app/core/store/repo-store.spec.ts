@@ -224,6 +224,18 @@ class FilePast {
 }
 
 /**
+ * The clock of whoever made b0 was ahead: it is listed before c1, which has its lines
+ * from there by way of g, a commit that left the file alone.
+ */
+const clockAhead = new FilePast([
+  [commit('m', ['c1', 's1']), 'S\nA\nB\nC\n'],
+  [commit('s1', ['b0']), 'S\nA\nB\n'],
+  [commit('b0'), 'A\nB\n'],
+  [commit('c1', ['g']), 'A\nB\nC\n'],
+  [commit('g', ['b0']), 'A\nB\n'],
+]);
+
+/**
  * A file that the commits c0 (the newest) to c199 have changed, listed by a host.
  * Just before each one is another commit (x0 to x199), which left the file alone.
  */
@@ -1789,6 +1801,18 @@ describe('RepoStore', () => {
         expect(ownerShas()).toEqual(['b1', 'b0', 'b0', 's1']);
       });
 
+      it.each([
+        ['on a host', false],
+        ['in a local folder', true],
+      ])('finds who made a version, however wrong the clock was, %s', async (_, local) => {
+        clockAhead.serve(provider, 'm', local);
+        if (local) await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(ownerShas()).toEqual(['s1', 'b0', 'b0', 'c1']);
+      });
+
       it('comes to an end when a host names a newer commit for an older version', async () => {
         twins.serve(provider, 'm');
         provider.listCommitsResult = () => Promise.resolve(twins.simplified('m'));
@@ -2498,6 +2522,24 @@ describe('RepoStore', () => {
 
         expect(traceShas()).toEqual(['b1']);
         expect(store.lineTrace()?.origin).toEqual({ sha: 'b1', range: { start: 1, end: 1 } });
+      });
+
+      it('finds who made a version, however wrong the clock was', async () => {
+        clockAhead.serve(provider, 'm');
+        await store.startLineTrace('README.md', 'm', { start: 2, end: 2 });
+
+        expect(traceShas()).toEqual(['b0']);
+        expect(store.lineTrace()?.origin).toEqual({ sha: 'b0', range: { start: 1, end: 1 } });
+      });
+
+      it('comes to an end when a host names a newer commit for an older version', async () => {
+        clockAhead.serve(provider, 'm');
+        provider.listCommitsResult = () => Promise.resolve(clockAhead.simplified('m'));
+        await store.startLineTrace('README.md', 'm', { start: 2, end: 2 });
+
+        // Whoever made g's version stays unknown; c1 has the line from there.
+        expect(store.lineTrace()).toMatchObject({ status: 'ready', truncated: false });
+        expect(traceShas()).toEqual(['c1']);
       });
     });
   });
