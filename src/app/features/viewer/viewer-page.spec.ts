@@ -14,6 +14,7 @@ import { createMemFs } from '../../core/git/local/mem-fs';
 import { RepoStore } from '../../core/store/repo-store';
 import { routes as appRoutes } from '../../app.routes';
 import { BranchExplorer } from './branch-explorer';
+import { DiffView } from './diff-view';
 import { FileView } from './file-view';
 import { ViewerPage } from './viewer-page';
 
@@ -1371,10 +1372,10 @@ describe('ViewerPage (integration)', () => {
       ],
       [
         'the trace of a deletion',
-        asksFor('sha', MOVE_ROOT_SHA),
+        asksFor('sha', GAP_GHOST_SHA),
         async () => {
-          await open(`path=src%2Fmove.ts&at=${MOVE_SHA}&view=diff&blame=0`, '@@ -1,3 +1,3 @@');
-          clickButton('Trace');
+          await open(`path=src%2Fgap.ts&at=${GAP_NEW_SHA}&view=diff&blame=0`, 'stale1');
+          child(DiffView).traceDeletion.emit({ start: 1, end: 2 });
         },
       ],
       [
@@ -1452,7 +1453,7 @@ describe('ViewerPage (integration)', () => {
 
     it('ends without a word where there turns out to be nothing older', async () => {
       const sign = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
-      const release = hold(asksFor('page', '2'));
+      const release = hold(asksFor('sha', pagedSha(30)));
       await open(`path=PAGED.md&at=${pagedSha(30)}&view=file&blame=0`, 'L0');
       const before = router.url;
       press('ArrowLeft');
@@ -1480,6 +1481,21 @@ describe('ViewerPage (integration)', () => {
 
       second();
       await vi.waitFor(() => expect(router.url).toContain('view=file'));
+    });
+
+    it.each([
+      ['olderCommit', 'ArrowLeft'],
+      ['newerCommit', 'ArrowRight'],
+    ] as const)('is not wanted any more once the reader moves on: %s', async (neighbour, key) => {
+      const never = new Promise<never>(() => undefined);
+      const lookUp = vi.spyOn(TestBed.inject(RepoStore), neighbour).mockReturnValue(never);
+      await open(`path=PAGED.md&at=${pagedSha(1)}&view=file&blame=0`, 'L0');
+      press(key);
+      const wanted = lookUp.mock.calls[0][2];
+      expect(wanted()).toBe(true);
+
+      await open('path=PAGED.md&blame=0', 'Current version');
+      expect(wanted()).toBe(false);
     });
 
     it('does not wait for the list of commits when it leads "Before" a hunk', async () => {
@@ -1759,9 +1775,9 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('leaves the reader where they have gone while "Before" was looking', async () => {
-    const release = hold((url) => url.searchParams.get('sha') === OLD_SHA);
-    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}&view=diff`);
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('@@ -1,1 +1,3 @@'));
+    const release = hold((url) => url.searchParams.get('sha') === GAP_GHOST_SHA);
+    await harness.navigateByUrl(`/r/acme/rocket?path=src/gap.ts&at=${GAP_NEW_SHA}&view=diff`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('stale1'));
 
     clickButton('◂ Before');
     await harness.navigateByUrl('/');

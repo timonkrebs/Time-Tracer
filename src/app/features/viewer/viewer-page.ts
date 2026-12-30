@@ -1748,14 +1748,17 @@ export class ViewerPage {
    * Takes a step that has to look something up first. The reader stays where they
    * are until that is there, and learns why when it cannot be had. A late answer
    * must not take them away from where they have gone meanwhile, or from where
-   * their next step leads.
+   * their next step leads, and `lookUp` can ask whether it is still `wanted`.
    */
-  private async step<T>(lookUp: () => Promise<T>, take: (found: T) => void): Promise<void> {
+  private async step<T>(
+    lookUp: (wanted: () => boolean) => Promise<T>,
+    take: (found: T) => void,
+  ): Promise<void> {
     const step: OpenStep = { again: () => void this.step(lookUp, take) };
     this.openStep.set(step);
     let found: T;
     try {
-      found = await lookUp();
+      found = await lookUp(() => this.openStep() === step);
     } catch (reason) {
       const error = toRepoProviderError(reason);
       if (this.openStep() === step) this.openStep.set({ ...step, error });
@@ -1777,7 +1780,7 @@ export class ViewerPage {
     if (!path) return;
     const at = this.store.viewAt();
     void this.step(
-      () => this.store.olderCommit(path, at),
+      (wanted) => this.store.olderCommit(path, at, wanted),
       (older) => {
         if (older) this.goToCommit(older.sha);
       },
@@ -1790,7 +1793,7 @@ export class ViewerPage {
     const at = this.store.viewAt();
     if (!path || !at) return;
     void this.step(
-      () => this.store.newerCommit(path, at),
+      (wanted) => this.store.newerCommit(path, at, wanted),
       (newer) => this.goToCommit(newer?.sha ?? null),
     );
   }
