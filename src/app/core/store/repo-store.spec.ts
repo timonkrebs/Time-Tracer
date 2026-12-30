@@ -260,6 +260,12 @@ describe('RepoStore', () => {
   let store: RepoStore;
   let provider: FakeProvider;
 
+  /** Opens a version and lists the commits up to there, as a link does. */
+  async function follow(at: string): Promise<void> {
+    void store.openFile('README.md', at);
+    await store.loadHistory('README.md', at);
+  }
+
   beforeEach(() => {
     localStorage.clear();
     provider = new FakeProvider();
@@ -805,7 +811,7 @@ describe('RepoStore', () => {
         ['the commit is there', 'c70'],
         ['the commit is there that made it', 'x70'],
       ])('loads pages until %s', async (_, at) => {
-        await store.loadHistory('README.md', at);
+        await follow(at);
 
         expect(store.history().at(-1)?.sha).toBe('c89');
         expect(store.historyHasMore()).toBe(true);
@@ -814,16 +820,16 @@ describe('RepoStore', () => {
       });
 
       it('leaves it at the first page when that will do', async () => {
-        await store.loadHistory('README.md', 'c29');
+        await follow('c29');
         expect(provider.listCommitsCalls).toHaveLength(1);
 
-        await store.loadHistory('README.md', 'elsewhere'); // no commit made that version
+        await follow('elsewhere'); // no commit made that version
         expect(pages()).toBe(1);
       });
 
       it('stops after 150 commits on a host', async () => {
-        await store.loadHistory('README.md', 'c170');
-        await store.loadHistory('README.md', 'c170');
+        await follow('c170');
+        await follow('c170');
 
         expect(store.history()).toHaveLength(150);
         expect(pages()).toBe(5);
@@ -831,7 +837,7 @@ describe('RepoStore', () => {
 
       it('goes all the way in a local folder, where that is free', async () => {
         provider.primeHistories = () => Promise.resolve();
-        await store.loadHistory('README.md', 'c170');
+        await follow('c170');
         expect(store.history()).toHaveLength(180);
       });
 
@@ -843,11 +849,25 @@ describe('RepoStore', () => {
           if (options.ref === 'x40') await lookedUp.promise;
           return answer(options);
         };
-        const before = store.loadHistory('README.md', 'x40');
-        await store.loadHistory('README.md', 'c40');
+        const before = store.loadBlame('README.md', 'x40');
+        await follow('c40');
         lookedUp.resolve();
         await before;
 
+        expect(pages()).toBe(2);
+      });
+
+      it.each([
+        ['another version is on screen', () => store.openFile('README.md')],
+        ['another file is', () => store.openFile('src/deep/main.ts', 'c100')],
+        ['none is', () => store.clearSelection()],
+      ])('ends the search when %s', async (_, leave) => {
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = (options) => {
+          if (options.page === 2) void leave();
+          return answer(options);
+        };
+        await follow('c100');
         expect(pages()).toBe(2);
       });
 
@@ -856,13 +876,17 @@ describe('RepoStore', () => {
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = (options) =>
           options.ref === 'c70' ? lookedUp.promise : answer(options);
-        const history = store.loadHistory('README.md', 'c70');
+        const history = follow('c70');
         await vi.waitFor(() => expect(provider.listCommitsCalls).toHaveLength(2));
         await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
-        lookedUp.resolve([commit('c70')]);
-        await history;
-
         expect(provider.listCommitsCalls).toHaveLength(2);
+        provider.listCommitsResult = answer;
+        await follow('c70');
+        expect(pages()).toBe(1 + 3);
+
+        lookedUp.resolve([commit('elsewhere')]);
+        await history;
+        expect(pages()).toBe(1 + 3);
       });
 
       it.each([
@@ -874,7 +898,7 @@ describe('RepoStore', () => {
           down(options)
             ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
             : answer(options);
-        await store.loadHistory('README.md', 'c70');
+        await follow('c70');
 
         expect(store.history()).toHaveLength(length);
         expect(store.historyError()).toBe(error);
@@ -1022,7 +1046,7 @@ describe('RepoStore', () => {
         ['x170', 'c170', 0],
         ['c199', undefined, 1],
       ])('take at most a request at a version too far back: %s', async (at, before, requests) => {
-        await store.loadHistory('README.md', at);
+        await follow(at);
         const { length } = provider.listCommitsCalls;
         expect(await older(at)).toBe(before);
         expect(provider.listCommitsCalls).toHaveLength(length + requests);
@@ -1036,8 +1060,7 @@ describe('RepoStore', () => {
       });
 
       it('are named with one request per step at versions too far back', async () => {
-        await store.openFile('README.md', 'c170');
-        await store.loadHistory('README.md', 'c170');
+        await follow('c170');
         expect(store.viewAtCommit()?.summary).toBe('commit c170');
         const { length } = provider.listCommitsCalls;
         for (const at of [170, 171, 172]) {
@@ -1177,6 +1200,16 @@ describe('RepoStore', () => {
 
         expect(store.historyStatus()).toBe('error');
         expect(await older('c3')).toBe('c4');
+      });
+
+      it('do not need a page that only another one waits for', async () => {
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = (options) =>
+          options.page === 3 ? Promise.reject(new Error('boom')) : answer(options);
+        const far = newer('c100');
+        const near = newer('c40');
+        await expect(far).rejects.toThrow('boom');
+        expect(await near).toBe('c39');
       });
     });
 
@@ -1563,6 +1596,12 @@ describe('RepoStore', () => {
         Array.from({ length: to - from + 1 }, (_, i) => `c${from + i}`);
       const further = (at: string | null = null): Promise<void> =>
         store.blameFurther('README.md', at, () => true);
+      /** A link to a commit just before c100 has listed 120 of them. */
+      const afterLink = async (at: string | null = null, link = 'x100'): Promise<void> => {
+        await follow(link);
+        provider.fileAtRefCalls.length = 0;
+        await store.openFile('README.md', at);
+      };
 
       beforeEach(() => {
         serveLongPast(provider);
@@ -1575,8 +1614,7 @@ describe('RepoStore', () => {
         ['the current version', null, versions(1, 29), versions(30, 59)],
         ['an older one', 'c20', versions(20, 49), versions(50, 79)],
       ])('from %s, and one more when asked', async (_, at, first, next) => {
-        await store.openFile('README.md', at);
-        await store.loadHistory('README.md', 'c100');
+        await afterLink(at);
         await store.loadBlame('README.md', at);
         await store.loadBlame('README.md', at); // no further by itself
         expect(asked()).toEqual(first);
@@ -1674,7 +1712,7 @@ describe('RepoStore', () => {
           return answer(options);
         };
         const { length } = provider.listCommitsCalls;
-        await store.blameFurther('README.md', at, () => waits);
+        await store.blameFurther('README.md', at, () => waits).catch(() => {});
         expect(provider.listCommitsCalls).toHaveLength(length + 1);
 
         await store.loadBlame('README.md', 'c1');
@@ -1685,8 +1723,7 @@ describe('RepoStore', () => {
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = async (options) =>
           (await answer(options)).filter(({ sha }) => Number(sha.slice(1)) < 40);
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c35');
+        await afterLink(null, 'x35');
         await store.loadBlame('README.md');
         expect(ownerShas()).toEqual(['older']);
         const requests = provider.listCommitsCalls.length;
@@ -1730,17 +1767,15 @@ describe('RepoStore', () => {
         ['Load all', false, 29, () => store.loadAllHistory()],
         ['Load all', true, 199, () => store.loadAllHistory(true)],
       ])('further after "%s" only if it is on screen: %s', async (_, _blamed, last, load) => {
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c100');
+        await afterLink();
         await load();
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, last));
 
         await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c100');
+        await afterLink();
         await store.loadBlame('README.md');
-        expect(asked().slice(last)).toEqual(versions(1, 29)); // asked for another file
+        expect(asked()).toEqual(versions(1, 29)); // asked for another file
       });
 
       it('all the way after "Load all", also with a click on its heels', async () => {
@@ -1762,19 +1797,142 @@ describe('RepoStore', () => {
         await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
         page.resolve([]);
         await click.catch(() => {}); // nobody waits for it any more
-        provider.fileAtRefCalls.length = 0;
 
         provider.listCommitsResult = answer;
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c100');
+        await afterLink();
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, 29));
       });
 
+      it.each([
+        ['a single line of commits', []],
+        ['parallel branches', ['c5']],
+      ])(
+        'no further once nobody needs it, and from there for the next one: %s',
+        async (_, more) => {
+          const answer = provider.listCommitsResult;
+          provider.listCommitsResult = async (options) =>
+            (await answer(options)).map(({ sha }) =>
+              commit(sha, [`c${Number(sha.slice(1)) + 1}`, ...(sha === 'c0' ? more : [])]),
+            );
+          await store.openFile('README.md');
+          let needed = true;
+          provider.fileAtRefResult = (path, ref) => {
+            if (ref === 'c7') needed = false;
+            return text(path, ref, 'same\n');
+          };
+          await store.loadBlame('README.md', null, () => needed);
+          expect(new Set(asked())).toEqual(new Set(versions(1, 7)));
+
+          await store.loadBlame('README.md');
+          expect(new Set(asked()).size).toBe(asked().length);
+          expect(asked().length).toBeGreaterThanOrEqual(29);
+          expect(store.selectedBlame()?.status).toBe('ready');
+          expect(ownerShas()).toEqual(['older']);
+        },
+      );
+
+      it('on as long as one of those who wait for it needs it', async () => {
+        await store.openFile('README.md');
+        let needed = true;
+        const first = store.loadBlame('README.md', null, () => needed);
+        const second = store.loadBlame('README.md');
+        needed = false;
+        await Promise.all([first, second]);
+        expect(asked()).toEqual(versions(1, 29));
+      });
+
+      it('on for whoever comes before it has noticed that nobody needs it', async () => {
+        await store.openFile('README.md');
+        const version = deferred<void>();
+        provider.fileAtRefResult = async (path, ref) => {
+          await version.promise;
+          return text(path, ref, 'same\n');
+        };
+        let needed = true;
+        const first = store.loadBlame('README.md', null, () => needed);
+        await vi.waitFor(() => expect(asked()).toEqual(['c1']));
+        needed = false;
+        const second = store.loadBlame('README.md');
+        needed = true;
+        version.resolve();
+        await Promise.all([first, second]);
+        expect(asked()).toEqual(versions(1, 29));
+        expect(store.selectedBlame()?.status).toBe('ready');
+      });
+
+      it('anew for whoever comes when it has just ended, and for all after that one', async () => {
+        await store.openFile('README.md');
+        let gone = false;
+        const next: Promise<void>[] = [];
+        await store.loadBlame('README.md', null, () => {
+          if (gone || asked().length < 3) return true;
+          gone = true; // and back again at once
+          queueMicrotask(() => next.push(store.loadBlame('README.md')));
+          return false;
+        });
+        expect(store.loadBlame('README.md')).toBe(next[0]);
+        await next[0];
+        expect(asked()).toEqual(versions(1, 29));
+        expect(store.selectedBlame()?.status).toBe('ready');
+      });
+
+      it('no further when there is more to go by, but nobody needs it', async () => {
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        await further();
+        await store.loadBlame('README.md', null, () => false);
+        expect(asked()).toEqual(versions(1, 29));
+      });
+
+      it.each([
+        ['a single line of commits', () => false],
+        ['parallel branches', (i: number) => i % 4 === 0],
+      ])('and asks for nothing from when nobody needs it: %s', async (_, isMerge) => {
+        let needed = true;
+        let requests = 0;
+        let late = 0;
+        let atRequest: (n: number) => void = () => {};
+        const count = (): void => {
+          if (!needed) late++;
+          atRequest(++requests);
+        };
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = async (options) => {
+          count();
+          return (await answer(options)).map(({ sha }) => {
+            const i = Number(sha.slice(1));
+            return commit(sha, [`x${i + 1}`, ...(isMerge(i) ? [`x${i + 3}`] : [])]);
+          });
+        };
+        provider.fileAtRefResult = (path, ref) => {
+          count();
+          return text(path, ref, 'same\n');
+        };
+        const walk = async (): Promise<number> => {
+          await store.loadRepo(slug, undefined, { force: true });
+          needed = true;
+          requests = 0;
+          await store.loadBlame('README.md', 'x70', () => needed);
+          return requests;
+        };
+
+        const all = await walk();
+        expect(all).toBeGreaterThan(20);
+        const leave = (): boolean => (needed = false);
+        for (let last = 1; last < all; last++) {
+          atRequest = (n) => n === last && leave();
+          expect(await walk()).toBe(last);
+          atRequest = (n) => n === last && setTimeout(leave); // in a pause for the page
+          await walk();
+          while (needed) await new Promise((resolve) => setTimeout(resolve));
+        }
+        expect(late).toBe(0);
+      });
+
       it('all the way in a local folder, where that is free', async () => {
         provider.primeHistories = () => Promise.resolve();
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c100');
+        await afterLink();
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, 119));
 
@@ -1789,8 +1947,7 @@ describe('RepoStore', () => {
           sha === 'c0' ? ['c1', 'c2'] : [`c${Number(sha.slice(1)) + 1}`];
         provider.listCommitsResult = async (options) =>
           (await answer(options)).map(({ sha }) => commit(sha, parents(sha)));
-        await store.openFile('README.md');
-        await store.loadHistory('README.md', 'c100');
+        await afterLink();
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, 30)); // the last one for the parent of c29
         expect(ownerShas()).toEqual(['older']);
@@ -2249,8 +2406,7 @@ describe('RepoStore', () => {
     ])('does not take an old refusal for its own: a version %s', async (_, at, status, message) => {
       serveLongPast(provider);
       const answer = provider.listCommitsResult;
-      await store.openFile('README.md', at);
-      await store.loadHistory('README.md', 'c149');
+      await follow(at);
       provider.listCommitsResult = () =>
         Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
       await store.loadMoreHistory();
@@ -3422,6 +3578,29 @@ describe('RepoStore', () => {
       await scan;
 
       expect(store.folderOwnership()).toBeNull();
+    });
+
+    it.each([
+      ['no version more, once cleared,', false, 1],
+      ['the versions that the open file still needs', true, 29],
+    ])('asks for %s', async (_, open, versions) => {
+      serveLongPast(provider);
+      const same = (path: string): Promise<RepoFile> =>
+        Promise.resolve({ kind: 'text', path, sha: 'same', size: 5, text: 'same\n' });
+      provider.fileResult = ({ path }) => same(path);
+      const version = deferred<void>();
+      provider.fileAtRefResult = async (path) => {
+        await version.promise;
+        return same(path);
+      };
+      const scan = store.computeFolderOwnership('src/deep');
+      await vi.waitFor(() => expect(provider.fileAtRefCalls).toHaveLength(1));
+      const blame = open ? store.loadBlame('src/deep/main.ts') : null;
+      store.clearFolderOwnership();
+      version.resolve();
+      await Promise.all([scan, blame]);
+
+      expect(provider.fileAtRefCalls).toHaveLength(versions);
     });
 
     it('folds the folder chart from cached blame, with no scan and no requests', async () => {

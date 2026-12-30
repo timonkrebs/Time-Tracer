@@ -305,6 +305,14 @@ export interface BlameState {
   readonly message?: string;
 }
 
+/** Blame of one version, on its way for all who need it. */
+interface BlameRun {
+  readonly needed: (() => boolean)[];
+  /** Whether somebody still does. Once not, it has come to its end. */
+  readonly live: () => boolean;
+  readonly done: Promise<void>;
+}
+
 /** One commit surfaced by an active line trace, with the range it changed. */
 export interface LineTraceHit {
   readonly commit: CommitInfo;
@@ -534,7 +542,7 @@ export class RepoStore {
   /** Blame states keyed by `<sha|tip>::<path>`. */
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
-  private readonly blameRuns = new Map<string, Promise<void>>();
+  private readonly blameRuns = new Map<string, BlameRun>();
   /** For each path, how many commits blame may go back on a host, if more than a page. */
   private readonly blameReach = new Map<string, number>();
   /** The commits that touched a path, for every path whose history was needed. */
@@ -1183,18 +1191,21 @@ export class RepoStore {
    *
    * Progressive: attribution lands newest-commits-first and is published
    * after every step. Costs one (cached) request per history step, so the
-   * walk stops early once every line is attributed, and where
-   * {@link historyToBlame} ends. Lines from further back are marked `'older'`
+   * walk stops early once every line is attributed, where
+   * {@link historyToBlame} ends, and when nobody who asked for it says that it
+   * is `needed` any more. Lines from further back are marked `'older'`
    * and resolved incrementally when there is more to go by.
    */
-  loadBlame(path: string, at?: string | null): Promise<void> {
-    const atRef = at ?? null;
-    const key = fileKey(path, atRef);
+  loadBlame(path: string, at: string | null = null, needed = (): boolean => true): Promise<void> {
+    const key = fileKey(path, at);
     // A run already in flight is shared: a caller that reads the finished
     // blame afterwards (the folder ownership scan) must wait for it rather
     // than pick up the half-walked state.
     const running = this.blameRuns.get(key);
-    if (running) return running;
+    if (running?.live()) {
+      running.needed.push(needed);
+      return running.done;
+    }
 
     const existing = this._blames().get(key);
     if (existing) {
@@ -1211,21 +1222,26 @@ export class RepoStore {
     }
     void this.loadPeople(); // for the owners derived from this blame
 
-    const run: Promise<void> = (async () => {
+    const seq = this.loadSeq;
+    const everyone = [needed];
+    let isLive = true;
+    const live = (): boolean =>
+      (isLive &&= seq === this.loadSeq && everyone.some((stillNeeded) => stillNeeded()));
+    const done = (async () => {
       // Re-walk until the blame has consumed all it may go by. That can grow
       // while we compute (e.g. "Load all" paging in parallel); a truncated
       // result should pick it up instead of staying stale.
       let state: BlameState | undefined;
       do {
-        await this.runBlame(key, path, atRef);
+        await this.runBlame(key, path, at, live);
         state = this._blames().get(key);
-      } while (state?.status === 'ready' && this.canExtendBlame(path, state));
+      } while (live() && state?.status === 'ready' && this.canExtendBlame(path, state));
     })().finally(() => {
-      // A repository reload clears the map; never drop a newer run's entry.
-      if (this.blameRuns.get(key) === run) this.blameRuns.delete(key);
+      // Never drop the entry of a newer run.
+      if (this.blameRuns.get(key)?.done === done) this.blameRuns.delete(key);
     });
-    this.blameRuns.set(key, run);
-    return run;
+    this.blameRuns.set(key, { needed: everyone, live, done });
+    return done;
   }
 
   /**
@@ -1239,8 +1255,8 @@ export class RepoStore {
     if (blame?.status !== 'ready' || !blame.truncated) return;
     const gone = blame.place === -1 ? 0 : blame.processed - blame.place;
     const reach = gone + HISTORY_PAGE_SIZE;
-    await this.historyTo(path, at, wanted, reach);
-    if (wanted()) this.blameReach.set(path, Math.max(reach, this.blameReach.get(path) ?? 0));
+    await this.historyTo(path, at, wanted, { reach });
+    this.blameReach.set(path, Math.max(reach, this.blameReach.get(path) ?? 0));
   }
 
   /**
@@ -1262,8 +1278,12 @@ export class RepoStore {
     return commits.length > blame.processed || !hasMore;
   }
 
-  private async runBlame(key: string, path: string, at: string | null): Promise<void> {
-    const seq = this.loadSeq;
+  private async runBlame(
+    key: string,
+    path: string,
+    at: string | null,
+    live: () => boolean,
+  ): Promise<void> {
     const fail = (status: 'unavailable' | 'error', message: string): void => {
       // What is attributed stays right when the way further back is blocked.
       const found = status === 'error' ? (this._blames().get(key)?.lines ?? []) : [];
@@ -1274,19 +1294,18 @@ export class RepoStore {
 
     let anchor: number;
     try {
-      anchor = (await this.historyTo(path, at)).place;
+      anchor = (await this.historyTo(path, at, live, { limit: this.searchLimit() })).place;
     } catch (error) {
-      if (seq !== this.loadSeq) return;
+      if (!live()) return;
       const { kind, message } = toRepoProviderError(error);
       fail(kind === 'not-found' ? 'unavailable' : 'error', message);
       return;
     }
-    if (seq !== this.loadSeq) return;
     const historyState = this.historyToBlame(path, anchor);
     const history = historyState.commits;
 
     const v0 = await this.ensureFile(path, at);
-    if (seq !== this.loadSeq) return;
+    if (!live()) return;
     if (v0.status !== 'ready') {
       // A commit that has not got the file never will have it.
       const absent = at !== null && v0.status === 'error' && v0.kind === 'not-found';
@@ -1320,7 +1339,7 @@ export class RepoStore {
 
     const slug = this._slug();
     if (slug && needsParentWalk(slug, history)) {
-      await this.runParentBlame(path, seq, historyState, anchor, blamedLines, {
+      await this.runParentBlame(path, live, historyState, anchor, blamedLines, {
         owners,
         publish,
         fail: (message) => fail('error', message),
@@ -1338,7 +1357,7 @@ export class RepoStore {
     for (let i = anchor; pending > 0; i++) {
       if ((i - anchor) % WALK_YIELD_EVERY === WALK_YIELD_EVERY - 1) {
         await yieldToBrowser();
-        if (seq !== this.loadSeq) return;
+        if (!live()) return;
       }
       const newer = history[i];
       const older = history[i + 1];
@@ -1359,7 +1378,7 @@ export class RepoStore {
       }
 
       const olderState = await this.ensureFile(path, older.sha);
-      if (seq !== this.loadSeq) return;
+      if (!live()) return;
       if (olderState.status === 'error' && olderState.kind === 'not-found') {
         // The file is absent at `older` — it was deleted there and re-added
         // since (`older` is in the path's history because that deletion touched
@@ -1430,7 +1449,7 @@ export class RepoStore {
    */
   private async runParentBlame(
     path: string,
-    seq: number,
+    live: () => boolean,
     historyState: PathHistory,
     anchor: number,
     blamedLines: readonly string[],
@@ -1464,7 +1483,7 @@ export class RepoStore {
     for (let step = 1; waiting.size > 0; step++) {
       if (step % WALK_YIELD_EVERY === 0) {
         await yieldToBrowser();
-        if (seq !== this.loadSeq) return;
+        if (!live()) return;
       }
       // Newest first, so that a commit several branches lead to is examined
       // once, with the lines of all of them.
@@ -1477,7 +1496,7 @@ export class RepoStore {
       const parents: { sha: string; lines: readonly string[] }[] = [];
       for (const parentSha of commit.parentShas) {
         const version = await this.versionText(path, parentSha);
-        if (seq !== this.loadSeq) return;
+        if (!live()) return;
         if (version.kind === 'error') return blame.fail(version.message);
         // An absent or binary parent version has none of these text lines.
         if (version.kind === 'text') {
@@ -1496,7 +1515,7 @@ export class RepoStore {
       for (const [k, parent] of parents.entries()) {
         if (handed[k].size === 0) continue;
         const source = await this.placeOfChange(path, parent.sha, history, seen);
-        if (seq !== this.loadSeq) return;
+        if (!live()) return;
         if (source.kind === 'error') return blame.fail(source.message);
         const version = waiting.get(source.place);
         if (version) {
@@ -1520,43 +1539,49 @@ export class RepoStore {
   /**
    * The history of `path`, loaded as far back as the version it has at `at` (null:
    * the current one), and the place there of the commit that made this version. At
-   * least `reach` commits from that one on are loaded, if there are so many.
-   * `goOn` is asked before each page after the first; the place is -1 when that
-   * ends the search. Rejects when something it takes could not be loaded, and with
-   * `not-found` when the version is no part of the history.
+   * least `reach` commits from that one on are loaded, if there are so many. The place
+   * is -1 when it is not among the first `limit` commits. Rejects when something it
+   * takes could not be loaded, when it is not `wanted` any more, and with `not-found`
+   * when the version is no part of the history.
    */
   private async historyTo(
     path: string,
     at: string | null,
-    goOn = (commits: readonly CommitInfo[]): boolean =>
-      this.hasLocalData() || commits.length < SEARCHED_COMMITS,
-    reach = 0,
+    wanted: () => boolean,
+    { reach = 0, limit = Infinity } = {},
   ): Promise<{ history: PathHistory; place: number }> {
     const seq = this.loadSeq;
+    const live = (): boolean => seq === this.loadSeq && wanted();
     let history = await this.histories.load(path);
     const failure = (): RepoProviderError =>
       new RepoProviderError(history.error ?? 'The file history could not be loaded.', 'unknown');
-    if (history.pages === 0) throw failure();
+    if (history.pages === 0 || !live()) throw failure();
     if (history.commits.length === 0) {
       throw new RepoProviderError('No commit history found for this file.', 'not-found');
     }
 
     const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
-    if (seq !== this.loadSeq) throw failure(); // nobody waits for it any more
+    if (!live()) throw failure();
     if (maker === null) throw notInHistory();
     history = this.histories.of(path); // others may have loaded pages meanwhile
     const placeIn = (commits: readonly CommitInfo[]): number =>
       commits.findIndex(({ sha }) => sha === maker.sha);
-    const wanted = (commits: readonly CommitInfo[]): boolean => {
+    const isShort = (commits: readonly CommitInfo[]): boolean => {
       const place = placeIn(commits);
-      return (place === -1 || commits.length < place + reach) && goOn(commits);
+      return commits.length < (place === -1 ? limit : place + reach);
     };
-    const search = wanted(history.commits);
-    if (search) history = await this.histories.loadWhile(path, wanted);
-    if (search && history.error !== null && wanted(history.commits)) throw failure();
+    if (isShort(history.commits)) {
+      history = await this.histories.loadWhile(path, (commits) => live() && isShort(commits));
+      if (!live() || (history.error !== null && isShort(history.commits))) throw failure();
+    }
     const place = placeIn(history.commits);
     if (place === -1 && !history.hasMore) throw notInHistory();
     return { history, place };
+  }
+
+  /** How many commits a version on screen is looked for in, unless the reader asks for more. */
+  private searchLimit(): number {
+    return this.hasLocalData() ? Infinity : SEARCHED_COMMITS;
   }
 
   /**
@@ -1659,12 +1684,15 @@ export class RepoStore {
   /**
    * Loads the commit history of `path`, if need be: the commits reachable from the
    * snapshot ref that touched the path, in pages. The first one will do unless the
-   * version viewed at `at` is further back. Like `git log -- <path>`, the listing
-   * does not follow renames, see {@link loadRenameCandidates}.
+   * version at `at` is further back; the search for it ends when it leaves the screen.
+   * Like `git log -- <path>`, the listing does not follow renames, see
+   * {@link loadRenameCandidates}.
    */
   async loadHistory(path: string, at: string | null = null): Promise<void> {
     if (!this._slug() || this._phase() !== 'ready') return;
-    await this.historyTo(path, at).catch(() => {}); // then what has arrived has to do
+    // Whatever goes wrong, the pages that have arrived have to do.
+    const isShown = (): boolean => this._selectedPath() === path && this._viewAt() === at;
+    await this.historyTo(path, at, isShown, { limit: this.searchLimit() }).catch(() => {});
   }
 
   /**
@@ -2296,7 +2324,7 @@ export class RepoStore {
         const entry = files[next++];
         // Waits for a blame of this file that is already running (e.g. the
         // open file's own), so only finished attributions are aggregated.
-        await this.loadBlame(entry.path, null);
+        await this.loadBlame(entry.path, null, live);
         if (!live()) return;
         const key = fileKey(entry.path, null);
         const blame = this._blames().get(key);

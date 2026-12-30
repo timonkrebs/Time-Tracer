@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -976,12 +977,12 @@ export class ViewerPage {
    * sides, and as figures in the Owners panel.
    */
   private readonly versionsToBlame = computed(() => {
-    const path = this.path() || null;
-    if (!path || !this.ready()) return [];
+    const path = this.store.selectedPath();
+    if (path === null) return [];
     const diff = this.diffMode() ? this.store.selectedDiff() : null;
     const head = diff?.status === 'ready' ? diff.headPath : path;
     const before = this.diffMode() ? this.beforeBlameAnchor() : null;
-    const sha = this.atParam();
+    const sha = this.store.viewAt();
     return [
       ...(this.ownersOpen() ? [{ path, sha }] : []),
       ...(this.blameOn() && head ? [{ path: head, sha }] : []),
@@ -1136,6 +1137,9 @@ export class ViewerPage {
       this.store.history();
       untracked(() => this.loadBlames());
     });
+
+    // Nothing is on screen any more, and what is on its way for it can stop.
+    inject(DestroyRef).onDestroy(() => this.store.clearSelection());
 
     // The viewer routes carry no static title (the router would re-apply it on
     // every query-param navigation), so this effect owns the tab title:
@@ -1893,9 +1897,13 @@ export class ViewerPage {
     });
   }
 
-  /** Loads the blame on screen, as far as it is not there. */
+  /** Loads the blame on screen, as far as it is not there, and for as long as it is shown. */
   private loadBlames(): void {
-    for (const { path, sha } of this.versionsToBlame()) void this.store.loadBlame(path, sha);
+    for (const { path, sha } of this.versionsToBlame()) {
+      const isShown = (): boolean =>
+        this.versionsToBlame().some((shown) => shown.path === path && shown.sha === sha);
+      void this.store.loadBlame(path, sha, isShown);
+    }
   }
 
   /** Has the blame on screen go further back in the history of `path`. */

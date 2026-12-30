@@ -1401,6 +1401,36 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it.each([
+    ['another file is open', `/r/acme/rocket?path=README.md&at=${pagedSha(0)}&view=file`],
+    ['the start page is', '/'],
+    ['another version is', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(30)}&view=file`],
+    ['the annotations are hidden', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&blame=0`],
+  ])('reads no more versions of a file once %s, and goes on later', async (_, elsewhere) => {
+    const versions: string[] = [];
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/PAGED.md')) versions.push(searchParams.get('ref')!);
+      return answer(url);
+    });
+    const release = hold((url) => url.searchParams.get('ref') === pagedSha(5));
+    const link = `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&view=file`;
+    await harness.navigateByUrl(link);
+    await vi.waitFor(() => expect(versions).toHaveLength(5));
+    await router.navigateByUrl(elsewhere);
+    await harness.fixture.whenStable();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(versions).toContain(pagedSha(5));
+    expect(versions).not.toContain(pagedSha(6));
+
+    await harness.navigateByUrl(link);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Look further back'));
+    expect(versions).toEqual(expect.arrayContaining([pagedSha(6), pagedSha(29)]));
+    expect(new Set(versions).size).toBe(versions.length); // none of them twice
+  });
+
   it('goes further back from the Owners panel, where the lines show no annotations', async () => {
     localStorage.setItem('time-tracer.owners-open', '1');
     await harness.navigateByUrl(
