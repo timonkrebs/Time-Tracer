@@ -1653,19 +1653,20 @@ export class RepoStore {
 
   /**
    * The commit before the version of `path` at `at` (null: the current one) in the
-   * history of the path, null when there is none. One question names it for a version
-   * that is not listed, however far back that is and on whatever branch. Rejects when
-   * it could not be looked up.
+   * history of the path, null when there is none. For a version that is not listed, it
+   * asks for the past of that version alone, however far back that is and on whatever
+   * branch. Rejects when it could not be looked up.
    */
   async olderCommit(path: string, at: string | null): Promise<CommitInfo | null> {
     const slug = this._slug();
     const history = await this.histories.load(path);
     const next = history.commits.findIndex(({ sha }) => sha === at) + 1;
     if (slug && at !== null && next === 0) {
+      const maker = await this.versionCommit(path, at);
+      if (maker === null) throw notInHistory();
+      if (maker.sha !== at) return maker; // for `at` left the file alone
       const options = { ref: at, path, perPage: 2 };
       const past = await this.ask(slug, (provider) => provider.listCommits(slug, options));
-      if (past.length === 0) throw notInHistory();
-      // A commit that left the file alone shows the version of the one before it.
       return past.find(({ sha }) => sha !== at) ?? null;
     }
 

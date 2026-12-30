@@ -1015,13 +1015,41 @@ describe('RepoStore', () => {
       });
 
       it.each([
-        ['c170', 'c171'],
-        ['x170', 'c170'],
-        ['c199', undefined],
-      ])('begin with one request at a commit that is not listed: %s', async (at, before) => {
-        await store.loadHistory('README.md');
+        ['c170', 'c171', 1],
+        ['x170', 'c170', 0],
+        ['c199', undefined, 1],
+      ])('take at most a request at a version too far back: %s', async (at, before, requests) => {
+        await store.loadHistory('README.md', at);
+        const { length } = provider.listCommitsCalls;
         expect(await older(at)).toBe(before);
-        expect(provider.listCommitsCalls).toHaveLength(2);
+        expect(provider.listCommitsCalls).toHaveLength(length + requests);
+      });
+
+      it('begin with the one that made it also where newer edits were discarded', async () => {
+        // m took the file from b1, and x left it alone. Neither is listed, but s1 is.
+        new FilePast([
+          [commit('x', ['m']), 'P\nA\n'],
+          [commit('m', ['b1', 's1']), 'P\nA\n'],
+          [commit('s1', ['b0']), 'A\nQ\n'],
+          [commit('b1', ['b0']), 'P\nA\n'],
+          [commit('b0'), 'A\n'],
+        ]).serve(provider, 'x', true);
+        await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+        await store.openFile('README.md', 'x');
+
+        expect(await older('x')).toBe('b1');
+        expect(store.history().map(({ sha }) => sha)).toEqual(['s1', 'b1', 'b0']);
+      });
+
+      it('go back to one that a wrong clock lists before the version', async () => {
+        clockAhead.serve(provider, 'm', true);
+        const elsewhere = [commit('z')]; // what the branch on screen has
+        provider.listCommitsResult = ({ ref }) =>
+          Promise.resolve(ref === 'main' ? elsewhere : clockAhead.simplified(ref!));
+        await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+
+        expect(clockAhead.simplified('c1').map(({ sha }) => sha)).toEqual(['b0', 'c1']);
+        expect(await older('c1')).toBe('b0');
       });
 
       it('do not wait for a page that they are not on', async () => {
