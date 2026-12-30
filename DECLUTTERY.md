@@ -17,7 +17,7 @@ The complexity sits in three files, and they keep growing:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,186 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,199 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,215 lines |
 | `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,029 lines |
 
@@ -45,7 +45,8 @@ one of them. Most findings below come from five causes:
   them it is up to 60, because behind a merge the app also has to ask who made each version; the README of
   this project costs 51. In a live run on this repository GitHub answered "rate limit exceeded" while the
   first file was still opening (on an address shared with others). A trace costs as much per version, up to
-  all that are loaded. The README says normal browsing "stays well within the budget".
+  all that are loaded. A folder scan goes on after the reader has gone to the start page: 118 more requests
+  (reproduced). The README says normal browsing "stays well within the budget".
 - **Do, one of:** (a) read old versions from `raw.githubusercontent.com`, which allows requests from a
   browser and has its own, unpublished limit, and fall back to the API when it refuses; (b) without a
   token, start blame only when asked. I would try (a) first. Correct the README either way.
@@ -53,7 +54,7 @@ one of them. Most findings below come from five causes:
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 208 members, 11 cancellation counters and 31 signals.
+- **Where:** `repo-store.ts`: one class with 209 members, 11 cancellation counters and 31 signals.
   `loadRepo` resets 37 things by hand; `computeSurvival` alone is 439 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
@@ -99,10 +100,20 @@ one of them. Most findings below come from five causes:
 
 ## 🟡 Medium
 
+### Wrong results
+
+- [ ] **M32 — Wrong authors on Azure DevOps where branches were merged** ⚠️ Azure lists commits without
+      their parents (checked on a public project). Blame and traces therefore take the next commit in the list
+      for the version before (`needsParentWalk`, `repo-store.ts:4130`). If two branches have changed a file,
+      that can be the other branch's: in 34 of 90 random histories some lines went to the wrong commit,
+      without a hint. Not new, and not checked on the real Azure, where no public project with merges was at
+      hand. **Do:** ask for the parents of the listed commits, one request each, and name no commit where
+      they are unknown. Goes well with M22.
+
 ### Complexity
 
 - [ ] **M16 — Remove the unreachable half of the Age analysis** ✅ unless you plan the tab for hosted
-      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:3151`)
+      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:3159`)
       rebuild files from GitHub's inline diffs, but the tab has been limited to local folders since the day
       that code was written (2026-06-16). A trial deletion removed 241 lines and broke only the test of that
       path.
@@ -112,7 +123,7 @@ one of them. Most findings below come from five causes:
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
 - [ ] **M22 — Say "unknown" explicitly in the models** ⚠️ `parentShas: []` means both "first commit" and
       "Azure did not say", which led to several workarounds including a "more than half" guess
-      (`repo-store.ts:2074`). `CommitFileChange.status` is free text matched by patterns: five providers
+      (`repo-store.ts:2082`). `CommitFileChange.status` is free text matched by patterns: five providers
       use the same four words, GitHub's own are passed on unchecked. "Is it local?" is asked in three
       different ways. **Do:** `parentShas: … | null`, a union type for the status, and a `capabilities`
       object per provider.
@@ -128,7 +139,7 @@ one of them. Most findings below come from five causes:
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
 - [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1288`) and
-      `walkLineTrace` (`:3236`) follow lines through versions separately, each in two variants. Comes with C2.
+      `walkLineTrace` (`:3244`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done: `notice-bar.ts` shows every notice above a file. Left:
       the template of the blame cell exists three times, `formatBytes` twice with different output (1536
       bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
@@ -198,7 +209,7 @@ one of them. Most findings below come from five causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3720`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3728`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       Repositories with SHA-256 ids or the `reftable` format only get "Ref not found". In a shallow clone,
       older lines are credited to its oldest commit as in `git blame`, but not marked as there. In a clone
@@ -217,9 +228,10 @@ one of them. Most findings below come from five causes:
 - [ ] **N21 — A web page counts as file text** ✅ Bitbucket Server can answer a file with its login page and
       status 200, Bitbucket Cloud answers a folder with a list (read). **Do:** check the content type.
 - [ ] **N25 — Versions of a branch that is not merged** ✅ On a host, opening one loads 150 commits of the
-      current branch in vain, and "Newer" and a trace go on through the rest of them: 26 requests in a file
-      with 900 commits (reproduced). **Do:** ask first whether the branch contains the commit. A trace can
-      also follow the version's own history (tried: 1 request instead of 26, and it finds the origin).
+      current branch in vain, and "Newer", "Look further back" and a trace go on through the rest of them: 26
+      requests in a file with 900 commits (reproduced). **Do:** ask first whether the branch contains the
+      commit. A trace can also follow the version's own history (tried: 1 request instead of 26, and it finds
+      the origin).
 - [ ] **N26 — Notices that do not quite fit** ✅ "Try again" is offered for a file that the viewed commit does
       not have. "Select a file" stands below the notice that a commit could not be looked up. With blame off,
       nothing says that the history of an old version could not be loaded (all reproduced).
@@ -265,7 +277,8 @@ No need to look at these again:
 - Every accent colour in the templates has its light-theme counterpart.
 - The start page and the Hotspots, Knowledge and Bus factor tabs passed the accessibility scan.
 - Blame and traces name the right commit for every line in 240 random histories with merges and wrong clocks,
-  on a host and in a local folder.
+  in a local folder and on a host that names the parents of a commit (for Azure DevOps see M32). Blame also
+  does for 280 random readers who click on while answers are late or refused.
 
 ## Done
 
@@ -308,5 +321,6 @@ No need to look at these again:
 ## Suggested order
 
 1. Upkeep: M10, M20, M16, M27
-2. Your decision on C7
-3. Structure: C2 step by step, then C3, M1 and C1
+2. Wrong authors on Azure DevOps: M32
+3. Your decision on C7
+4. Structure: C2 step by step, then C3, M1 and C1
