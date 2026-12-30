@@ -1179,6 +1179,46 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(next)}`));
   });
 
+  it('locks "Older" once it has found nothing, at the first commit of another branch', async () => {
+    const side = '51de'.repeat(10);
+    const answer = fetch as (url: string) => Promise<Response>;
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      const { searchParams } = new URL(url);
+      if (searchParams.get('sha') !== side) return answer(url.replace(side, OLD_SHA));
+      asked.push(searchParams.get('per_page')!);
+      const commit = { ...OLD_COMMIT.commit, message: 'a start on the side' };
+      return new Response(JSON.stringify([{ ...OLD_COMMIT, sha: side, commit }]));
+    });
+    const link = `/r/acme/rocket?path=README.md&view=file&at=`;
+    const older = (): HTMLButtonElement =>
+      harness.routeNativeElement!.querySelector('button[title="One commit older (←)"]')!;
+    const settled = (locked: boolean) =>
+      vi.waitFor(async () => {
+        await textOnScreen();
+        expect(TestBed.inject(RepoStore).historyStatus()).toBe('ready');
+        expect(older().disabled).toBe(locked);
+      });
+
+    await harness.navigateByUrl(link + side);
+    // The panel does not list this commit, so the line above the file has to say what it is.
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('a start on the side'));
+    await settled(false);
+    older().click();
+    await settled(true);
+    press('ArrowLeft');
+    await harness.fixture.whenStable();
+    expect(asked).toEqual(['1', '2']);
+    expect(router.url).toBe(link + side);
+
+    TestBed.inject(RepoStore).retry(); // it may hold more than before
+    await settled(false);
+    older().click();
+    await settled(true);
+    await harness.navigateByUrl(link + NEW_SHA);
+    await settled(false);
+  });
+
   it('annotates lines with blame and jumps to the introducing commit', async () => {
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
 

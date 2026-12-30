@@ -1013,10 +1013,18 @@ export class ViewerPage {
     return null;
   });
 
+  /** Whether a step has found that nothing is older than the version on screen. */
+  private readonly atFirst = linkedSignal(() => {
+    this.router.lastSuccessfulNavigation();
+    this.store.phase();
+    return false;
+  });
+
   /** Disabled only where it is known that nothing is older. Else the step finds out. */
   protected readonly olderDisabled = computed(() => {
     const complete = this.store.historyStatus() === 'ready' && !this.store.historyHasMore();
-    return complete && (this.store.history().at(-1)?.sha ?? null) === this.store.viewAt();
+    const last = this.store.history().at(-1)?.sha ?? null;
+    return this.atFirst() || (complete && last === this.store.viewAt());
   });
 
   protected readonly errorTitle = computed(() => {
@@ -1806,13 +1814,11 @@ export class ViewerPage {
   /** Steps to the next-older commit, loading history pages on demand. */
   protected stepOlder(): void {
     const path = this.store.selectedPath();
-    if (!path) return;
+    if (!path || this.olderDisabled()) return;
     const at = this.store.viewAt();
     void this.step(
       () => this.store.olderCommit(path, at),
-      (older) => {
-        if (older) this.goToCommit(older.sha);
-      },
+      (older) => (older ? this.goToCommit(older.sha) : this.atFirst.set(true)),
     );
   }
 

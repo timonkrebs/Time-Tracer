@@ -625,7 +625,7 @@ export class RepoStore {
   private readonly renewWalk = new Map<'overview' | 'focus', () => void>();
   /** Changed files (with line stats) per commit sha, shared by the co-change walks. */
   private readonly commitFilesCache = new Map<string, Promise<readonly CommitFileChange[]>>();
-  /** Results of {@link versionCommit} by {@link fileKey}. */
+  /** Results of {@link lastTouch} by {@link fileKey}. */
   private readonly versionCommits = new Map<string, Promise<CommitInfo | null>>();
   /**
    * Where the file last left each path for (null: deleted), out of the file
@@ -1541,20 +1541,21 @@ export class RepoStore {
       throw new RepoProviderError('No commit history found for this file.', 'not-found');
     }
 
-    const maker = await this.versionCommit(path, at ?? this.ref() ?? 'HEAD');
+    const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
     if (seq !== this.loadSeq) throw failure(); // nobody waits for it any more
+    if (maker === null) throw notInHistory();
     history = this.histories.of(path); // others may have loaded pages meanwhile
     const placeIn = (commits: readonly CommitInfo[]): number =>
-      commits.findIndex(({ sha }) => sha === maker?.sha);
+      commits.findIndex(({ sha }) => sha === maker.sha);
     const wanted = (commits: readonly CommitInfo[]): boolean => {
       const place = placeIn(commits);
       return (place === -1 || commits.length < place + reach) && goOn(commits);
     };
-    const search = maker !== null && wanted(history.commits);
+    const search = wanted(history.commits);
     if (search) history = await this.histories.loadWhile(path, wanted);
     if (search && history.error !== null && wanted(history.commits)) throw failure();
     const place = placeIn(history.commits);
-    if (place === -1 && (maker === null || !history.hasMore)) throw notInHistory();
+    if (place === -1 && !history.hasMore) throw notInHistory();
     return { history, place };
   }
 
@@ -1571,7 +1572,7 @@ export class RepoStore {
     seen: ReadonlySet<number>,
   ): Promise<{ kind: 'place'; place: number } | { kind: 'error'; message: string }> {
     try {
-      const maker = await this.versionCommit(path, ref);
+      const maker = await this.lastTouch(path, ref);
       const place = history.findIndex(({ sha }) => sha === maker?.sha);
       return { kind: 'place', place: seen.has(place) ? -1 : place };
     } catch (error) {
@@ -1584,9 +1585,9 @@ export class RepoStore {
    * listed, else found by descent (see {@link GitProvider.lastChange}). Neither the
    * next entry of the path's listing nor the next with the same content will do: with
    * parallel branches it can be another branch's, which `ref` does not have in its
-   * history.
+   * history. Null when there is none; rejects when it could not be looked up.
    */
-  private versionCommit(path: string, ref: string): Promise<CommitInfo | null> {
+  lastTouch(path: string, ref: string): Promise<CommitInfo | null> {
     const slug = this._slug();
     if (!slug) return Promise.resolve(null);
     const key = fileKey(path, ref);
@@ -1607,9 +1608,16 @@ export class RepoStore {
       );
     }
     this.versionCommits.set(key, found);
-    found.catch(() => {
-      if (this.versionCommits.get(key) === found) this.versionCommits.delete(key);
-    });
+    const isKept = (): boolean => this.versionCommits.get(key) === found;
+    found.then(
+      (maker) => {
+        if (maker === null || !isKept()) return;
+        // Whoever goes there next does not have to ask: it made its own version, too.
+        this.versionCommits.set(fileKey(path, maker.sha), found);
+        if (!this._commitsBySha().has(maker.sha)) this.cacheCommits([maker]);
+      },
+      () => isKept() && this.versionCommits.delete(key),
+    );
     return found;
   }
 
@@ -1666,13 +1674,19 @@ export class RepoStore {
    * branch. Rejects when it could not be looked up.
    */
   async olderCommit(path: string, at: string | null): Promise<CommitInfo | null> {
-    const slug = this._slug();
+    const seq = this.loadSeq;
     const history = await this.histories.load(path);
+    if (seq !== this.loadSeq) return null; // nobody waits for it any more
+    const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
+    if (seq !== this.loadSeq) return null;
+    if (maker === null) throw notInHistory();
+    if (maker.sha !== at) return maker; // of the current version, or `at` left the file alone
     const next = history.commits.findIndex(({ sha }) => sha === at) + 1;
-    if (slug && at !== null && next === 0) {
-      const maker = await this.versionCommit(path, at);
-      if (maker === null) throw notInHistory();
-      if (maker.sha !== at) return maker; // for `at` left the file alone
+    if (next === 0) {
+      // Blame of the changes needs to know who made the version of the parent, too.
+      const { parentShas } = maker;
+      if (parentShas.length === 1) return this.lastTouch(path, parentShas[0]);
+      const slug = this._slug()!;
       const options = { ref: at, path, perPage: 2 };
       const past = await this.ask(slug, (provider) => provider.listCommits(slug, options));
       return past.find(({ sha }) => sha !== at) ?? null;
@@ -3718,18 +3732,6 @@ export class RepoStore {
         message: toRepoProviderError(error).message,
       });
     }
-  }
-
-  /**
-   * The commit that made the version `path` has at `ref` — used to anchor a
-   * jump to that version in the path's own timeline. Null when there is none;
-   * rejects when it could not be looked up.
-   */
-  async lastTouch(path: string, ref: string): Promise<CommitInfo | null> {
-    const seq = this.loadSeq;
-    const commit = await this.versionCommit(path, ref);
-    if (commit && seq === this.loadSeq) this.cacheCommits([commit]);
-    return commit;
   }
 
   /** Full tree entries at a commit, cached per sha (shared across searches). */

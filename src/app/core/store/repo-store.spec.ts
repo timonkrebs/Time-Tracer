@@ -244,7 +244,10 @@ function serveLongPast(provider: FakeProvider): void {
   provider.listCommitsResult = ({ ref, page = 1, perPage = 30 }) => {
     if (ref === 'elsewhere') return Promise.resolve([]);
     const from = ref === 'main' ? 0 : Number(ref!.slice(1));
-    const past = Array.from({ length: 200 - from }, (_, i) => commit(`c${from + i}`));
+    const parents = (i: number): string[] => (i < 199 ? [`x${i + 1}`] : []);
+    const past = Array.from({ length: 200 - from }, (_, i) =>
+      commit(`c${from + i}`, parents(from + i)),
+    );
     return Promise.resolve(past.slice((page - 1) * perPage, page * perPage));
   };
   provider.fileAtRefResult = (path, ref) => {
@@ -1025,6 +1028,54 @@ describe('RepoStore', () => {
         expect(provider.listCommitsCalls).toHaveLength(length + requests);
       });
 
+      it('are found on a host that names no parents, too', async () => {
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = async (options) =>
+          (await answer(options)).map((listed) => ({ ...listed, parentShas: [] }));
+        expect(await older('c170')).toBe('c171');
+      });
+
+      it('are named with one request per step at versions too far back', async () => {
+        await store.openFile('README.md', 'c170');
+        await store.loadHistory('README.md', 'c170');
+        expect(store.viewAtCommit()?.summary).toBe('commit c170');
+        const { length } = provider.listCommitsCalls;
+        for (const at of [170, 171, 172]) {
+          const next = await store.olderCommit('README.md', `c${at}`);
+          await Promise.all([
+            store.loadDiff('README.md', next!.sha),
+            store.openFile('README.md', next!.sha),
+          ]);
+          expect(store.viewAtCommit()?.summary).toBe(`commit c${at + 1}`);
+          await store.loadHistory('README.md', next!.sha);
+        }
+        expect(provider.listCommitsCalls).toHaveLength(length + 3);
+        expect(provider.getCommitCalls).toEqual([]);
+      });
+
+      it.each([
+        ['the first page', 'main'],
+        ['who made the version', 'c170'],
+        ['what was there before', 'x171'],
+      ])('are no matter of the next repository, loaded before %s arrives', async (_, ref) => {
+        const answer = provider.listCommitsResult;
+        const late = deferred<CommitInfo[]>();
+        provider.listCommitsResult = (options) =>
+          options.ref === ref ? late.promise : answer(options);
+        const next = older('c170');
+        await vi.waitFor(() => expect(provider.listCommitsCalls.at(-1)).toMatchObject({ ref }));
+        await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
+        const { length } = provider.listCommitsCalls;
+        provider.listCommitsResult = answer;
+        late.resolve(await answer({ ref, perPage: 1 }));
+        await next;
+        expect(provider.listCommitsCalls).toHaveLength(length);
+
+        // It says nothing about the next one either.
+        await store.lastTouch('README.md', 'c171');
+        expect(provider.listCommitsCalls).toHaveLength(length + 1);
+      });
+
       it('begin with the one that made it also where newer edits were discarded', async () => {
         // m took the file from b1, and x left it alone. Neither is listed, but s1 is.
         new FilePast([
@@ -1038,6 +1089,7 @@ describe('RepoStore', () => {
         await store.openFile('README.md', 'x');
 
         expect(await older('x')).toBe('b1');
+        expect(await older(null)).toBe('b1');
         expect(store.history().map(({ sha }) => sha)).toEqual(['s1', 'b1', 'b0']);
       });
 
@@ -3102,6 +3154,14 @@ describe('RepoStore', () => {
     await expect(store.fullSha('fffffff')).rejects.toThrow('no such');
   });
 
+  it('knows the full id of a commit that is listed without its parents', async () => {
+    await store.loadRepo(slug);
+    provider.listCommitsResult = () => Promise.resolve([commit('c1')]); // as Azure DevOps does
+    await store.loadHistory('README.md');
+    expect(await store.fullSha('c1')).toBe('c1');
+    expect(provider.getCommitCalls).toEqual([]);
+  });
+
   describe('lastTouch', () => {
     it('returns the most recent commit touching a path before a ref', async () => {
       await store.loadRepo(slug);
@@ -3115,6 +3175,46 @@ describe('RepoStore', () => {
         path: 'docs/renamed-from.md',
         perPage: 1,
       });
+    });
+
+    it('keeps what is known of a commit: a listing can lack the parents', async () => {
+      await store.loadRepo(slug);
+      provider.commitResult = () => Promise.resolve(commit('g1', ['g0']));
+      provider.listCommitsResult = () => Promise.resolve([commit('g1')]);
+      await store.loadDiff('README.md', 'g1');
+      await store.lastTouch('docs/old.md', 'parent');
+      await store.loadDiff('docs/old.md', 'g1');
+
+      expect(provider.getCommitCalls).toEqual(['g1']);
+    });
+
+    it('is no matter of the next repository when that is loaded meanwhile', async () => {
+      await store.loadRepo(slug);
+      const late = deferred<CommitInfo[]>();
+      provider.listCommitsResult = () => late.promise;
+      const last = store.lastTouch('README.md', 'g1');
+      await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
+      late.resolve([commit('g1')]);
+      await last;
+
+      await store.openFile('README.md', 'g1');
+      expect(store.viewAtCommit()).toBeNull();
+    });
+
+    it('is not asked for again there because it was refused here', async () => {
+      await store.loadRepo(slug);
+      const late = deferred<CommitInfo[]>();
+      provider.listCommitsResult = () => late.promise;
+      const last = store.lastTouch('README.md', 'g1');
+      await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
+      provider.listCommitsResult = () => Promise.resolve([commit('g1')]);
+      await store.lastTouch('README.md', 'g1');
+      const { length } = provider.listCommitsCalls;
+
+      late.reject(new Error('too late'));
+      await expect(last).rejects.toThrow('too late');
+      await store.lastTouch('README.md', 'g1');
+      expect(provider.listCommitsCalls).toHaveLength(length);
     });
 
     it('resolves null when nothing touched the path', async () => {
