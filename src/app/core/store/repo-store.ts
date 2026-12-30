@@ -125,8 +125,10 @@ const EMPTY_AGGREGATE: AggregateResult = aggregateInsights({
 });
 /** Commit file-lists kept in flight at once during the survival walk (overlaps the requests). */
 const SURVIVAL_PREFETCH = 12;
-/** Minimum gap between streaming recomputes of the survival report (it is O(lines)). */
+/** Minimum gap between two steps the survival walk shows. */
 const SURVIVAL_PUBLISH_MS = 600;
+/** The walk goes on for this many times as long as its last report took: that is O(lines). */
+const SURVIVAL_REPORT_PAUSE = 10;
 /** Cap on removed×added pairs the survival walk will similarity-test for renames per commit. */
 const SURVIVAL_RENAME_PAIR_LIMIT = 200;
 /** Minimum content similarity (0..1) to treat an unflagged remove+add as a rename. */
@@ -2632,7 +2634,9 @@ export class RepoStore {
       prefetch(SURVIVAL_PREFETCH);
 
       let walkClock = Number.NEGATIVE_INFINITY;
-      let lastPublish = Date.now();
+      let nextPublish = Date.now() + SURVIVAL_PUBLISH_MS;
+      let nextReport = 0;
+      let bucket = this._cohortBucket();
       for (let index = 0; index < walk.length; index++) {
         const commit = walk[index];
         // A provider failure (rate limit, network) must surface as an error, not
@@ -2920,14 +2924,17 @@ export class RepoStore {
         for (const [path, tracked] of sets) files.set(path, tracked);
 
         scanned++;
-        // Recompute/stream the report on a time budget, not every commit, so the
-        // O(lines) roll-up can't dominate a long walk.
-        const elapsed = Date.now();
-        if (elapsed - lastPublish >= SURVIVAL_PUBLISH_MS) {
+        const time = Date.now();
+        if (time < nextPublish) continue;
+        // The count always goes on, a new report has to be due or asked for.
+        if (time >= nextReport || bucket !== this._cohortBucket()) {
+          bucket = this._cohortBucket();
           report = reportFrom();
-          lastPublish = elapsed;
-          publish('computing');
+          const done = Date.now();
+          nextReport = done + (done - time) * SURVIVAL_REPORT_PAUSE;
         }
+        publish('computing');
+        nextPublish = Date.now() + SURVIVAL_PUBLISH_MS;
       }
 
       report = reportFrom();

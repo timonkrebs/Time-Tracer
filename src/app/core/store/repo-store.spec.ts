@@ -16,7 +16,7 @@ import {
 } from '../models';
 import { relatedFiles } from '../util/co-change';
 import { AnalysisRunner } from './analysis-runner';
-import { RepoStore } from './repo-store';
+import { RepoStore, SurvivalState } from './repo-store';
 
 const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
 
@@ -3909,6 +3909,80 @@ describe('RepoStore', () => {
       store.setCohortBucket('week');
       expect(store.survival()!.report.cohorts.bands).toEqual(['2024-01-15', '2024-03-11']);
       expect(provider.fileAtRefCalls.length).toBe(fetches);
+    });
+
+    describe('the steps it shows', () => {
+      let clock: number;
+      /** What it takes to read a commit and to make a report, in ms. */
+      let pace: { commit: number; report: number };
+      /** What was on screen when the walk read each of the commits. */
+      let shown: SurvivalState[];
+      const reports = (): number => new Set(shown.map(({ report }) => report)).size;
+
+      const all = Array.from({ length: 40 }, (_, i) =>
+        commit(`c${i}`, i < 39 ? [`c${i + 1}`] : []),
+      );
+      // Every report looks the author of the oldest lines up.
+      Object.defineProperty(all[39], 'authorName', {
+        get: () => {
+          clock += pace.report;
+          return 'Ada';
+        },
+      });
+
+      beforeEach(async () => {
+        clock = 0;
+        pace = { commit: 0, report: 0 };
+        shown = [];
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        provider.listCommitsResult = () => Promise.resolve(all);
+        provider.commitFilesResult = (sha) =>
+          Promise.resolve([{ path: `${sha}.txt`, status: 'added' }]);
+        provider.fileAtRefResult = (path, ref) => {
+          clock += pace.commit;
+          shown.push(store.survival()!);
+          return Promise.resolve({ kind: 'text', path, sha: ref, size: 2, text: 'x\n' });
+        };
+        await store.loadRepo(slug);
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('goes on walking most of the time, and keeps counting, when a report takes long', async () => {
+        pace = { commit: 700, report: 1000 };
+        await store.computeSurvival();
+
+        expect(shown.map(({ scanned }) => scanned)).toEqual(all.map((_, i) => i));
+        expect(reports()).toBeGreaterThan(2); // the figures still stream in…
+        expect(reports()).toBeLessThan(6); // …but not after every commit
+        expect(store.survival()!.report.trackedLines).toBe(40);
+      });
+
+      it('takes a changed granularity up at once, even then', async () => {
+        pace = { commit: 700, report: 1000 };
+        const { fileAtRefResult } = provider;
+        provider.fileAtRefResult = (path, ref) => {
+          if (shown.length === 20) store.setCohortBucket('month');
+          return fileAtRefResult(path, ref);
+        };
+        await store.computeSurvival();
+
+        const bands = shown.map(({ report }) => report.cohorts.bands[0]);
+        expect(bands[20]).toBe('2026');
+        expect(bands[21]).toBe('2026-01');
+        expect(reports()).toBeLessThan(6);
+      });
+
+      it('leaves some time between them when the commits go fast', async () => {
+        pace = { commit: 100, report: 0 };
+        await store.computeSurvival();
+
+        const steps = new Set(shown.map(({ scanned }) => scanned)).size;
+        expect(steps).toBeGreaterThan(3);
+        expect(steps).toBeLessThan(8);
+      });
     });
 
     it('re-buckets a partial report after an errored walk', async () => {
