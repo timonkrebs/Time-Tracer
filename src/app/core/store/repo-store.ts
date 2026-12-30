@@ -1577,6 +1577,24 @@ export class RepoStore {
     await this.histories.load(path);
   }
 
+  /**
+   * The commit before the version of `path` at `at` (null: the current one) in the
+   * history of the path, whose next page is loaded if need be. Null when there is
+   * none; rejects when the page could not be loaded.
+   */
+  async olderCommit(path: string, at: string | null): Promise<CommitInfo | null> {
+    let history = await this.histories.load(path);
+    const place = history.commits.findIndex(({ sha }) => sha === at);
+    if (at !== null && place === -1 && history.pages > 0) return null;
+    const next = place + 1;
+    if (next === history.commits.length && history.hasMore) {
+      history = await this.histories.loadMore(path);
+    }
+    if (next < history.commits.length) return history.commits[next];
+    if (history.error !== null) throw new RepoProviderError(history.error, 'unknown');
+    return null;
+  }
+
   /** Loads the next page of the open file's history, or the one that failed last. */
   async loadMoreHistory(): Promise<void> {
     const path = this._selectedPath();
@@ -1833,20 +1851,16 @@ export class RepoStore {
 
   /**
    * One commit's changed-file entry for a path, from the shared per-sha
-   * cache (one request when cold). Used to re-derive a rename origin at a
-   * specific commit — a merge's aggregate file list can report a rename
-   * that no individual commit of the merged branch carries. Resolution
-   * failures return null: the caller falls back to a plain diff.
+   * cache (one request when cold); null when the commit left the path alone.
+   * Used to re-derive a rename origin at a specific commit — a merge's
+   * aggregate file list can report a rename that no individual commit of the
+   * merged branch carries. Rejects when the files could not be listed.
    */
   async commitFileChange(path: string, sha: string): Promise<CommitFileChange | null> {
     const slug = this._slug();
     if (!slug) return null;
-    try {
-      const files = await this.changedFiles(slug, sha);
-      return files.find((file) => file.path === path) ?? null;
-    } catch {
-      return null;
-    }
+    const files = await this.changedFiles(slug, sha);
+    return files.find((file) => file.path === path) ?? null;
   }
 
   /** Drops the Branch Explorer graph and cancels any load in flight. */
@@ -3614,19 +3628,16 @@ export class RepoStore {
 
   /**
    * The commit that made the version `path` has at `ref` — used to anchor a
-   * jump to that version in the path's own timeline. Null when it is unknown.
+   * jump to that version in the path's own timeline. Null when there is none;
+   * rejects when it could not be looked up.
    */
   async lastTouch(path: string, ref: string): Promise<CommitInfo | null> {
     const slug = this._slug();
     if (!slug) return null;
     const seq = this.loadSeq;
-    try {
-      const commit = await this.versionCommit(slug, path, ref);
-      if (commit && seq === this.loadSeq) this.cacheCommits([commit]);
-      return commit;
-    } catch {
-      return null;
-    }
+    const commit = await this.versionCommit(slug, path, ref);
+    if (commit && seq === this.loadSeq) this.cacheCommits([commit]);
+    return commit;
   }
 
   /** Full tree entries at a commit, cached per sha (shared across searches). */

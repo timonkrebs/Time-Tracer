@@ -472,6 +472,28 @@ describe('ViewerPage (integration)', () => {
     );
   }
 
+  /** Holds back the requests that match, until the returned function is called. */
+  function hold(matches: (url: URL) => boolean): () => void {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (matches(new URL(url))) await released;
+      return answer(url);
+    });
+    return release;
+  }
+
+  /** Refuses the requests that match, until the returned function is called. */
+  function refuse(matches: (url: URL) => boolean): () => void {
+    let refused = true;
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) =>
+      refused && matches(new URL(url)) ? new Response('{}', { status: 500 }) : answer(url),
+    );
+    return () => (refused = false);
+  }
+
   it('loads a repo from the URL and renders the tree', async () => {
     await harness.navigateByUrl('/r/acme/rocket');
 
@@ -941,7 +963,7 @@ describe('ViewerPage (integration)', () => {
         ),
       );
     };
-    const release = holdHistory(() => true);
+    const release = hold((url) => url.searchParams.has('path'));
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${OLD_SHA}`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Viewing at'));
     expect(await locked()).toEqual(['Older', 'Newer']); // the neighbours are not known yet
@@ -1084,46 +1106,39 @@ describe('ViewerPage (integration)', () => {
     'keeps the lines blame has found when it fails, and can go on: %s',
     async (_, query, tag, n) => {
       localStorage.setItem('time-tracer.owners-open', '1');
-      const answer = fetch as (url: string) => Promise<Response>;
-      let down = true;
-      vi.stubGlobal('fetch', async (url: string) =>
-        down && url.includes(`ref=${ROOT_SHA}`) ? new Response('{}', { status: 502 }) : answer(url),
-      );
+      const answerAgain = refuse((url) => url.searchParams.get('ref') === ROOT_SHA);
       await harness.navigateByUrl(`/r/acme/rocket?${query}`);
       const place = () => harness.routeNativeElement!.querySelector(tag);
       const mentions = (word: string): number =>
         place()?.textContent?.split(word).slice(1).length ?? 0;
       await vi.waitFor(async () => {
         await textOnScreen();
-        expect(mentions('failed with status 502')).toBe(1);
+        expect(mentions('failed with status 500')).toBe(1);
       });
       expect(mentions('Ada')).toBeGreaterThan(0); // the newest commit
       expect(mentions('Grace')).toBe(0); // the older ones
 
-      down = false;
+      answerAgain();
       [...place()!.querySelectorAll('button')]
         .find((button) => button.textContent?.includes('Try again'))!
         .click();
       await vi.waitFor(async () => {
         await textOnScreen();
         expect(mentions('Grace')).toBeGreaterThanOrEqual(n);
-        expect(mentions('failed with status 502')).toBe(0);
+        expect(mentions('failed with status 500')).toBe(0);
       });
     },
   );
 
   it('names the reason in the Owners panel when blame fails, with blame display off', async () => {
     localStorage.setItem('time-tracer.owners-open', '1');
-    const answer = fetch as (url: string) => Promise<Response>;
-    vi.stubGlobal('fetch', async (url: string) =>
-      new URL(url).searchParams.has('path') ? new Response('{}', { status: 502 }) : answer(url),
-    );
+    refuse((url) => url.searchParams.has('path'));
     await harness.navigateByUrl('/r/acme/rocket?path=README.md&blame=0');
 
     await vi.waitFor(async () => {
       await textOnScreen();
       const panel = harness.routeNativeElement!.querySelector('app-ownership-panel');
-      expect(panel?.textContent).toContain('failed with status 502');
+      expect(panel?.textContent).toContain('failed with status 500');
     });
   });
 
@@ -1188,19 +1203,6 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(() => expect(router.url).not.toContain('at='));
   });
 
-  /** Holds back the history listings that match, until the returned function is called. */
-  function holdHistory(matches: (url: URL) => boolean): () => void {
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    const answer = fetch as (url: string) => Promise<Response>;
-    vi.stubGlobal('fetch', async (url: string) => {
-      const parsed = new URL(url);
-      if (parsed.searchParams.has('path') && matches(parsed)) await released;
-      return answer(url);
-    });
-    return release;
-  }
-
   it.each([
     ['its history and blame', /blobs|commits/, '&blame=1'],
     ['its blame', /blobs/, '&blame=1'],
@@ -1210,17 +1212,11 @@ describe('ViewerPage (integration)', () => {
   ])('loads a file again with what failed along with it: %s', async (what, failing, blame) => {
     if (what.includes('owners')) localStorage.setItem('time-tracer.owners-open', '1');
     if (what.includes('history')) localStorage.setItem('time-tracer.history-open', '1');
-    const answer = fetch as (url: string) => Promise<Response>;
-    let down = true;
-    vi.stubGlobal('fetch', async (url: string) =>
-      down && failing.test(new URL(url).pathname)
-        ? new Response('{}', { status: 502 })
-        : answer(url),
-    );
+    const answerAgain = refuse((url) => failing.test(url.pathname));
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md${blame}`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Try again'));
 
-    down = false;
+    answerAgain();
     clickButton('Try again');
 
     await vi.waitFor(async () => {
@@ -1234,7 +1230,7 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('steps to the newest commit once the history has arrived', async () => {
-    const release = holdHistory(() => true);
+    const release = hold((url) => url.searchParams.has('path'));
     await harness.navigateByUrl('/r/acme/rocket?path=README.md');
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('# Rocket'));
 
@@ -1256,7 +1252,7 @@ describe('ViewerPage (integration)', () => {
     const child = <T>(type: new () => T): T =>
       harness.fixture.debugElement.query(By.directive(type)).componentInstance as T;
 
-    /** The step, the history that it waits for, and how to get there and take it. */
+    /** The step, the request that it needs, and how to get there and take it. */
     const steps: [string, (url: URL) => boolean, () => Promise<void>][] = [
       [
         '"Older" from the current version',
@@ -1267,8 +1263,16 @@ describe('ViewerPage (integration)', () => {
         },
       ],
       [
-        '"Before" to a commit on the next page',
+        '"Older" to a commit on the next page',
         asksFor('page', '2'),
+        async () => {
+          await open(`path=PAGED.md&at=${pagedSha(29)}&view=file&blame=0`, 'Load all');
+          press('ArrowLeft');
+        },
+      ],
+      [
+        '"Before"',
+        asksFor('sha', pagedSha(30)),
         async () => {
           await open(`path=PAGED.md&at=${pagedSha(29)}&view=diff&blame=0`, '◂ Before');
           clickButton('◂ Before');
@@ -1326,19 +1330,32 @@ describe('ViewerPage (integration)', () => {
           });
         },
       ],
+      [
+        'a file that came with a merge, under a new name perhaps',
+        (url) => url.pathname.endsWith(`/commits/${GAP_OLD_SHA}`),
+        async () => {
+          await open('graph=1', 'docs: update readme');
+          child(BranchExplorer).openFile.emit({
+            path: 'src/gap.ts',
+            sha: GAP_GHOST_SHA,
+            merge: true,
+            previousPath: 'src/hole.ts',
+          });
+        },
+      ],
     ];
 
-    it.each(steps)('is taken once that is there: %s', async (_, history, take) => {
-      const release = holdHistory(history);
+    it.each(steps)('is taken once that is there: %s', async (_, needed, take) => {
+      const release = hold(needed);
       await take();
       const before = router.url;
       release();
       await vi.waitFor(() => expect(router.url).not.toBe(before));
     });
 
-    it.each(steps)('leaves the reader where they have gone: %s', async (_, history, take) => {
+    it.each(steps)('leaves the reader where they have gone: %s', async (_, needed, take) => {
       let asked = false;
-      const release = holdHistory((url) => history(url) && (asked = true));
+      const release = hold((url) => needed(url) && (asked = true));
       await take();
       await vi.waitFor(() => expect(asked).toBe(true));
       await open('path=README.md&blame=0', 'Current version');
@@ -1347,10 +1364,99 @@ describe('ViewerPage (integration)', () => {
       await textOnScreen();
       expect(router.url).toBe('/r/acme/rocket?path=README.md&blame=0');
     });
+
+    const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar[role="alert"]');
+    const noticed = (reason: string) =>
+      vi.waitFor(async () => {
+        await textOnScreen();
+        expect(notice()?.textContent).toContain(reason);
+      });
+
+    it.each(steps)('says why it is not taken, until it can be: %s', async (_, needed, take) => {
+      const answerAgain = refuse(needed);
+      await take();
+      const before = router.url;
+      await noticed('failed with status 500');
+      expect(router.url).toBe(before);
+
+      answerAgain();
+      notice()!.querySelector('button')!.click(); // Try again
+      await vi.waitFor(() => expect(router.url).not.toBe(before));
+      await textOnScreen();
+      expect(notice()).toBeNull();
+    });
+
+    it.each([
+      ['a commit, without asking where that is', GAP_NEW_SHA, false, GAP_NEW_SHA, 'src/hole.ts', 0],
+      ['a merge that changed it itself', GAP_NEW_SHA, true, GAP_NEW_SHA, 'src/hole.ts', 1],
+      ['a merge that brought it along', GAP_GHOST_SHA, true, GAP_OLD_SHA, null, 1],
+    ])('opens a renamed file of %s', async (_, sha, merge, at, base, listings) => {
+      await open('graph=1', 'docs: update readme');
+      const asked: string[] = [];
+      hold((url) => url.searchParams.has('path') && asked.push(url.href) < 0);
+      const target = { path: 'src/gap.ts', previousPath: 'src/hole.ts', sha, merge };
+      child(BranchExplorer).openFile.emit(target);
+      await vi.waitFor(() => expect(router.url).toContain('path='));
+
+      const { queryParams } = router.parseUrl(router.url);
+      expect(queryParams).toMatchObject({ path: 'src/gap.ts', at, view: 'diff' });
+      expect(queryParams['base'] ?? null).toBe(base);
+      expect(asked.filter((url) => url.includes(`sha=${sha}`))).toHaveLength(listings);
+    });
+
+    it('takes the reason back while it tries again', async () => {
+      const [, needed, take] = steps[0];
+      refuse(needed);
+      await take();
+      await noticed('failed with status 500');
+
+      const release = hold(needed);
+      notice()!.querySelector('button')!.click();
+      await textOnScreen();
+      expect(notice()).toBeNull();
+
+      release();
+      await noticed('failed with status 500');
+    });
+
+    it('does not carry the reason along to where the reader goes next', async () => {
+      const [, needed, take] = steps[0];
+      refuse(needed);
+      await take();
+      await noticed('failed with status 500');
+
+      await open('path=README.md&blame=0', '# Rocket');
+      expect(notice()).toBeNull();
+    });
+
+    it('keeps the reason to itself when the reader has gone elsewhere', async () => {
+      const [, needed, take] = steps[0];
+      refuse(needed);
+      const release = hold(needed);
+      await take();
+      await open('path=README.md&blame=0', '# Rocket');
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      await textOnScreen();
+      expect(notice()).toBeNull();
+    });
+
+    it('drops the reason when the repository is loaded again', async () => {
+      const [, needed, take] = steps[0];
+      const answerAgain = refuse(needed);
+      await take();
+      await noticed('failed with status 500');
+
+      answerAgain();
+      TestBed.inject(RepoStore).retry();
+      await shown('Current version');
+      expect(notice()).toBeNull();
+    });
   });
 
   it('does not take a step whose page arrives after the reader has moved on', async () => {
-    const release = holdHistory((url) => url.searchParams.get('page') === '2');
+    const release = hold((url) => url.searchParams.get('page') === '2');
     await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(29)}&view=file`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
 
@@ -1517,7 +1623,7 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('leaves the history of another file alone when "Before" finds its version late', async () => {
-    const release = holdHistory((url) => url.searchParams.get('sha') === GAP_GHOST_SHA);
+    const release = hold((url) => url.searchParams.get('sha') === GAP_GHOST_SHA);
     await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fgap.ts&at=${GAP_NEW_SHA}&view=diff`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('◂ Before'));
 
@@ -1532,7 +1638,7 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('leaves the reader where they have gone while "Before" was looking', async () => {
-    const release = holdHistory((url) => url.searchParams.get('sha') === OLD_SHA);
+    const release = hold((url) => url.searchParams.get('sha') === OLD_SHA);
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}&view=diff`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('@@ -1,1 +1,3 @@'));
 
@@ -1849,16 +1955,7 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('keeps the loaded commits in view when older ones cannot be loaded', async () => {
-    const answer = fetch;
-    let down = true;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) =>
-        down && new URL(url).searchParams.get('page') === '2'
-          ? new Response(JSON.stringify({ message: 'Server Error' }), { status: 500 })
-          : answer(url),
-      ),
-    );
+    const answerAgain = refuse((url) => url.searchParams.get('page') === '2');
     await harness.navigateByUrl('/r/acme/rocket?path=PAGED.md');
     await vi.waitFor(() => clickButton('History'));
     await vi.waitFor(async () => {
@@ -1873,7 +1970,7 @@ describe('ViewerPage (integration)', () => {
       expect(text).not.toContain('paged commit 30');
     });
 
-    down = false;
+    answerAgain();
     clickButton('Load older commits');
     await vi.waitFor(async () => {
       const text = await textOnScreen();
@@ -1884,16 +1981,7 @@ describe('ViewerPage (integration)', () => {
 
   it('retries a failed comparison against the same predecessor', async () => {
     // The predecessor cannot be loaded at first, so the comparison fails…
-    const answer = fetch;
-    let down = true;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) =>
-        down && new URL(url).pathname.endsWith('/contents/src/thruster.ts')
-          ? new Response(JSON.stringify({ message: 'Server Error' }), { status: 500 })
-          : answer(url),
-      ),
-    );
+    const answerAgain = refuse((url) => url.pathname.endsWith('/contents/src/thruster.ts'));
     await harness.navigateByUrl(
       `/r/acme/rocket?path=src%2Fengine.ts&at=${RENAME_SHA}&view=diff&base=src%2Fthruster.ts&blame=0`,
     );
@@ -1902,7 +1990,7 @@ describe('ViewerPage (integration)', () => {
     });
 
     // …and "Try again" repeats that comparison, not the commit's own changes.
-    down = false;
+    answerAgain();
     clickButton('Try again');
     await vi.waitFor(async () => {
       const text = await textOnScreen();

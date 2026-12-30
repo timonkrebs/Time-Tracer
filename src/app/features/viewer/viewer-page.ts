@@ -5,6 +5,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   signal,
   untracked,
 } from '@angular/core';
@@ -12,6 +13,7 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { LocalRepos } from '../../core/git/local/local-repos';
+import { toRepoProviderError } from '../../core/models';
 import {
   CO_CHANGE_COMMIT_CAP,
   FOLDER_OWNERSHIP_CAP,
@@ -289,6 +291,11 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
         </a>
       </header>
 
+      @if (failedStep(); as failed) {
+        <app-notice-bar role="alert" [retryable]="true" (retry)="failed.again()">
+          {{ failed.reason }}
+        </app-notice-bar>
+      }
       @if (store.phase() === 'error') {
         <div class="flex flex-1 items-center justify-center px-6">
           <div
@@ -935,6 +942,16 @@ export class ViewerPage {
     return this.store.history().findIndex((c) => c.sha === at);
   });
 
+  /**
+   * Why a {@link step} could not be taken. Gone once the reader moves on or the
+   * repository is loaded again.
+   */
+  protected readonly failedStep = linkedSignal<{ reason: string; again: () => void } | null>(() => {
+    this.router.lastSuccessfulNavigation();
+    this.store.phase();
+    return null;
+  });
+
   /** Whether the history of the file is there, up to a page that failed perhaps. */
   private readonly historySettled = computed(() =>
     ['ready', 'error'].includes(this.store.historyStatus()),
@@ -1174,7 +1191,7 @@ export class ViewerPage {
     switch (event.key) {
       case 'ArrowLeft':
         event.preventDefault();
-        void this.stepOlder();
+        this.stepOlder();
         break;
       case 'ArrowRight':
         event.preventDefault();
@@ -1277,12 +1294,13 @@ export class ViewerPage {
    * at/before the merge — the same rule rename candidates and deletion
    * traces use — which shows the real change the merge brought in.
    */
-  protected async onGraphOpenFile(target: {
+  protected onGraphOpenFile(target: {
     path: string;
     sha: string;
     previousPath?: string;
     merge: boolean;
-  }): Promise<void> {
+  }): void {
+    const { path, sha, previousPath } = target;
     // While the graph's parent links are unresolved (Azure DevOps before
     // "Connect commits"), every commit reports no parents — the merge flag
     // is meaningless, so re-anchor unconditionally: for a non-merge commit
@@ -1292,43 +1310,39 @@ export class ViewerPage {
       graph !== null && graph.status !== 'loading' && graph.status !== 'error'
         ? graph.parentsMissing === true
         : false;
-    const url = this.router.url;
-    let at = target.sha;
-    let base = target.previousPath ?? null;
-    if (target.merge || parentsUnknown) {
-      const anchor = await this.store.lastTouch(target.path, target.sha);
-      at = anchor?.sha ?? target.sha;
+    const lookUp = async (): Promise<{ at: string; base?: string }> => {
+      if (!target.merge && !parentsUnknown) return { at: sha, base: previousPath };
+      const at = (await this.store.lastTouch(path, sha))?.sha ?? sha;
+      if (at === sha || !previousPath) return { at, base: previousPath };
       // A merge's file entry aggregates the whole merged branch, so its
       // rename origin belongs to the merge diff — not necessarily to the
       // commit re-anchored to (the branch may have renamed the file first
       // and edited it later). Carry a rename only as the anchored commit
       // itself reports it, else the diff would pair the new path with an
       // old path that no longer exists at that commit's parent.
-      if (at !== target.sha && base !== null) {
-        const change = await this.store.commitFileChange(target.path, at);
-        base = change?.previousPath ?? null;
-      }
-      if (!this.isStillAt(url)) return;
-    }
-    // A commit that only entered the graph via "+ Add branch" may be
-    // unreachable from the viewed ref — History (which lists the viewed
-    // ref) could then never show `at`. Switch the ref to the branch the
-    // commit was loaded from; commits from the viewed ref's own listing
-    // leave it untouched.
-    const source = this.store.graphCommitRef(target.sha);
-    const refSwitch = source !== null && source !== this.store.ref() ? { ref: source } : {};
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        ...refSwitch,
-        path: target.path,
-        at,
-        view: 'diff',
-        graph: null,
-        line: null,
-        base,
-      },
-      queryParamsHandling: 'merge',
+      return { at, base: (await this.store.commitFileChange(path, at))?.previousPath };
+    };
+    void this.step(lookUp, ({ at, base }) => {
+      // A commit that only entered the graph via "+ Add branch" may be
+      // unreachable from the viewed ref — History (which lists the viewed
+      // ref) could then never show `at`. Switch the ref to the branch the
+      // commit was loaded from; commits from the viewed ref's own listing
+      // leave it untouched.
+      const source = this.store.graphCommitRef(sha);
+      const refSwitch = source !== null && source !== this.store.ref() ? { ref: source } : {};
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: {
+          ...refSwitch,
+          path,
+          at,
+          view: 'diff',
+          graph: null,
+          line: null,
+          base: base ?? null,
+        },
+        queryParamsHandling: 'merge',
+      });
     });
   }
 
@@ -1452,7 +1466,7 @@ export class ViewerPage {
    * file and so has no place in its timeline. When nothing earlier exists, fall
    * back to this version annotated instead of navigating into a void.
    */
-  protected async onHunkBefore(target: { oldStart: number; newStart: number }): Promise<void> {
+  protected onHunkBefore(target: { oldStart: number; newStart: number }): void {
     const path = this.store.selectedPath();
     const at = this.store.viewAt();
     if (!path || !at) return;
@@ -1461,24 +1475,28 @@ export class ViewerPage {
       this.goToCommit(at, { view: 'file', blame: '1', line: Math.max(1, target.newStart) });
       return;
     }
-    const url = this.router.url;
-    await this.store.loadHistory(path);
-    const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
-    if (!this.isStillAt(url)) return;
-    const listed = this.store.history().some((commit) => commit.sha === anchor?.sha);
-    if (diff.basePath === path && !listed) await this.store.loadMoreHistory(); // to step on from there
-    if (!this.isStillAt(url)) return;
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        path: diff.basePath,
-        at: anchor?.sha ?? diff.baseSha,
-        view: 'file',
-        blame: diff.basePath === path ? '1' : null,
-        line: String(Math.max(1, target.oldStart)),
-        base: null,
-      },
-      queryParamsHandling: 'merge',
+    const { baseSha, basePath } = diff;
+    const lookUp = async (): Promise<string> => {
+      await this.store.loadHistory(path);
+      const anchor = (await this.store.lastTouch(basePath, baseSha))?.sha ?? baseSha;
+      const listed = this.store.history().some((commit) => commit.sha === anchor);
+      const left = this.store.selectedPath() !== path;
+      if (basePath === path && !listed && !left) await this.store.loadMoreHistory(); // to step on from there
+      return anchor;
+    };
+    void this.step(lookUp, (anchor) => {
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: {
+          path: basePath,
+          at: anchor,
+          view: 'file',
+          blame: basePath === path ? '1' : null,
+          line: String(Math.max(1, target.oldStart)),
+          base: null,
+        },
+        queryParamsHandling: 'merge',
+      });
     });
   }
 
@@ -1505,26 +1523,29 @@ export class ViewerPage {
    * removed lines' own positions, and navigate there so the traced lines are
    * shown as they were. The walk then follows the real lines back through time.
    */
-  protected async onHunkTraceDeletion(range: LineRange): Promise<void> {
+  protected onHunkTraceDeletion(range: LineRange): void {
     const diff = this.store.selectedDiff();
     if (diff?.status !== 'ready' || !diff.baseSha || !diff.basePath) return;
-    const url = this.router.url;
-    const anchor = await this.store.lastTouch(diff.basePath, diff.baseSha);
-    if (!this.isStillAt(url)) return;
-    const anchorSha = anchor?.sha ?? diff.baseSha;
-    if (!this.historyOpen()) this.toggleHistory();
-    void this.store.startLineTrace(diff.basePath, anchorSha, range);
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        path: diff.basePath,
-        at: anchorSha,
-        view: 'file',
-        line: formatLineRange(range),
-        base: null,
+    const { baseSha, basePath } = diff;
+    void this.step(
+      () => this.store.lastTouch(basePath, baseSha),
+      (anchor) => {
+        const anchorSha = anchor?.sha ?? baseSha;
+        if (!this.historyOpen()) this.toggleHistory();
+        void this.store.startLineTrace(basePath, anchorSha, range);
+        void this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: {
+            path: basePath,
+            at: anchorSha,
+            view: 'file',
+            line: formatLineRange(range),
+            base: null,
+          },
+          queryParamsHandling: 'merge',
+        });
       },
-      queryParamsHandling: 'merge',
-    });
+    );
   }
 
   /**
@@ -1533,23 +1554,25 @@ export class ViewerPage {
    * its content (and line numbers) match the tip — and the journey can begin
    * straight from the file you are reading.
    */
-  protected async onFileTrace(range: LineRange): Promise<void> {
+  protected onFileTrace(range: LineRange): void {
     const path = this.store.selectedPath();
     if (!path) return;
-    let anchor = this.store.viewAt();
-    if (!anchor) {
-      const url = this.router.url;
+    const at = this.store.viewAt();
+    const lookUp = async (): Promise<string | undefined> => {
+      if (at) return at;
       await this.store.loadHistory(path);
-      anchor = (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha ?? null;
-      if (!anchor || !this.isStillAt(url)) return;
-    }
-    if (!this.historyOpen()) this.toggleHistory();
-    void this.store.startLineTrace(path, anchor, range);
-    // Deep-link the traced range so reloads and shared links keep it.
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { line: formatLineRange(range) },
-      queryParamsHandling: 'merge',
+      return (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha;
+    };
+    void this.step(lookUp, (anchor) => {
+      if (!anchor) return;
+      if (!this.historyOpen()) this.toggleHistory();
+      void this.store.startLineTrace(path, anchor, range);
+      // Deep-link the traced range so reloads and shared links keep it.
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: { line: formatLineRange(range) },
+        queryParamsHandling: 'merge',
+      });
     });
   }
 
@@ -1563,24 +1586,27 @@ export class ViewerPage {
    * that touched the candidate before the rename point, so history, blame
    * and the steppers all keep working in the predecessor's own timeline.
    */
-  protected async onCandidateSelect(candidate: RenameCandidate): Promise<void> {
+  protected onCandidateSelect(candidate: RenameCandidate): void {
     const renames = this.store.selectedRenames();
     if (renames?.status !== 'ready') return;
-    const url = this.router.url;
-    const anchor = await this.store.lastTouch(candidate.path, renames.parentSha);
-    if (!this.isStillAt(url)) return;
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        path: candidate.path,
-        at: anchor?.sha ?? renames.parentSha,
-        view: this.viewPref(),
-        blame: null,
-        line: null,
-        base: null,
+    const { parentSha } = renames;
+    void this.step(
+      () => this.store.lastTouch(candidate.path, parentSha),
+      (anchor) => {
+        void this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: {
+            path: candidate.path,
+            at: anchor?.sha ?? parentSha,
+            view: this.viewPref(),
+            blame: null,
+            line: null,
+            base: null,
+          },
+          queryParamsHandling: 'merge',
+        });
       },
-      queryParamsHandling: 'merge',
-    });
+    );
   }
 
   /**
@@ -1620,25 +1646,27 @@ export class ViewerPage {
    * at the candidate's own last touch (like rename candidates) so history,
    * blame and the steppers keep working in the source file's timeline.
    */
-  protected async onOriginSelect(candidate: HunkOriginCandidate): Promise<void> {
+  protected onOriginSelect(candidate: HunkOriginCandidate): void {
     // Highlight the whole block at the match, sized from the traced range.
     const origin = this.store.lineTrace()?.origin;
     const span = origin ? origin.range.end - origin.range.start : 0;
     const range: LineRange = { start: candidate.line, end: candidate.line + span };
-    const url = this.router.url;
-    const anchor = await this.store.lastTouch(candidate.path, candidate.parentSha);
-    if (!this.isStillAt(url)) return;
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        path: candidate.path,
-        at: anchor?.sha ?? candidate.parentSha,
-        view: 'file',
-        line: formatLineRange(range),
-        base: null,
+    void this.step(
+      () => this.store.lastTouch(candidate.path, candidate.parentSha),
+      (anchor) => {
+        void this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: {
+            path: candidate.path,
+            at: anchor?.sha ?? candidate.parentSha,
+            view: 'file',
+            line: formatLineRange(range),
+            base: null,
+          },
+          queryParamsHandling: 'merge',
+        });
       },
-      queryParamsHandling: 'merge',
-    });
+    );
   }
 
   /**
@@ -1684,39 +1712,35 @@ export class ViewerPage {
     });
   }
 
-  /** Steps to the next-older commit, loading history pages on demand. */
-  protected async stepOlder(): Promise<void> {
-    const path = this.store.selectedPath();
-    if (!path) return;
+  /**
+   * Takes a step that has to look something up first. The reader stays where they
+   * are until that is there, and learns why when it cannot be had. A late answer
+   * must not take them away from where they have gone meanwhile.
+   */
+  private async step<T>(lookUp: () => Promise<T>, take: (found: T) => void): Promise<void> {
     const url = this.router.url;
-    await this.store.loadHistory(path);
-    if (!this.isStillAt(url)) return;
-    const history = this.store.history();
-    const at = this.store.viewAt();
-    if (!at) {
-      if (history.length > 0) this.goToCommit(history[0].sha);
-      return;
-    }
-    const idx = history.findIndex((c) => c.sha === at);
-    if (idx === -1) return;
-    if (idx + 1 < history.length) {
-      this.goToCommit(history[idx + 1].sha);
-      return;
-    }
-    if (this.store.historyHasMore()) {
-      await this.store.loadMoreHistory();
-      if (!this.isStillAt(url)) return;
-      const extended = this.store.history();
-      if (idx + 1 < extended.length) this.goToCommit(extended[idx + 1].sha);
+    this.failedStep.set(null);
+    try {
+      const found = await lookUp();
+      if (this.router.url === url) take(found);
+    } catch (error) {
+      if (this.router.url !== url) return;
+      const reason = toRepoProviderError(error).message;
+      this.failedStep.set({ reason, again: () => void this.step(lookUp, take) });
     }
   }
 
-  /**
-   * Whether the reader is still at `url`, where a step that had to wait began. A
-   * late answer must not take them away from where they have gone meanwhile.
-   */
-  private isStillAt(url: string): boolean {
-    return this.router.url === url;
+  /** Steps to the next-older commit, loading history pages on demand. */
+  protected stepOlder(): void {
+    const path = this.store.selectedPath();
+    if (!path) return;
+    const at = this.store.viewAt();
+    void this.step(
+      () => this.store.olderCommit(path, at),
+      (older) => {
+        if (older) this.goToCommit(older.sha);
+      },
+    );
   }
 
   /** Steps to the next-newer commit, ending at the tip. */

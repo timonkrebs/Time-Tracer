@@ -847,6 +847,55 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls).toHaveLength(2);
     });
 
+    describe('the commit before a version (olderCommit)', () => {
+      const page = (n: number): CommitInfo[] =>
+        Array.from({ length: n === 1 ? 30 : 2 }, (_, i) => commit(`p${n}-${i}`));
+      const older = async (at: string | null) => (await store.olderCommit('README.md', at))?.sha;
+
+      beforeEach(() => {
+        provider.listCommitsResult = ({ page: n = 1 }) => Promise.resolve(page(n));
+      });
+
+      it('is the next one in the history, for the current version the newest', async () => {
+        expect(await older(null)).toBe('p1-0');
+        expect(await older('p1-0')).toBe('p1-1');
+        expect(provider.listCommitsCalls).toHaveLength(1);
+      });
+
+      it('is on the next page when the one at hand ends there', async () => {
+        expect(await older('p1-29')).toBe('p2-0');
+        expect(await older('p2-1')).toBeUndefined(); // the oldest
+        expect(await older('elsewhere')).toBeUndefined();
+        expect(provider.listCommitsCalls).toHaveLength(2);
+      });
+
+      it.each([
+        ['the first page', undefined, null, 'p1-0'],
+        ['the first page, at a commit of it,', undefined, 'p1-3', 'p1-4'],
+        ['the next page', 2, 'p1-29', 'p2-0'],
+      ])('rejects when %s cannot be loaded, until it can', async (_, down, at, next) => {
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = (options) =>
+          options.page === down
+            ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
+            : answer(options);
+        await expect(older(at)).rejects.toThrow('limit reached');
+
+        provider.listCommitsResult = answer;
+        expect(await older(at)).toBe(next);
+      });
+
+      it('does not need the page that has failed', async () => {
+        provider.listCommitsResult = ({ page: n = 1 }) =>
+          n === 1 ? Promise.resolve(page(1)) : Promise.reject(new Error('boom'));
+        await store.loadHistory('README.md');
+        await store.loadMoreHistory();
+
+        expect(store.historyStatus()).toBe('error');
+        expect(await older('p1-3')).toBe('p1-4');
+      });
+    });
+
     it('resolves viewAtCommit from the loaded history', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1'), commit('c2')]);
       await store.loadHistory('README.md');
@@ -2454,6 +2503,16 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls).toHaveLength(asked);
     });
 
+    it('rejects when it could not look, and looks again when asked again', async () => {
+      await store.loadRepo(slug);
+      provider.listCommitsResult = () =>
+        Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+      await expect(store.lastTouch('README.md', 'parent')).rejects.toThrow('limit reached');
+
+      provider.listCommitsResult = () => Promise.resolve([commit('g1')]);
+      expect((await store.lastTouch('README.md', 'parent'))?.sha).toBe('g1');
+    });
+
     it('leaves it to a provider that lists what all branches did', async () => {
       await store.loadRepo(slug);
       provider.listCommitsResult = () => Promise.resolve([commit('side'), commit('c1')]);
@@ -3002,7 +3061,7 @@ describe('RepoStore', () => {
       expect(fetches).toBe(1);
     });
 
-    it('resolves one commit’s file entry for a path, null when absent or failing', async () => {
+    it('resolves one commit’s file entry for a path, null when absent', async () => {
       await store.loadRepo(slug);
       provider.commitFilesResult = () =>
         Promise.resolve([
@@ -3019,7 +3078,7 @@ describe('RepoStore', () => {
 
       provider.commitFilesResult = () =>
         Promise.reject(new RepoProviderError('rate limited', 'rate-limited'));
-      await expect(store.commitFileChange('new.ts', 'e2')).resolves.toBeNull();
+      await expect(store.commitFileChange('new.ts', 'e2')).rejects.toThrow('rate limited');
     });
 
     it('surfaces a failed file listing per commit and retries', async () => {
