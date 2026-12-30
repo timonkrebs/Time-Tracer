@@ -254,8 +254,8 @@ export type DiffState =
 
 /**
  * Who introduced a line: a commit (with the line's position in the file as
- * of that commit — the hook for hunk-targeted time travel), `'older'`
- * (predates the loaded history pages) or null (not known, or not yet).
+ * of that commit — the hook for hunk-targeted time travel), `'older'` (a
+ * commit further back than blame has gone) or null (not known, or not yet).
  */
 export type BlameOwner = { readonly commit: CommitInfo; readonly line: number } | 'older' | null;
 
@@ -293,11 +293,13 @@ export type RenameState =
 /** Async state of the blame annotations for one `<version, path>` pair. */
 export interface BlameState {
   readonly status: 'computing' | 'ready' | 'unavailable' | 'error';
-  /** One owner per line of the blamed version (empty while none is known). */
+  /** One owner per line of the blamed version; empty after an error before the first one. */
   readonly lines: readonly BlameOwner[];
-  /** True when some lines predate the loaded history pages. */
+  /** True when some lines come from further back than it has gone. */
   readonly truncated: boolean;
-  /** Pages of the history it had to go by — used to extend after loading more. */
+  /** Where in the history the version was made, or -1 while that is not loaded. */
+  readonly place: number;
+  /** How many commits of the history it had to go by — used to extend it later. */
   readonly processed: number;
   /** Why no line has an owner, or, after an error, why not every line. */
   readonly message?: string;
@@ -533,6 +535,8 @@ export class RepoStore {
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
   private readonly blameRuns = new Map<string, Promise<void>>();
+  /** For each path, how many pages of its history blame may go by, if more than one. */
+  private readonly blamePages = new Map<string, number>();
   /** The commits that touched a path, for every path whose history was needed. */
   private readonly histories = new HistoryLoader(
     HISTORY_PAGE_SIZE,
@@ -790,7 +794,7 @@ export class RepoStore {
     return this._blames().get(fileKey(path, this._viewAt())) ?? null;
   });
 
-  /** The owners in {@link selectedBlame}, as far as it has got; null while it has none. */
+  /** The owners in {@link selectedBlame}, as far as it has got; null without any lines. */
   private readonly selectedOwners = computed(() => {
     const blame = this.selectedBlame();
     return blame && (blame.status === 'ready' || blame.lines.length > 0) ? blame.lines : null;
@@ -914,6 +918,7 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
+    this.blamePages.clear();
     this.commitFilesCache.clear();
     this.versionCommits.clear();
     this.departures.clear();
@@ -1178,9 +1183,9 @@ export class RepoStore {
    *
    * Progressive: attribution lands newest-commits-first and is published
    * after every step. Costs one (cached) request per history step, so the
-   * walk stops early once every line is attributed. Lines older than the
-   * loaded history pages are marked `'older'` and resolved incrementally
-   * when more history is loaded.
+   * walk stops early once every line is attributed, and where
+   * {@link historyToBlame} ends. Lines from further back are marked `'older'`
+   * and resolved incrementally when there is more to go by.
    */
   loadBlame(path: string, at?: string | null): Promise<void> {
     const atRef = at ?? null;
@@ -1194,12 +1199,7 @@ export class RepoStore {
     const existing = this._blames().get(key);
     if (existing) {
       if (existing.status === 'unavailable') return Promise.resolve();
-      if (existing.status === 'ready' && !existing.truncated) return Promise.resolve();
-      if (
-        existing.status === 'ready' &&
-        existing.truncated &&
-        !this.canExtendBlame(path, existing)
-      ) {
+      if (existing.status === 'ready' && !this.canExtendBlame(path, existing)) {
         return Promise.resolve();
       }
       // error / interrupted-computing / extendable: recompute (caches make
@@ -1212,14 +1212,14 @@ export class RepoStore {
     void this.loadPeople(); // for the owners derived from this blame
 
     const run: Promise<void> = (async () => {
-      // Re-walk until the blame has consumed all loaded history. More pages can
-      // arrive while we compute (e.g. "Load all" paging in parallel); a
-      // truncated result should pick them up instead of staying stale.
+      // Re-walk until the blame has consumed all it may go by. That can grow
+      // while we compute (e.g. "Load all" paging in parallel); a truncated
+      // result should pick it up instead of staying stale.
       let state: BlameState | undefined;
       do {
         await this.runBlame(key, path, atRef);
         state = this._blames().get(key);
-      } while (state?.status === 'ready' && state.truncated && this.canExtendBlame(path, state));
+      } while (state?.status === 'ready' && this.canExtendBlame(path, state));
     })().finally(() => {
       // A repository reload clears the map; never drop a newer run's entry.
       if (this.blameRuns.get(key) === run) this.blameRuns.delete(key);
@@ -1228,8 +1228,34 @@ export class RepoStore {
     return run;
   }
 
-  private canExtendBlame(path: string, state: BlameState): boolean {
-    return this.histories.of(path).pages > state.processed;
+  /**
+   * Lets blame go one page further back in the history of `path`, whatever the version,
+   * and loads the next page of it. Rejects when that is not possible.
+   */
+  async blameFurther(path: string): Promise<void> {
+    const seq = this.loadSeq;
+    const { error } = await this.histories.loadMore(path);
+    if (error !== null) throw new RepoProviderError(error, 'unknown');
+    if (seq === this.loadSeq) this.blamePages.set(path, (this.blamePages.get(path) ?? 1) + 1);
+  }
+
+  /**
+   * What blame goes by for a version made at `place`: on a host, where every step is a
+   * request, only one page from there on, until the reader asks for more. A link to an
+   * old commit has loaded far more commits than that.
+   */
+  private historyToBlame(path: string, place: number): PathHistory {
+    const history = this.histories.of(path);
+    const end = place + HISTORY_PAGE_SIZE * (this.blamePages.get(path) ?? 1);
+    if (this.hasLocalData() || place === -1 || history.commits.length <= end) return history;
+    return { ...history, commits: history.commits.slice(0, end), hasMore: true };
+  }
+
+  /** Whether there is more to go by now than when `blame` came to its end. */
+  private canExtendBlame(path: string, blame: BlameState): boolean {
+    if (!blame.truncated) return false;
+    const { commits, hasMore } = this.historyToBlame(path, blame.place);
+    return commits.length > blame.processed || !hasMore;
   }
 
   private async runBlame(key: string, path: string, at: string | null): Promise<void> {
@@ -1238,12 +1264,13 @@ export class RepoStore {
       // What is attributed stays right when the way further back is blocked.
       const found = status === 'error' ? (this._blames().get(key)?.lines ?? []) : [];
       const lines = found.some((owner) => owner !== null) ? found : [];
-      this.setBlameState(key, { status, lines, truncated: false, processed: 0, message });
+      const nowhere = { truncated: false, place: -1, processed: 0 };
+      this.setBlameState(key, { status, lines, ...nowhere, message });
     };
 
-    let start: { history: PathHistory; place: number };
+    let anchor: number;
     try {
-      start = await this.historyTo(path, at);
+      anchor = (await this.historyTo(path, at)).place;
     } catch (error) {
       if (seq !== this.loadSeq) return;
       const { kind, message } = toRepoProviderError(error);
@@ -1251,13 +1278,16 @@ export class RepoStore {
       return;
     }
     if (seq !== this.loadSeq) return;
-    const { history: historyState, place: anchor } = start;
+    const historyState = this.historyToBlame(path, anchor);
     const history = historyState.commits;
 
     const v0 = await this.ensureFile(path, at);
     if (seq !== this.loadSeq) return;
     if (v0.status !== 'ready') {
-      fail('error', v0.status === 'error' ? v0.message : 'The file content could not be loaded.');
+      // A commit that has not got the file never will have it.
+      const absent = at !== null && v0.status === 'error' && v0.kind === 'not-found';
+      const message = v0.status === 'error' ? v0.message : 'The file content could not be loaded.';
+      fail(absent ? 'unavailable' : 'error', message);
       return;
     }
     if (v0.file.kind !== 'text') {
@@ -1267,12 +1297,15 @@ export class RepoStore {
 
     const blamedLines = splitLines(v0.file.text);
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
+    // What an earlier walk has found stays on screen until this one gets there.
+    const known = (this._blames().get(key)?.lines ?? []).map((o) => (o === 'older' ? null : o));
     const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
       this.setBlameState(key, {
         status,
-        lines: [...owners],
+        lines: owners.map((owner, j) => owner ?? known[j] ?? null),
         truncated,
-        processed: historyState.pages,
+        place: anchor,
+        processed: history.length,
       });
 
     if (anchor === -1) {
@@ -1308,7 +1341,7 @@ export class RepoStore {
 
       if (!older) {
         if (historyState.hasMore) {
-          // The trail continues past the loaded pages.
+          // The trail goes on further back.
           for (let j = 0; j < owners.length; j++) if (owners[j] === null) owners[j] = 'older';
           publish('ready', true);
           return;
@@ -1459,8 +1492,8 @@ export class RepoStore {
         } else if (source.place !== -1) {
           waiting.set(source.place, { lines: parent.lines, pending: handed[k] });
         } else {
-          // Beyond the loaded pages, or, should a complete listing not name the
-          // commit, closest to the one that has the lines from there.
+          // Further back, or, should a complete listing not name the commit,
+          // closest to the one that has the lines from there.
           truncated ||= hasMore;
           for (const j of handed[k].keys()) {
             owners[j] = hasMore ? 'older' : { commit, line: pending.get(j)! + 1 };
@@ -1659,13 +1692,14 @@ export class RepoStore {
     const path = this._selectedPath();
     if (path === null) return;
     if (this.histories.of(path).pages === 0) return this.loadHistory(path, this._viewAt());
-    await this.histories.loadMore(path);
+    await this.blameFurther(path).catch(() => {}); // the panel shows what is wrong
   }
 
   /** Loads every remaining page of the open file's history, for as long as it is open. */
   async loadAllHistory(): Promise<void> {
     const path = this._selectedPath();
     if (path === null) return;
+    this.blamePages.set(path, Infinity);
     await this.histories.loadWhile(path, () => this._selectedPath() === path);
   }
 

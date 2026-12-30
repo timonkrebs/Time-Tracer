@@ -196,9 +196,9 @@ interface BlameWindow {
         @if (blameNotice(); as notice) {
           <app-notice-bar
             [attr.role]="blameFailed() ? 'alert' : null"
-            [retryable]="blameFailed()"
-            (retry)="retry.emit(s.path)"
-            >{{ notice }}</app-notice-bar
+            [action]="notice.action"
+            (act)="blameFailed() ? retry.emit(s.path) : blameOlder.emit(s.path)"
+            >{{ notice.text }}</app-notice-bar
           >
         }
         @if (blameWindow(); as win) {
@@ -221,27 +221,19 @@ interface BlameWindow {
               @for (row of win.rows; track row.lineNo) {
                 <div class="flex hover:bg-overlay/[0.02]">
                   <span class="w-52 shrink-0 pl-4 text-xs leading-6 select-none">
-                    @if (row.cell.sha; as sha) {
+                    @if (row.cell.label) {
                       <button
                         type="button"
                         class="blame-tooltip max-w-full cursor-pointer align-top underline-offset-2 transition hover:underline"
                         [class]="row.cell.labelClass"
                         [attr.data-blame-title]="row.cell.title"
                         [title]="row.cell.title"
-                        (click)="blameSelect.emit({ sha, line: row.cell.lineAtCommit })"
+                        (click)="openCell(row.cell, s.path)"
                       >
                         <span class="block truncate">{{ row.cell.label }}</span>
                       </button>
                     } @else if (row.cell.pending) {
                       <span class="animate-pulse text-zinc-700">·</span>
-                    } @else if (row.cell.label) {
-                      <span
-                        class="blame-tooltip inline-block max-w-full align-top"
-                        [class]="row.cell.labelClass"
-                        [attr.data-blame-title]="row.cell.title"
-                        [title]="row.cell.title"
-                        ><span class="block truncate">{{ row.cell.label }}</span></span
-                      >
                     }
                   </span>
                   <span
@@ -354,6 +346,8 @@ export class FileView {
   readonly blameToggle = output<void>();
   /** A clicked annotation: the commit plus the line's position at it. */
   readonly blameSelect = output<{ sha: string; line: number }>();
+  /** The mark of a line from further back, or the notice about it: the path to go on with. */
+  readonly blameOlder = output<string>();
   /** "Trace selection": follow a chosen gutter line range back through history. */
   readonly trace = output<LineRange>();
 
@@ -485,13 +479,22 @@ export class FileView {
 
   protected readonly blameFailed = computed(() => this.blame()?.status === 'error');
 
+  /** What to know about the annotations, and what the reader can do about it. */
   protected readonly blameNotice = computed(() => {
     const blame = this.blameActive() ? this.blame() : null;
     if (blame?.status === 'ready' && blame.truncated) {
-      return 'Some lines predate the loaded history — load older commits in the History panel to attribute them.';
+      const text = 'Some lines come from commits that have not been read yet.';
+      return { text, action: 'Look further back' };
     }
-    return blame?.message ?? null;
+    if (blame?.message === undefined) return null;
+    return { text: blame.message, action: this.blameFailed() ? 'Try again' : null };
   });
+
+  /** Opens the commit that a line comes from, or has blame look for it further back. */
+  protected openCell({ sha, lineAtCommit }: AnnotationCell, path: string): void {
+    if (sha) this.blameSelect.emit({ sha, line: lineAtCommit });
+    else this.blameOlder.emit(path);
+  }
 
   /** Per-line rows with annotations; null when blame rendering is off. */
   protected readonly blameRows = computed<BlameRow[] | null>(() => {

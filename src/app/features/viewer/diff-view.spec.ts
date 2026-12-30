@@ -153,11 +153,33 @@ describe('DiffView split scrolling', () => {
     expect(left.scrollLeft).toBe(200);
   });
 
+  it('opens the commit of an annotation, or goes further back for it on its side', async () => {
+    const clicks: unknown[] = [];
+    fixture.componentInstance.blameSelect.subscribe((target) => clicks.push(target));
+    fixture.componentInstance.blameOlder.subscribe((path) => clicks.push(path));
+    const blame = {
+      status: 'ready',
+      truncated: true,
+      lines: ['older', { commit: COMMIT, line: 7 }],
+    };
+    fixture.componentRef.setInput('state', { ...readyState(), basePath: 'before.ts' });
+    fixture.componentRef.setInput('leftBlame', blame);
+    fixture.componentRef.setInput('rightBlame', blame);
+    await fixture.whenStable();
+    for (const pane of panes(fixture)) {
+      for (const cell of pane.querySelectorAll<HTMLElement>('.blame-tooltip')) cell.click();
+    }
+
+    const commit = { sha: COMMIT.sha, line: 7 };
+    expect(clicks).toEqual(['before.ts', commit, 'f.ts', commit]);
+  });
+
   it('says why a side has no annotations', async () => {
     const blame = (message: string, status = 'error') => ({
       status,
       lines: [],
       truncated: false,
+      place: -1,
       processed: 0,
       message,
     });

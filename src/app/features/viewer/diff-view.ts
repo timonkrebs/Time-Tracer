@@ -284,8 +284,8 @@ function traceFields(run: ChangeRun | undefined): {
         @if (blameProblem(); as problem) {
           <app-notice-bar
             role="alert"
-            [retryable]="problem.status === 'error'"
-            (retry)="retry.emit()"
+            [action]="problem.status === 'error' ? 'Try again' : null"
+            (act)="retry.emit()"
             >{{ problem.message }}</app-notice-bar
           >
         }
@@ -332,27 +332,19 @@ function traceFields(run: ChangeRun | undefined): {
                     @if (row.left; as cell) {
                       @let lc = leftCells()[cell.lineNo - 1];
                       <span class="w-40 shrink-0 pl-3 text-xs leading-6 select-none">
-                        @if (lc.sha; as sha) {
+                        @if (lc.label) {
                           <button
                             type="button"
                             class="blame-tooltip max-w-full cursor-pointer align-top underline-offset-2 transition hover:underline"
                             [class]="lc.labelClass"
                             [attr.data-blame-title]="lc.title"
                             [title]="lc.title"
-                            (click)="blameSelect.emit({ sha, line: lc.lineAtCommit })"
+                            (click)="openCell(lc, s.basePath!)"
                           >
                             <span class="block truncate">{{ lc.label }}</span>
                           </button>
                         } @else if (lc.pending) {
                           <span class="animate-pulse text-zinc-700">·</span>
-                        } @else if (lc.label) {
-                          <span
-                            class="blame-tooltip inline-block max-w-full"
-                            [class]="lc.labelClass"
-                            [attr.data-blame-title]="lc.title"
-                            [title]="lc.title"
-                            ><span class="block truncate">{{ lc.label }}</span></span
-                          >
                         }
                       </span>
                       <span
@@ -393,27 +385,19 @@ function traceFields(run: ChangeRun | undefined): {
                     @if (row.right; as cell) {
                       @let rc = rightCells()[cell.lineNo - 1];
                       <span class="w-40 shrink-0 pl-3 text-xs leading-6 select-none">
-                        @if (rc.sha; as sha) {
+                        @if (rc.label) {
                           <button
                             type="button"
                             class="blame-tooltip max-w-full cursor-pointer align-top underline-offset-2 transition hover:underline"
                             [class]="rc.labelClass"
                             [attr.data-blame-title]="rc.title"
                             [title]="rc.title"
-                            (click)="blameSelect.emit({ sha, line: rc.lineAtCommit })"
+                            (click)="openCell(rc, s.headPath!)"
                           >
                             <span class="block truncate">{{ rc.label }}</span>
                           </button>
                         } @else if (rc.pending) {
                           <span class="animate-pulse text-zinc-700">·</span>
-                        } @else if (rc.label) {
-                          <span
-                            class="blame-tooltip inline-block max-w-full"
-                            [class]="rc.labelClass"
-                            [attr.data-blame-title]="rc.title"
-                            [title]="rc.title"
-                            ><span class="block truncate">{{ rc.label }}</span></span
-                          >
                         }
                       </span>
                       <span
@@ -601,6 +585,8 @@ export class DiffView {
   readonly blameToggle = output<void>();
   /** A clicked annotation: the commit plus the line's position at it. */
   readonly blameSelect = output<{ sha: string; line: number }>();
+  /** A clicked mark of a line from further back: the path whose blame is to go on. */
+  readonly blameOlder = output<string>();
   /** Clears a predecessor comparison, back to the commit's own changes. */
   readonly comparisonClear = output<void>();
 
@@ -653,6 +639,12 @@ export class DiffView {
     const sides = [this.rightBlame(), this.leftBlame()];
     return sides.find((side) => side?.status === 'error') ?? sides.find((side) => side?.message);
   });
+
+  /** Opens the commit that a line comes from, or has blame look for it further back. */
+  protected openCell({ sha, lineAtCommit }: AnnotationCell, path: string): void {
+    if (sha) this.blameSelect.emit({ sha, line: lineAtCommit });
+    else this.blameOlder.emit(path);
+  }
 
   protected readonly blameComputing = computed(
     () =>

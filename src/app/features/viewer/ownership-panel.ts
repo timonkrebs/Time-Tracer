@@ -21,7 +21,7 @@ const MAX_AUTHORS = 8;
         @if (summary().pendingLines > 0) {
           Annotating…
         } @else if (summary().olderLines > 0) {
-          All lines predate the loaded history — load older commits to attribute them.
+          All lines come from commits that have not been read yet.
         } @else {
           Nothing to attribute.
         }
@@ -79,7 +79,7 @@ const MAX_AUTHORS = 8;
             · {{ summary().pendingLines }} still computing
           }
           @if (summary().olderLines > 0) {
-            · {{ summary().olderLines }} older than loaded history
+            · {{ summary().olderLines }} from commits not read yet
           }
         </p>
       }
@@ -561,7 +561,7 @@ function ownersToCsv(summary: OwnershipSummary): string {
   // Lines predating the loaded history would otherwise silently vanish — the
   // shares above cover only attributed lines, so name the remainder.
   if (summary.olderLines > 0) {
-    rows.push(['(unattributed: older than loaded history)', summary.olderLines, '', '', '']);
+    rows.push(['(unattributed: from commits not read yet)', summary.olderLines, '', '', '']);
   }
   return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
@@ -570,7 +570,7 @@ function ownersToCsv(summary: OwnershipSummary): string {
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
-    // Lines older than the loaded history pages — author shares exclude them.
+    // Lines from commits that have not been read — author shares exclude them.
     olderLines: summary.olderLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,

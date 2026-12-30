@@ -23,7 +23,7 @@ function owner(sha: string, authoredAt: string, line = 1): { commit: CommitInfo;
 }
 
 function ready(lines: readonly BlameOwner[]): BlameState {
-  return { status: 'ready', lines, truncated: false, processed: lines.length };
+  return { status: 'ready', lines, truncated: false, place: 0, processed: lines.length };
 }
 
 describe('buildAnnotationCells', () => {
@@ -94,6 +94,7 @@ describe('buildAnnotationCells', () => {
       status: 'computing',
       lines: [],
       truncated: false,
+      place: -1,
       processed: 0,
     };
     expect(buildAnnotationCells(computing, 1)[0].pending).toBe(true);

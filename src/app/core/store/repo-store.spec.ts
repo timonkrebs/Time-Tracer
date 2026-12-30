@@ -1473,6 +1473,122 @@ describe('RepoStore', () => {
       expect(provider.fileAtRefCalls).toHaveLength(30);
     });
 
+    describe('goes back one page of versions, whatever a link has loaded', () => {
+      const asked = (): string[] => provider.fileAtRefCalls.map(({ ref }) => ref);
+      const versions = (from: number, to: number): string[] =>
+        Array.from({ length: to - from + 1 }, (_, i) => `c${from + i}`);
+
+      beforeEach(() => {
+        serveLongPast(provider);
+        // A single line, as old as the file.
+        provider.fileResult = (entry) => text(entry.path, entry.sha, 'same\n');
+        provider.fileAtRefResult = (path, ref) => text(path, ref, 'same\n');
+      });
+
+      it.each([
+        ['the current version', null, versions(1, 29), versions(30, 59)],
+        ['an older one', 'c20', versions(20, 49), versions(50, 79)],
+      ])('from %s, and one more when asked', async (_, at, first, next) => {
+        await store.openFile('README.md', at);
+        await store.loadHistory('README.md', 'c100');
+        await store.loadBlame('README.md', at);
+        await store.loadBlame('README.md', at); // no further by itself
+        expect(asked()).toEqual(first);
+        expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
+
+        await store.blameFurther('README.md');
+        await store.loadBlame('README.md', at);
+        expect(asked()).toEqual([...first, ...next]);
+      });
+
+      it('to the beginning in the end, without another page when all are there', async () => {
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = async (options) =>
+          (await answer(options)).filter(({ sha }) => Number(sha.slice(1)) < 40);
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c35');
+        await store.loadBlame('README.md');
+        expect(ownerShas()).toEqual(['older']);
+        const requests = provider.listCommitsCalls.length;
+
+        await store.blameFurther('README.md');
+        await store.loadBlame('README.md');
+        expect(ownerShas()).toEqual(['c39']);
+        expect(store.selectedBlame()?.truncated).toBe(false);
+        expect(provider.listCommitsCalls).toHaveLength(requests);
+      });
+
+      it('no further than asked after a page was refused', async () => {
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        const answer = provider.listCommitsResult;
+        provider.listCommitsResult = () =>
+          Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+        await expect(store.blameFurther('README.md')).rejects.toThrow('limit reached');
+        provider.listCommitsResult = answer;
+
+        await store.blameFurther('README.md');
+        await store.loadBlame('README.md');
+        expect(asked()).toEqual(versions(1, 59));
+      });
+
+      it.each([
+        ['Load older commits', 59, () => store.loadMoreHistory()],
+        ['Load all', 199, () => store.loadAllHistory()],
+      ])('further after "%s" in the History panel', async (_, last, load) => {
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        await load();
+        await store.loadBlame('README.md');
+        expect(asked()).toEqual(versions(1, last));
+
+        await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        await store.loadBlame('README.md');
+        expect(asked().slice(last)).toEqual(versions(1, 29)); // asked for another file
+      });
+
+      it('no further in the next repository, when that is loaded meanwhile', async () => {
+        await store.openFile('README.md');
+        await store.loadHistory('README.md');
+        const answer = provider.listCommitsResult;
+        const page = deferred<CommitInfo[]>();
+        provider.listCommitsResult = () => page.promise;
+        const further = store.blameFurther('README.md');
+        await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
+        page.resolve([]);
+        await further;
+
+        provider.listCommitsResult = answer;
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        await store.loadBlame('README.md');
+        expect(asked()).toEqual(versions(1, 29));
+      });
+
+      it('all the way in a local folder, where that is free', async () => {
+        provider.primeHistories = () => Promise.resolve();
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        await store.loadBlame('README.md');
+        expect(asked()).toEqual(versions(1, 119));
+      });
+
+      it('also along parallel branches', async () => {
+        const answer = provider.listCommitsResult;
+        const parents = (sha: string): string[] =>
+          sha === 'c0' ? ['c1', 'c2'] : [`c${Number(sha.slice(1)) + 1}`];
+        provider.listCommitsResult = async (options) =>
+          (await answer(options)).map(({ sha }) => commit(sha, parents(sha)));
+        await store.openFile('README.md');
+        await store.loadHistory('README.md', 'c100');
+        await store.loadBlame('README.md');
+        expect(asked()).toEqual(versions(1, 30)); // the last one for the parent of c29
+        expect(ownerShas()).toEqual(['older']);
+      });
+    });
+
     it('is unavailable for binary files', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
       provider.fileResult = (entry) =>
@@ -1482,6 +1598,16 @@ describe('RepoStore', () => {
       await store.loadBlame('README.md');
 
       expect(store.selectedBlame()).toMatchObject({ status: 'unavailable' });
+    });
+
+    it('is unavailable at a commit that has not got the file', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      const gone = new RepoProviderError('"README.md" does not exist at c2.', 'not-found');
+      provider.fileAtRefResult = () => Promise.reject(gone);
+      await store.openFile('README.md', 'c2');
+      await store.loadBlame('README.md', 'c2');
+      // No failure: that is how it is at this commit.
+      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable', message: gone.message });
     });
 
     it('is unavailable when the viewed version is not in the history', async () => {
@@ -1750,15 +1876,23 @@ describe('RepoStore', () => {
 
       // Trying again goes on from there, and the lines stay on screen meanwhile.
       readable(30);
+      const asked = provider.fileAtRefCalls.length;
       const again = store.loadBlame('README.md');
       expect(store.selectedBlame()).toMatchObject({ status: 'computing', message: undefined });
       expect(ownerShas()).toEqual(attributed(9));
       await again;
+      expect(provider.fileAtRefCalls[asked].ref).toBe('c10'); // the first one it was refused
       expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
 
       // A page more, and it is stopped again.
       await store.loadMoreHistory();
-      await store.loadBlame('README.md');
+      let running = true;
+      const further = store.loadBlame('README.md').finally(() => (running = false));
+      while (running) {
+        expect(ownerShas().slice(0, 29)).toEqual(attributed(29).slice(0, 29));
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+      await further;
       expect(store.selectedBlame()).toMatchObject(failed);
       expect(ownerShas()).toEqual(attributed(30));
 
@@ -1870,9 +2004,23 @@ describe('RepoStore', () => {
       expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
       expect(ownerShas()).toEqual(['older']);
 
-      await store.loadAllHistory();
+      await store.newerCommit('README.md', 'c170', () => true); // a step goes all the way
       await store.loadBlame('README.md', 'c170');
       expect(ownerShas()).toEqual(['c170']);
+    });
+
+    it('takes "older" back when the complete history does not list the version', async () => {
+      serveLongPast(provider);
+      const answer = provider.listCommitsResult;
+      provider.listCommitsResult = async (options) =>
+        (await answer(options)).filter(({ sha }) => options.ref !== 'main' || sha !== 'c170');
+      await store.openFile('README.md', 'c170');
+      await store.loadBlame('README.md', 'c170');
+      expect(ownerShas()).toEqual(['older']);
+
+      await store.loadAllHistory();
+      await store.loadBlame('README.md', 'c170');
+      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable', lines: [] });
     });
 
     it.each([

@@ -5,6 +5,20 @@ import { FileState } from '../../core/models';
 import { splitLines } from '../../core/util/diff';
 import { FileView } from './file-view';
 
+const owner = {
+  commit: {
+    sha: 'a'.repeat(40),
+    message: 'change things',
+    summary: 'change things',
+    authorName: 'Ada',
+    authorEmail: null,
+    authoredAt: '2026-01-01T00:00:00Z',
+    htmlUrl: '',
+    parentShas: [],
+  },
+  line: 7,
+};
+
 function fileState(text: string): FileState {
   return {
     status: 'ready',
@@ -52,23 +66,39 @@ describe('FileView blame virtualization', () => {
     expect(rendered).toBeLessThan(300);
   });
 
-  it('says why the older lines could not be traced further', async () => {
+  it('says why lines are not attributed, and offers what can be done about it', async () => {
+    const show = async (blame: object): Promise<void> => {
+      fixture.componentRef.setInput('blame', {
+        truncated: false,
+        lines: ['older', owner],
+        ...blame,
+      });
+      await fixture.whenStable();
+    };
+    const clicks: unknown[] = [];
+    fixture.componentInstance.retry.subscribe((path) => clicks.push(['retry', path]));
+    fixture.componentInstance.blameOlder.subscribe((path) => clicks.push(['older', path]));
+    fixture.componentInstance.blameSelect.subscribe((target) => clicks.push(target));
+    const notice = (): HTMLElement => fixture.nativeElement.querySelector('app-notice-bar');
     fixture.componentRef.setInput('state', textState(2));
-    const blame = { status: 'ready', lines: ['older', 'older'], truncated: true, processed: 30 };
-    fixture.componentRef.setInput('blame', blame);
-    await fixture.whenStable();
-    expect(fixture.nativeElement.textContent).toContain('load older commits');
 
-    expect(fixture.nativeElement.querySelector('app-notice-bar button')).toBeNull();
+    await show({ status: 'ready', truncated: true });
+    expect(notice().textContent).toContain('have not been read yet');
+    notice().querySelector('button')!.click(); // "Look further back"
+    for (const cell of fixture.nativeElement.querySelectorAll('.blame-tooltip')) cell.click();
+    const commit = { sha: owner.commit.sha, line: 7 };
+    expect(clicks).toEqual([['older', 'big.ts'], ['older', 'big.ts'], commit]);
 
-    let retried: string | undefined;
-    fixture.componentInstance.retry.subscribe((path) => (retried = path));
-    fixture.componentRef.setInput('blame', { ...blame, status: 'error', message: 'limit reached' });
-    await fixture.whenStable();
-    const notice = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
-    expect(notice.textContent).toContain('limit reached');
-    notice.querySelector('button')!.click();
-    expect(retried).toBe('big.ts');
+    await show({ status: 'unavailable', message: 'not part of the history' });
+    expect(notice().textContent).toContain('not part of the history');
+    expect(notice().querySelector('button')).toBeNull();
+
+    clicks.length = 0;
+    await show({ status: 'error', message: 'limit reached' });
+    expect(notice().getAttribute('role')).toBe('alert');
+    expect(notice().textContent).toContain('limit reached');
+    notice().querySelector('button')!.click(); // "Try again"
+    expect(clicks).toEqual([['retry', 'big.ts']]);
 
     fixture.componentRef.setInput('blameActive', false);
     await fixture.whenStable();

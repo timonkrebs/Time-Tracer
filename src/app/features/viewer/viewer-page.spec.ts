@@ -366,7 +366,9 @@ describe('ViewerPage (integration)', () => {
       };
     },
     // The README change also deleted NOTES.md — the traced lines' source.
+    [`/repos/acme/rocket/commits/${pagedSha(28)}`]: PAGED_COMMITS[28],
     [`/repos/acme/rocket/commits/${pagedSha(29)}`]: PAGED_COMMITS[29],
+    [`/repos/acme/rocket/commits/${pagedSha(30)}`]: PAGED_COMMITS[30],
     [`/repos/acme/rocket/commits/${NEW_SHA}`]: {
       ...NEW_COMMIT,
       files: [
@@ -823,6 +825,19 @@ describe('ViewerPage (integration)', () => {
     await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(29)}`));
   });
 
+  it('finds a version beyond the first page when the file is open already', async () => {
+    const link = (i: number) => `/r/acme/rocket?path=PAGED.md&at=${pagedSha(i)}&view=file&blame=0`;
+    await harness.navigateByUrl(link(1));
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
+
+    await harness.navigateByUrl(link(30));
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      const viewed = harness.routeNativeElement!.querySelector('[aria-current]');
+      expect(viewed?.textContent).toContain('paged commit 30');
+    });
+  });
+
   describe('a shortened commit id in the link', () => {
     const link = (at: string) => `/r/acme/rocket?path=README.md&at=${at}&view=diff`;
     const looking = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
@@ -1196,7 +1211,7 @@ describe('ViewerPage (integration)', () => {
 
     await vi.waitFor(async () => {
       const text = await textOnScreen();
-      expect(text).toContain('Some lines predate the loaded history'); // blame is truncated
+      expect(text).toContain('Some lines come from commits that have not been read');
       expect(text).toContain('Load all'); // pagination control (history auto-opened)
     });
     expect(await textOnScreen()).not.toContain('01.01.2020 Zoe'); // root not attributed yet
@@ -1207,8 +1222,51 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       // The whole history is now loaded: the notice clears and the oldest line
       // is attributed to the root commit — i.e. the annotations updated.
-      expect(text).not.toContain('Some lines predate the loaded history');
+      expect(text).not.toContain('Some lines come from commits that have not been read');
       expect(text).toContain('01.01.2020 Zoe');
+    });
+  });
+
+  it.each([
+    ['the notice', 'file', 'Look further back'],
+    ['the mark of a line', 'file', '· · ·'],
+    ['the mark of a line among the changes', 'diff', '· · ·'],
+  ])('goes further back from %s, or says why it cannot', async (_, view, label) => {
+    localStorage.setItem('time-tracer.history-open', '0');
+    const link = `/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=${view}`;
+    await harness.navigateByUrl(link);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('· · ·'));
+    const answerAgain = refuse((url) => url.searchParams.get('page') === '2');
+    clickButton(label);
+    const alert = () => harness.routeNativeElement!.querySelector('[role="alert"]');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(alert()?.textContent).toContain('failed with status 500');
+    });
+
+    answerAgain();
+    alert()!.querySelector('button')!.click(); // Try again
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.01.2020 Zoe'));
+    expect(alert()).toBeNull();
+    expect(router.url).toBe(link);
+  });
+
+  it('goes further back also when a link has loaded the whole history already', async () => {
+    const link = (i: number) => `/r/acme/rocket?path=PAGED.md&at=${pagedSha(i)}&view=file`;
+    await harness.navigateByUrl(link(30));
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(TestBed.inject(RepoStore).history()).toHaveLength(31);
+    });
+    await harness.navigateByUrl(link(0));
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Look further back'));
+    expect(await textOnScreen()).not.toContain('01.01.2020 Zoe');
+
+    clickButton('Look further back');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('01.01.2020 Zoe');
+      expect(text).not.toContain('Look further back');
     });
   });
 
@@ -1352,6 +1410,11 @@ describe('ViewerPage (integration)', () => {
       /contents|commits/,
       `&blame=0&view=file&at=${pagedSha(30)}`,
     ],
+    [
+      'its history back to the version, in the changes view',
+      /commits/,
+      `&blame=0&view=diff&at=${pagedSha(30)}`,
+    ],
   ])('loads a file again with what failed along with it: %s', async (what, failing, blame) => {
     if (what.includes('owners')) localStorage.setItem('time-tracer.owners-open', '1');
     if (what.includes('history')) localStorage.setItem('time-tracer.history-open', '1');
@@ -1367,6 +1430,7 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       expect(text).toContain(paged ? 'paged commit 30' : '# Rocket');
       expect(text).toContain('Ada'); // in the blame gutter, the Owners or the history panel
+      if (paged) expect(TestBed.inject(RepoStore).history()).toHaveLength(31);
       if (what.includes('history')) {
         expect(TestBed.inject(RepoStore).historyStatus()).toBe('ready');
       }

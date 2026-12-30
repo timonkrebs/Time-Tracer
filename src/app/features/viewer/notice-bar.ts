@@ -10,19 +10,19 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
   },
   template: `
     <ng-content />
-    @if (retryable()) {
+    @if (action(); as label) {
       <button
         type="button"
         class="ml-1 font-medium underline underline-offset-2 transition hover:text-amber-100"
-        (click)="retry.emit()"
+        (click)="act.emit()"
       >
-        Try again
+        {{ label }}
       </button>
     }
   `,
 })
 export class NoticeBar {
-  /** Whether trying again can help. */
-  readonly retryable = input(false);
-  readonly retry = output<void>();
+  /** What the reader can do about it, as the label of a button. */
+  readonly action = input<string | null>(null);
+  readonly act = output<void>();
 }

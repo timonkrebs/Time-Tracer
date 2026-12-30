@@ -56,7 +56,7 @@ describe('OwnershipPanel', () => {
   });
 
   it('surfaces the reason when blame is unavailable rather than annotating forever', async () => {
-    const blame = { status: 'unavailable', lines: [], truncated: false, processed: 0 };
+    const blame = { status: 'unavailable', lines: [], truncated: false, place: -1, processed: 0 };
     const message = 'Blame is only available for text files.';
     fixture.componentRef.setInput('blame', { ...blame, message });
     await fixture.whenStable();
@@ -163,7 +163,7 @@ describe('OwnershipPanel', () => {
 
       // Author shares cover only attributed lines; the older remainder must
       // be visible in the export, not silently dropped.
-      expect(csv).toContain('(unattributed: older than loaded history),1');
+      expect(csv).toContain('(unattributed: from commits not read yet),1');
       expect(JSON.parse(json).olderLines).toBe(1);
     } finally {
       URL.createObjectURL = original.create;

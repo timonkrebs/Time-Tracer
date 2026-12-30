@@ -13,6 +13,7 @@ const AGE_CLASSES = [
 
 /** One rendered blame gutter cell. */
 export interface AnnotationCell {
+  /** The introducing commit; null while it is not known, or lies further back. */
   readonly sha: string | null;
   /** Position of the line in the file as of the introducing commit. */
   readonly lineAtCommit: number;
@@ -107,7 +108,7 @@ export function buildAnnotationCells(
       return {
         ...EMPTY_CELL,
         label: '· · ·',
-        title: 'Older than the loaded history pages — load more commits in the History panel.',
+        title: 'Comes from a commit that has not been read yet. Click to look further back.',
         labelClass: blockStart ? 'text-zinc-700' : 'text-zinc-700 opacity-60',
       };
     }

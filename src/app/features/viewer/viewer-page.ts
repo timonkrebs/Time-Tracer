@@ -308,7 +308,11 @@ interface OpenStep {
 
       @if (openStep(); as step) {
         @if (step.error; as error) {
-          <app-notice-bar role="alert" [retryable]="canRecover(error)" (retry)="step.again()">
+          <app-notice-bar
+            role="alert"
+            [action]="canRecover(error) ? 'Try again' : null"
+            (act)="step.again()"
+          >
             {{ error.message }}
           </app-notice-bar>
         } @else {
@@ -316,7 +320,7 @@ interface OpenStep {
           <div
             class="relative z-10 h-0 transition-opacity delay-300 duration-300 starting:opacity-0"
             role="progressbar"
-            aria-label="Looking up the commit"
+            aria-label="Looking it up"
           >
             <div class="h-0.5 animate-pulse bg-indigo-400"></div>
           </div>
@@ -658,6 +662,7 @@ interface OpenStep {
                   (traceDeletion)="onHunkTraceDeletion($event)"
                   (blameToggle)="toggleBlame()"
                   (blameSelect)="onBlameSelect($event)"
+                  (blameOlder)="onBlameOlder($event)"
                   (historyToggle)="toggleHistory()"
                   (comparisonClear)="onComparisonClear()"
                 />
@@ -677,6 +682,7 @@ interface OpenStep {
                   (historyToggle)="toggleHistory()"
                   (blameToggle)="toggleBlame()"
                   (blameSelect)="onBlameSelect($event)"
+                  (blameOlder)="onBlameOlder($event)"
                   (trace)="onFileTrace($event)"
                 />
               }
@@ -1892,6 +1898,14 @@ export class ViewerPage {
 
   private loadBlames(versions: readonly { path: string; sha: string | null }[]): void {
     for (const { path, sha } of versions) void this.store.loadBlame(path, sha);
+  }
+
+  /** Has the blame on screen go further back in the history of `path`. */
+  protected onBlameOlder(path: string): void {
+    void this.step(
+      () => this.store.blameFurther(path),
+      () => this.loadBlames(this.versionsToBlame()),
+    );
   }
 
   /** Loads whatever of a file has failed: its content, its history, its blame. */
