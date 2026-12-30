@@ -421,7 +421,8 @@ export class GithubProvider implements GitProvider {
       );
     }
 
-    if (response.status === 404) {
+    // 422 is what the commit endpoints answer for an id that they do not know.
+    if (response.status === 404 || response.status === 422) {
       throw new RepoProviderError(messages.notFound, messages.notFoundKind ?? 'not-found');
     }
 

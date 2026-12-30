@@ -537,6 +537,17 @@ describe('LocalGitProvider', () => {
       reads.mockRestore();
       expect(await lastChange('v1')).toBe(change);
     });
+
+    it('waits for a walk that is running rather than starting another', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const tip = await commitOn([change], 2, 'two', 'a');
+      const reads = vi.spyOn(git, 'readCommit');
+      const walk = provider.primeHistories(slug, tip);
+      expect(await lastChange(change)).toBe(change);
+      await walk;
+      expect(reads).toHaveBeenCalledTimes(3);
+      reads.mockRestore();
+    });
   });
 
   it('primeHistories matches the history of a file and is idempotent', async () => {
@@ -558,6 +569,14 @@ describe('LocalGitProvider', () => {
     expect(commit.authorName).toBe('Ada');
     expect(commit.authoredAt).toBe('2023-11-14T22:13:20+00:00');
     expect(Date.parse(commit.authoredAt)).toBe(author.timestamp * 1000);
+  });
+
+  it('takes a shortened commit id for the one it stands for', async () => {
+    expect((await provider.getCommit(slug, c2.slice(0, 7))).sha).toBe(c2);
+    await expect(provider.getCommit(slug, 'abcdef1')).rejects.toMatchObject({
+      kind: 'invalid-ref',
+      message: 'Commit abcdef1 was not found in this repository.',
+    });
   });
 
   it("writes author times in the author's own offset, keeping the instant", () => {
@@ -871,6 +890,7 @@ describe('LocalGitProvider', () => {
 
       const version = await provider.getFileAtRef(slug, 'hello.txt', c1);
       expect(version).toMatchObject({ kind: 'text', text: 'one\n' });
+      expect((await provider.getCommit(slug, c2.slice(0, 7))).sha).toBe(c2);
     });
 
     // Three commits and their trees are read, then the trees compared.

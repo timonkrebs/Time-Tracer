@@ -18,10 +18,13 @@ export interface PathHistory {
   readonly error: string | null;
 }
 
+/** Whether somebody wants another page, given all commits there are by then. */
+type Wanted = (commits: readonly CommitInfo[]) => boolean;
+
 /** One request, or a sequence of them, on its way for a path. */
 interface Run {
-  /** Asked after each page whether to go on with the next; unset for a single page. */
-  goOn?: () => boolean;
+  /** Those who may want more than a single page. */
+  readonly wanted: Wanted[];
   result: Promise<PathHistory>;
 }
 
@@ -76,11 +79,11 @@ export class HistoryLoader {
   }
 
   /**
-   * Loads page after page to the end, for as long as they are `wanted`. They
-   * become visible together, so that dependents (blame, the steppers) recompute
-   * once instead of once per page.
+   * Loads the next page, and then page after page for as long as they are `wanted`,
+   * or the end is reached. They become visible together, so that dependents (blame,
+   * the steppers) recompute once instead of once per page.
    */
-  loadAll(path: string, wanted: () => boolean): Promise<PathHistory> {
+  loadWhile(path: string, wanted: Wanted): Promise<PathHistory> {
     return this.fetch(path, wanted);
   }
 
@@ -91,16 +94,16 @@ export class HistoryLoader {
     this.cells.clear();
   }
 
-  private fetch(path: string, goOn?: () => boolean): Promise<PathHistory> {
+  private fetch(path: string, wanted?: Wanted): Promise<PathHistory> {
     const running = this.running.get(path);
     if (running) {
-      running.goOn ??= goOn;
+      if (wanted) running.wanted.push(wanted);
       return running.result;
     }
     const history = this.of(path);
     if (history.pages > 0 && !history.hasMore) return Promise.resolve(history);
 
-    const run: Run = { goOn, result: Promise.resolve(history) };
+    const run: Run = { wanted: wanted ? [wanted] : [], result: Promise.resolve(history) };
     this.running.set(path, run);
     run.result = this.fetchPages(path, run);
     return run.result;
@@ -108,8 +111,8 @@ export class HistoryLoader {
 
   private async fetchPages(path: string, run: Run): Promise<PathHistory> {
     const known = this.of(path);
-    const listed = new Set(known.commits.map((commit) => commit.sha));
-    const loaded: CommitInfo[] = [];
+    const commits = [...known.commits];
+    const listed = new Set(commits.map((commit) => commit.sha));
     let { pages, hasMore } = known;
     let error: string | null = null;
     const status = pages === 0 ? 'loading' : 'loading-more';
@@ -119,11 +122,11 @@ export class HistoryLoader {
         const page = await this.fetchPage(path, pages + 1);
         if (this.running.get(path) !== run) return NOT_LOADED; // cleared meanwhile
         // A commit pushed since the last page moves the others on to the next one.
-        for (const commit of page) if (!listed.has(commit.sha)) loaded.push(commit);
+        for (const commit of page) if (!listed.has(commit.sha)) commits.push(commit);
         for (const commit of page) listed.add(commit.sha);
         pages++;
         hasMore = page.length === this.pageSize;
-      } while (hasMore && run.goOn?.());
+      } while (hasMore && run.wanted.some((wanted) => wanted(commits)));
     } catch (reason) {
       if (this.running.get(path) !== run) return NOT_LOADED;
       error = toRepoProviderError(reason).message;
@@ -132,14 +135,14 @@ export class HistoryLoader {
     this.running.delete(path);
     const history: PathHistory = {
       // A new list also when the last page was empty: that settles what was open.
-      commits: pages > known.pages ? [...known.commits, ...loaded] : known.commits,
+      commits: pages > known.pages ? commits : known.commits,
       pages,
       hasMore,
       status: error === null ? 'ready' : 'error',
       error,
     };
     this.cell(path).set(history);
-    if (pages > known.pages) this.onLoaded(path, loaded);
+    if (pages > known.pages) this.onLoaded(path, commits.slice(known.commits.length));
     return history;
   }
 

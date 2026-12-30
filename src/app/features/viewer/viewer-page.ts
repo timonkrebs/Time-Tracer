@@ -13,7 +13,7 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { LocalRepos } from '../../core/git/local/local-repos';
-import { toRepoProviderError } from '../../core/models';
+import { FileState, RepoProviderError, toRepoProviderError } from '../../core/models';
 import {
   CO_CHANGE_COMMIT_CAP,
   FOLDER_OWNERSHIP_CAP,
@@ -47,6 +47,16 @@ const VIEW_MODE_KEY = 'time-tracer.view-mode';
 const HISTORY_OPEN_KEY = 'time-tracer.history-open';
 const TREE_COLLAPSED_KEY = 'time-tracer.tree-collapsed';
 const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
+/** Digits of a commit id, unless it is shortened. */
+const FULL_SHA = 40;
+
+/** A step that waits for what it has to look up, or that could not be taken. */
+interface OpenStep {
+  /** Why it could not be taken. */
+  readonly error?: RepoProviderError;
+  /** Tries it once more. */
+  readonly again: () => void;
+}
 
 /**
  * `/r/:owner/:repo?ref=…&path=…&at=…&view=…&blame=…` — the split-pane
@@ -291,10 +301,21 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
         </a>
       </header>
 
-      @if (failedStep(); as failed) {
-        <app-notice-bar role="alert" [retryable]="true" (retry)="failed.again()">
-          {{ failed.reason }}
-        </app-notice-bar>
+      @if (openStep(); as step) {
+        @if (step.error; as error) {
+          <app-notice-bar role="alert" [retryable]="canRecover(error)" (retry)="step.again()">
+            {{ error.message }}
+          </app-notice-bar>
+        } @else {
+          <!-- Fades in, so that quick answers do not make it flicker. -->
+          <div
+            class="relative z-10 h-0 transition-opacity delay-300 duration-300 starting:opacity-0"
+            role="progressbar"
+            aria-label="Looking up the commit"
+          >
+            <div class="h-0.5 animate-pulse bg-indigo-400"></div>
+          </div>
+        }
       }
       @if (store.phase() === 'error') {
         <div class="flex flex-1 items-center justify-center px-6">
@@ -595,7 +616,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                         ? 'border-slate-400/30 enabled:hover:bg-slate-400/10'
                         : 'border-zinc-700 enabled:hover:bg-overlay/10'
                     "
-                    [disabled]="newerDisabled()"
+                    [disabled]="!store.viewAt()"
                     (click)="stepNewer()"
                     [title]="
                       store.viewAt() ? 'One commit newer (→)' : 'Already at the newest version'
@@ -638,7 +659,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
               } @else {
                 <app-file-view
                   class="min-h-0 flex-1"
-                  [state]="store.selectedFile()"
+                  [state]="store.selectedFile() ?? awaitedFile()"
                   [links]="selectedFileLinks()"
                   [hostLabel]="store.providerLabel()"
                   [historyActive]="historyOpen()"
@@ -797,6 +818,25 @@ export class ViewerPage {
     return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at.toLowerCase() : null;
   });
 
+  /** Whether the id in the link is a shortened one. Everything else compares full ones. */
+  private readonly atShortened = computed(() => (this.atParam()?.length ?? FULL_SHA) < FULL_SHA);
+
+  /**
+   * Whether the repository is there, and the full id of the commit to view. Counts
+   * as changed when the repository was loaded again, for that closes the file.
+   */
+  private readonly ready = computed(() => this.store.phase() === 'ready' && !this.atShortened(), {
+    equal: () => false,
+  });
+
+  /** The file in the link, while the commit to view it at is looked up. */
+  protected readonly awaitedFile = computed<FileState | null>(() => {
+    const path = this.path();
+    return path && this.atShortened() && !this.openStep()?.error
+      ? { status: 'loading', path }
+      : null;
+  });
+
   /** True when the URL carried an `at` value that cannot name a commit. */
   protected readonly atInvalid = computed(() => !!(this.at() || null) && !this.atParam());
 
@@ -935,40 +975,18 @@ export class ViewerPage {
     return this.store.linksFor(path, this.store.viewAt());
   });
 
-  /** Index of the viewed commit in the loaded history; -1 when unknown. */
-  private readonly anchorIndex = computed(() => {
-    const at = this.store.viewAt();
-    if (!at) return -1;
-    return this.store.history().findIndex((c) => c.sha === at);
-  });
-
-  /**
-   * Why a {@link step} could not be taken. Gone once the reader moves on or the
-   * repository is loaded again.
-   */
-  protected readonly failedStep = linkedSignal<{ reason: string; again: () => void } | null>(() => {
+  /** The latest {@link step}, until it is taken, the reader moves on or the repository reloads. */
+  protected readonly openStep = linkedSignal<OpenStep | null>(() => {
     this.router.lastSuccessfulNavigation();
     this.store.phase();
     return null;
   });
 
-  /** Whether the history of the file is there, up to a page that failed perhaps. */
-  private readonly historySettled = computed(() =>
-    ['ready', 'error'].includes(this.store.historyStatus()),
-  );
-
+  /** Disabled only where it is known that nothing is older. Else the step finds out. */
   protected readonly olderDisabled = computed(() => {
-    // Unknown yet — stepping will load the history on demand.
-    if (!this.historySettled()) return this.store.viewAt() !== null;
-    const history = this.store.history();
-    // Nor could it be loaded: stepping asks again.
-    if (history.length === 0 && this.store.historyStatus() === 'error') return false;
-    if (!this.store.viewAt()) return history.length === 0;
-    const idx = this.anchorIndex();
-    return idx === -1 || (idx + 1 >= history.length && !this.store.historyHasMore());
+    const complete = this.store.historyStatus() === 'ready' && !this.store.historyHasMore();
+    return complete && (this.store.history().at(-1)?.sha ?? null) === this.store.viewAt();
   });
-
-  protected readonly newerDisabled = computed(() => this.anchorIndex() === -1);
 
   protected readonly errorTitle = computed(() => {
     switch (this.store.error()?.kind) {
@@ -1019,11 +1037,30 @@ export class ViewerPage {
     });
 
     effect(() => {
-      const phase = this.store.phase();
+      const at = this.atParam();
+      const shortened = this.store.phase() === 'ready' && this.atShortened();
+      untracked(() => {
+        if (!at || !shortened) return;
+        void this.step(
+          () => this.store.fullSha(at),
+          (sha) => {
+            void this.router.navigate([], {
+              relativeTo: this.route,
+              queryParams: { at: sha },
+              queryParamsHandling: 'merge',
+              replaceUrl: true,
+            });
+          },
+        );
+      });
+    });
+
+    effect(() => {
+      const ready = this.ready();
       const path = this.path() || null;
       const at = this.atParam();
       untracked(() => {
-        if (phase !== 'ready') return;
+        if (!ready) return;
         if (path) {
           void this.store.openFile(path, at);
           if (at && !this.historyAutoOpened) {
@@ -1040,13 +1077,14 @@ export class ViewerPage {
     effect(() => {
       const phase = this.store.phase();
       const path = this.store.selectedPath();
+      const at = this.store.viewAt();
       untracked(() => {
-        if (phase === 'ready' && path) void this.store.loadHistory(path);
+        if (phase === 'ready' && path) void this.store.loadHistory(path, at);
       });
     });
 
     effect(() => {
-      const phase = this.store.phase();
+      const ready = this.ready();
       const diff = this.diffMode();
       const path = this.path() || null;
       const at = this.atParam();
@@ -1055,12 +1093,12 @@ export class ViewerPage {
         // `base` only applies to the changes view; clear it otherwise.
         const against = diff ? base : null;
         this.store.setCompareBase(against);
-        if (phase === 'ready' && diff && path && at) void this.store.loadDiff(path, at, against);
+        if (ready && diff && path && at) void this.store.loadDiff(path, at, against);
       });
     });
 
     effect(() => {
-      const wanted = this.store.phase() === 'ready' && this.blameOn();
+      const wanted = this.ready() && this.blameOn();
       const versions = this.versionsToBlame();
       // Depend on the loaded history: when more commits are paged in, lines
       // attributed to "older" (beyond the loaded pages) can finally be traced
@@ -1082,13 +1120,12 @@ export class ViewerPage {
     // selected file even when its gutter display is turned off — and re-fold
     // it (via re-blame) as more history is paged in.
     effect(() => {
-      const open = this.ownersOpen();
-      const phase = this.store.phase();
+      const wanted = this.ready() && this.ownersOpen();
       const path = this.path() || null;
       const at = this.atParam();
       void this.store.history();
       untracked(() => {
-        if (open && phase === 'ready' && path) void this.store.loadBlame(path, at);
+        if (wanted && path) void this.store.loadBlame(path, at);
       });
     });
 
@@ -1476,28 +1513,23 @@ export class ViewerPage {
       return;
     }
     const { baseSha, basePath } = diff;
-    const lookUp = async (): Promise<string> => {
-      await this.store.loadHistory(path);
-      const anchor = (await this.store.lastTouch(basePath, baseSha))?.sha ?? baseSha;
-      const listed = this.store.history().some((commit) => commit.sha === anchor);
-      const left = this.store.selectedPath() !== path;
-      if (basePath === path && !listed && !left) await this.store.loadMoreHistory(); // to step on from there
-      return anchor;
-    };
-    void this.step(lookUp, (anchor) => {
-      void this.router.navigate([], {
-        relativeTo: this.route,
-        queryParams: {
-          path: basePath,
-          at: anchor,
-          view: 'file',
-          blame: basePath === path ? '1' : null,
-          line: String(Math.max(1, target.oldStart)),
-          base: null,
-        },
-        queryParamsHandling: 'merge',
-      });
-    });
+    void this.step(
+      () => this.store.lastTouch(basePath, baseSha),
+      (anchor) => {
+        void this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: {
+            path: basePath,
+            at: anchor?.sha ?? baseSha,
+            view: 'file',
+            blame: basePath === path ? '1' : null,
+            line: String(Math.max(1, target.oldStart)),
+            base: null,
+          },
+          queryParamsHandling: 'merge',
+        });
+      },
+    );
   }
 
   /** Trace a new-side line range, anchored at the viewed commit. */
@@ -1715,19 +1747,28 @@ export class ViewerPage {
   /**
    * Takes a step that has to look something up first. The reader stays where they
    * are until that is there, and learns why when it cannot be had. A late answer
-   * must not take them away from where they have gone meanwhile.
+   * must not take them away from where they have gone meanwhile, or from where
+   * their next step leads.
    */
   private async step<T>(lookUp: () => Promise<T>, take: (found: T) => void): Promise<void> {
-    const url = this.router.url;
-    this.failedStep.set(null);
+    const step: OpenStep = { again: () => void this.step(lookUp, take) };
+    this.openStep.set(step);
+    let found: T;
     try {
-      const found = await lookUp();
-      if (this.router.url === url) take(found);
-    } catch (error) {
-      if (this.router.url !== url) return;
-      const reason = toRepoProviderError(error).message;
-      this.failedStep.set({ reason, again: () => void this.step(lookUp, take) });
+      found = await lookUp();
+    } catch (reason) {
+      const error = toRepoProviderError(reason);
+      if (this.openStep() === step) this.openStep.set({ ...step, error });
+      return;
     }
+    if (this.openStep() !== step) return;
+    this.openStep.set(null);
+    take(found);
+  }
+
+  /** Whether it can help to ask again: not for what does not exist. */
+  protected canRecover({ kind }: RepoProviderError): boolean {
+    return kind !== 'not-found' && kind !== 'invalid-ref';
   }
 
   /** Steps to the next-older commit, loading history pages on demand. */
@@ -1745,11 +1786,13 @@ export class ViewerPage {
 
   /** Steps to the next-newer commit, ending at the tip. */
   protected stepNewer(): void {
+    const path = this.store.selectedPath();
     const at = this.store.viewAt();
-    if (!at) return;
-    const idx = this.anchorIndex();
-    if (idx === -1) return;
-    this.goToCommit(idx === 0 ? null : this.store.history()[idx - 1].sha);
+    if (!path || !at) return;
+    void this.step(
+      () => this.store.newerCommit(path, at),
+      (newer) => this.goToCommit(newer?.sha ?? null),
+    );
   }
 
   /**
@@ -1820,7 +1863,7 @@ export class ViewerPage {
   protected onFileRetry(path: string): void {
     const at = this.store.viewAt();
     void this.store.openFile(path, at);
-    void this.store.loadHistory(path);
+    void this.store.loadHistory(path, at);
     if (this.blameOn() || this.ownersOpen()) void this.store.loadBlame(path, at);
   }
 

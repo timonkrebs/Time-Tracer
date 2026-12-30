@@ -808,6 +808,75 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it.each(['1', '0'])('finds a version beyond the first page, with blame=%s', async (blame) => {
+    const query = `path=PAGED.md&at=${pagedSha(30)}&view=file&blame=${blame}`;
+    await harness.navigateByUrl(`/r/acme/rocket?${query}`);
+
+    const viewed = () => harness.routeNativeElement!.querySelector('[aria-current]');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      if (blame === '1') expect(text).toContain('01.01.2020 Zoe');
+      expect(viewed()?.textContent).toContain('paged commit 30'); // in the History panel
+    });
+    clickButton('Newer');
+    await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(29)}`));
+  });
+
+  describe('a shortened commit id in the link', () => {
+    const link = (at: string) => `/r/acme/rocket?path=README.md&at=${at}&view=diff`;
+    const answer = (status: number, body: unknown) => {
+      const others = fetch as (url: string) => Promise<Response>;
+      vi.stubGlobal('fetch', async (url: string) =>
+        /\/commits\/[0-9a-f]{7}$/.test(new URL(url).pathname)
+          ? new Response(JSON.stringify(body), { status })
+          : others(url),
+      );
+    };
+
+    it.each(['at first', 'after another version'])('gives way to the full one %s', async (when) => {
+      localStorage.setItem('time-tracer.owners-open', '1');
+      if (when !== 'at first') {
+        await harness.navigateByUrl(link(OLD_SHA));
+        await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.01.2026 Grace'));
+      }
+      answer(200, NEW_COMMIT);
+      const asked: string[] = [];
+      hold((url) => /[/=]a1b2c3d\b/.test(url.href) && asked.push(url.pathname) < 0);
+      await harness.navigateByUrl(link(NEW_SHA.slice(0, 7).toUpperCase()));
+
+      await vi.waitFor(async () => {
+        const text = await textOnScreen();
+        expect(text).toContain('01.01.2026 Grace'); // blame on both sides of the changes
+        expect(text).toContain('01.06.2026 Ada');
+      });
+      expect(router.url).toBe(link(NEW_SHA));
+      expect(router.lastSuccessfulNavigation()?.extras.replaceUrl).toBe(true); // for "Back"
+      expect(asked).toEqual(['/repos/acme/rocket/commits/a1b2c3d']); // used for nothing else
+    });
+
+    it('that stands for no commit is called unknown', async () => {
+      answer(422, { message: 'No commit found for SHA: abcdef1' });
+      const release = hold((url) => url.pathname.endsWith('/abcdef1'));
+      await harness.navigateByUrl(link('abcdef1'));
+
+      const looking = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
+      await vi.waitFor(async () => {
+        const text = await textOnScreen();
+        expect(looking()).not.toBeNull();
+        expect(text).not.toContain('Select a file'); // the link names one
+      });
+      release();
+
+      const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar');
+      await vi.waitFor(async () => {
+        const text = await textOnScreen();
+        expect(notice()?.textContent).toContain('Commit abcdef1 was not found');
+        expect(text).toContain('Select a file');
+      });
+      expect(notice()!.querySelector('button')).toBeNull(); // trying again would not help
+    });
+  });
+
   it('steps between commits with the older/newer controls', async () => {
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}`);
     // The steppers need the loaded history to know their neighbours.
@@ -966,13 +1035,21 @@ describe('ViewerPage (integration)', () => {
     const release = hold((url) => url.searchParams.has('path'));
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${OLD_SHA}`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Viewing at'));
-    expect(await locked()).toEqual(['Older', 'Newer']); // the neighbours are not known yet
+    expect(await locked()).toEqual([]); // the neighbours are not known yet
 
     release();
     await vi.waitFor(async () => expect(await locked()).toEqual(['Older']));
+  });
 
-    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${RUN_SHA}`); // of other files
-    await vi.waitFor(async () => expect(await locked()).toEqual(['Older', 'Newer']));
+  it('steps from a commit that left the file alone', async () => {
+    const at = `/r/acme/rocket?path=README.md&view=file&at=${RUN_SHA}`;
+    await harness.navigateByUrl(at);
+    await vi.waitFor(() => clickButton('Older')); // the commit that made this version
+    await vi.waitFor(() => expect(router.url).toContain(`at=${NEW_SHA}`));
+
+    await harness.navigateByUrl(at);
+    clickButton('Newer');
+    await vi.waitFor(() => expect(router.url).not.toContain('at='));
   });
 
   it('locks the steppers of a file without a history', async () => {
@@ -1209,11 +1286,17 @@ describe('ViewerPage (integration)', () => {
     ['its owners, without blame', /blobs/, '&blame=0'],
     ['its history, without blame', /blobs|commits/, '&blame=0'],
     ['its history, in the changes view', /commits/, `&blame=0&view=diff&at=${NEW_SHA}`],
+    [
+      'its history back to the version, without blame',
+      /contents|commits/,
+      `&blame=0&view=file&at=${pagedSha(30)}`,
+    ],
   ])('loads a file again with what failed along with it: %s', async (what, failing, blame) => {
     if (what.includes('owners')) localStorage.setItem('time-tracer.owners-open', '1');
     if (what.includes('history')) localStorage.setItem('time-tracer.history-open', '1');
+    const paged = what.includes('back to the version');
     const answerAgain = refuse((url) => failing.test(url.pathname));
-    await harness.navigateByUrl(`/r/acme/rocket?path=README.md${blame}`);
+    await harness.navigateByUrl(`/r/acme/rocket?path=${paged ? 'PAGED' : 'README'}.md${blame}`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Try again'));
 
     answerAgain();
@@ -1221,7 +1304,7 @@ describe('ViewerPage (integration)', () => {
 
     await vi.waitFor(async () => {
       const text = await textOnScreen();
-      expect(text).toContain('# Rocket');
+      expect(text).toContain(paged ? 'paged commit 30' : '# Rocket');
       expect(text).toContain('Ada'); // in the blame gutter, the Owners or the history panel
       if (what.includes('history')) {
         expect(TestBed.inject(RepoStore).historyStatus()).toBe('ready');
@@ -1268,6 +1351,14 @@ describe('ViewerPage (integration)', () => {
         async () => {
           await open(`path=PAGED.md&at=${pagedSha(29)}&view=file&blame=0`, 'Load all');
           press('ArrowLeft');
+        },
+      ],
+      [
+        '"Newer" from a commit on the next page',
+        asksFor('page', '2'),
+        async () => {
+          await open(`path=PAGED.md&at=${pagedSha(30)}&view=file&blame=0`, 'L0');
+          press('ArrowRight');
         },
       ],
       [
@@ -1346,11 +1437,56 @@ describe('ViewerPage (integration)', () => {
     ];
 
     it.each(steps)('is taken once that is there: %s', async (_, needed, take) => {
+      const sign = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
       const release = hold(needed);
       await take();
       const before = router.url;
+      await textOnScreen();
+      expect(sign()).not.toBeNull();
+
       release();
       await vi.waitFor(() => expect(router.url).not.toBe(before));
+      await textOnScreen();
+      expect(sign()).toBeNull();
+    });
+
+    it('ends without a word where there turns out to be nothing older', async () => {
+      const sign = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
+      const release = hold(asksFor('page', '2'));
+      await open(`path=PAGED.md&at=${pagedSha(30)}&view=file&blame=0`, 'L0');
+      const before = router.url;
+      press('ArrowLeft');
+      await textOnScreen();
+      expect(sign()).not.toBeNull();
+
+      release();
+      await vi.waitFor(async () => {
+        await textOnScreen();
+        expect(sign()).toBeNull();
+      });
+      expect(router.url).toBe(before);
+    });
+
+    it('gives way to the next step', async () => {
+      const first = hold(asksFor('page', '2'));
+      const second = hold(asksFor('sha', pagedSha(30)));
+      await open(`path=PAGED.md&at=${pagedSha(29)}&view=diff&blame=0`, '◂ Before');
+      const before = router.url;
+      press('ArrowLeft');
+      clickButton('◂ Before');
+      first();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(router.url).toBe(before);
+
+      second();
+      await vi.waitFor(() => expect(router.url).toContain('view=file'));
+    });
+
+    it('does not wait for the list of commits when it leads "Before" a hunk', async () => {
+      hold(asksFor('sha', 'main'));
+      await open(`path=README.md&at=${NEW_SHA}&view=diff&blame=0`, '◂ Before');
+      clickButton('◂ Before');
+      await vi.waitFor(() => expect(router.url).toContain(`at=${OLD_SHA}`));
     });
 
     it.each(steps)('leaves the reader where they have gone: %s', async (_, needed, take) => {
@@ -1620,21 +1756,6 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('# Rocket v0');
       expect(text).toContain('01.01.2026 Grace'); // blame gutter of the parent version
     });
-  });
-
-  it('leaves the history of another file alone when "Before" finds its version late', async () => {
-    const release = hold((url) => url.searchParams.get('sha') === GAP_GHOST_SHA);
-    await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fgap.ts&at=${GAP_NEW_SHA}&view=diff`);
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('◂ Before'));
-
-    clickButton('◂ Before');
-    await harness.navigateByUrl('/r/acme/rocket?path=PAGED.md&blame=0');
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
-    release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(await textOnScreen()).toContain('Load all');
-    expect(router.url).toBe('/r/acme/rocket?path=PAGED.md&blame=0');
   });
 
   it('leaves the reader where they have gone while "Before" was looking', async () => {
@@ -2169,6 +2290,21 @@ describe('ViewerPage · local repository', () => {
       expect(text).toContain('hello again');
     });
     expect(TestBed.inject(Router).url).toBe('/local/demo?path=readme.md');
+  });
+
+  it('looks a shortened commit id up in the folder', async () => {
+    const [{ oid }] = await git.log({ fs, dir: '/' });
+    await harness.navigateByUrl(`/local/demo?path=readme.md&view=file&at=${oid.slice(0, 7)}`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('hello world'));
+    expect(TestBed.inject(Router).url).toContain(`at=${oid}`);
+
+    await harness.navigateByUrl('/local/demo?path=readme.md&view=file&at=abcdef1');
+    const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar');
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(notice()?.textContent).toContain('Commit abcdef1 was not found');
+    });
+    expect(notice()!.querySelector('button')).toBeNull();
   });
 
   it('offers to reconnect a folder after the page was reloaded', async () => {

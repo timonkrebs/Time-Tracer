@@ -718,6 +718,7 @@ export class LocalGitProvider implements GitProvider {
 
   /** A prime walk that has come across the commit `ref` names. */
   private async walkWith(fs: FsLike, ref: string): Promise<PrimedWalk> {
+    await Promise.allSettled(this.primeRuns.get(fs)?.values() ?? []); // one of them may
     for (const walk of this.primedRefs.get(fs)?.values() ?? []) {
       if (walk.commits.has(ref)) return walk;
     }
@@ -889,8 +890,17 @@ export class LocalGitProvider implements GitProvider {
     }
   }
 
+  /** Also takes a shortened id, as the hosts do. */
   async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
-    return mapCommit(await this.commitAt(this.fs(slug), sha));
+    const fs = this.fs(slug);
+    const oid = SHA_PATTERN.test(sha)
+      ? sha
+      : await this.read(
+          fs,
+          (git, repo) => git.expandOid({ ...repo, oid: sha }),
+          `Commit ${sha} was not found in this repository.`,
+        );
+    return mapCommit(await this.commitAt(fs, oid));
   }
 
   async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {

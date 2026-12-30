@@ -69,6 +69,11 @@ import { RecentRepos } from './recent-repos';
 
 const HISTORY_PAGE_SIZE = 30;
 /**
+ * How many commits of a file are searched unasked for the one that made the
+ * version on screen. On a host, every {@link HISTORY_PAGE_SIZE} of them take a request.
+ */
+const SEARCHED_COMMITS = 150;
+/**
  * Page size for the bulk analysis walks (co-change, survival), which page
  * with their own local counters. Every hosted provider accepts 100, so a
  * full-history walk spends a third of the round trips (and rate budget) the
@@ -1162,7 +1167,7 @@ export class RepoStore {
     const at = this._viewAt();
     if (!path || !at) return;
     void this.loadDiff(path, at, this._compareBase());
-    void this.loadHistory(path); // it may have failed along with it
+    void this.loadHistory(path, at); // it may have failed along with it
   }
 
   /**
@@ -1210,13 +1215,11 @@ export class RepoStore {
       // Re-walk until the blame has consumed all loaded history. More pages can
       // arrive while we compute (e.g. "Load all" paging in parallel); a
       // truncated result should pick them up instead of staying stale.
-      for (;;) {
-        const before = this.histories.of(path).pages;
+      let state: BlameState | undefined;
+      do {
         await this.runBlame(key, path, atRef);
-        const state = this._blames().get(key);
-        if (!state || state.status !== 'ready' || !state.truncated) break;
-        if (this.histories.of(path).pages <= before) break;
-      }
+        state = this._blames().get(key);
+      } while (state?.status === 'ready' && state.truncated && this.canExtendBlame(path, state));
     })().finally(() => {
       // A repository reload clears the map; never drop a newer run's entry.
       if (this.blameRuns.get(key) === run) this.blameRuns.delete(key);
@@ -1238,28 +1241,18 @@ export class RepoStore {
       this.setBlameState(key, { status, lines, truncated: false, processed: 0, message });
     };
 
-    const historyState = await this.histories.load(path);
+    let start: { history: PathHistory; place: number };
+    try {
+      start = await this.historyTo(path, at);
+    } catch (error) {
+      if (seq !== this.loadSeq) return;
+      const { kind, message } = toRepoProviderError(error);
+      fail(kind === 'not-found' ? 'unavailable' : 'error', message);
+      return;
+    }
     if (seq !== this.loadSeq) return;
-    if (historyState.pages === 0) {
-      fail('error', historyState.error ?? 'The file history could not be loaded.');
-      return;
-    }
-    const { commits: history, hasMore } = historyState;
-    if (history.length === 0) {
-      fail('unavailable', 'No commit history found for this file.');
-      return;
-    }
-    const start = await this.placeOfChange(path, at ?? this.ref() ?? history[0].sha, history);
-    if (seq !== this.loadSeq) return;
-    if (start.kind === 'error') {
-      fail('error', start.message);
-      return;
-    }
-    const anchor = start.place;
-    if (anchor === -1 && !hasMore) {
-      fail('unavailable', 'This version is not part of the history of the file.');
-      return;
-    }
+    const { history: historyState, place: anchor } = start;
+    const history = historyState.commits;
 
     const v0 = await this.ensureFile(path, at);
     if (seq !== this.loadSeq) return;
@@ -1479,29 +1472,75 @@ export class RepoStore {
   }
 
   /**
-   * The place in `history`, the loaded listing of `path`, of the commit that
-   * made the version the path has at `ref`; -1 when it is not (yet) listed. For
-   * a parent, `child` is the place of the commit that has the version from it.
+   * The history of `path`, loaded as far back as the version it has at `at` (null:
+   * the current one), and the place there of the commit that made this version.
+   * `goOn` is asked before each page after the first; the place is -1 when that
+   * ends the search. Rejects when something could not be loaded, and with
+   * `not-found` when the version is no part of the history.
+   */
+  private async historyTo(
+    path: string,
+    at: string | null,
+    goOn = (commits: readonly CommitInfo[]): boolean =>
+      this.hasLocalData() || commits.length < SEARCHED_COMMITS,
+  ): Promise<{ history: PathHistory; place: number }> {
+    let history = await this.histories.load(path);
+    const failure = (): RepoProviderError =>
+      new RepoProviderError(history.error ?? 'The file history could not be loaded.', 'unknown');
+    if (history.pages === 0) throw failure();
+    if (history.commits.length === 0) {
+      throw new RepoProviderError('No commit history found for this file.', 'not-found');
+    }
+
+    const maker = await this.makerOf(path, at ?? this.ref() ?? 'HEAD', history.commits);
+    const placeIn = (commits: readonly CommitInfo[]): number =>
+      commits.findIndex(({ sha }) => sha === maker);
+    const wanted = (commits: readonly CommitInfo[]): boolean =>
+      placeIn(commits) === -1 && goOn(commits);
+    if (maker !== null && history.hasMore && wanted(history.commits)) {
+      history = await this.histories.loadWhile(path, wanted);
+    }
+    const place = placeIn(history.commits);
+    if (place === -1 && history.error !== null) throw failure();
+    if (place === -1 && (maker === null || !history.hasMore)) {
+      const message = 'This version is not part of the history of the file.';
+      throw new RepoProviderError(message, 'not-found');
+    }
+    return { history, place };
+  }
+
+  /**
+   * The place in `history`, the loaded listing of `path`, of the commit that made
+   * the version a parent has, at `ref`; -1 when it is not (yet) listed. `child` is
+   * the place of the commit that has the version from that parent.
    */
   private async placeOfChange(
     path: string,
     ref: string,
     history: readonly CommitInfo[],
-    child = -1,
+    child: number,
   ): Promise<{ kind: 'place'; place: number } | { kind: 'error'; message: string }> {
-    const placeOf = (sha: string): number => history.findIndex((commit) => commit.sha === sha);
-    const listed = placeOf(ref);
-    const slug = this._slug();
-    if (listed !== -1 || !slug) return { kind: 'place', place: listed };
     try {
-      const commit = await this.versionCommit(slug, path, ref);
-      const place = commit ? placeOf(commit.sha) : -1;
+      const maker = await this.makerOf(path, ref, history);
+      const place = history.findIndex(({ sha }) => sha === maker);
       // A host that names a newer commit would send the walks in circles.
-      const trusted = place > child || !!this.registry.byId(slug.provider).lastChange;
+      const { lastChange } = this.registry.byId(this._slug()!.provider);
+      const trusted = maker === ref || place > child || lastChange !== undefined;
       return { kind: 'place', place: trusted ? place : -1 };
     } catch (error) {
       return { kind: 'error', message: toRepoProviderError(error).message };
     }
+  }
+
+  /** The id of the commit that made the version of `path` at `ref`: that one, if it is listed. */
+  private async makerOf(
+    path: string,
+    ref: string,
+    history: readonly CommitInfo[],
+  ): Promise<string | null> {
+    const slug = this._slug();
+    if (!slug || history.some(({ sha }) => sha === ref)) return ref;
+    return (await this.versionCommit(slug, path, ref))?.sha ?? null;
   }
 
   /**
@@ -1568,31 +1607,40 @@ export class RepoStore {
   }
 
   /**
-   * Loads the first page of the commit history of `path`, if need be: the commits
-   * reachable from the snapshot ref that touched the path. Like `git log -- <path>`,
-   * the listing does not follow renames, see {@link loadRenameCandidates}.
+   * Loads the commit history of `path`, if need be: the commits reachable from the
+   * snapshot ref that touched the path, in pages. The first one will do unless the
+   * version viewed at `at` is further back. Like `git log -- <path>`, the listing
+   * does not follow renames, see {@link loadRenameCandidates}.
    */
-  async loadHistory(path: string): Promise<void> {
+  async loadHistory(path: string, at: string | null = null): Promise<void> {
     if (!this._slug() || this._phase() !== 'ready') return;
-    await this.histories.load(path);
+    await this.historyTo(path, at).catch(() => {}); // whoever needs it says what is wrong
   }
 
   /**
    * The commit before the version of `path` at `at` (null: the current one) in the
-   * history of the path, whose next page is loaded if need be. Null when there is
-   * none; rejects when the page could not be loaded.
+   * history of the path, null when there is none. The pages up to there are loaded
+   * if need be, for as long as the file is open; rejects when that is not possible.
    */
   async olderCommit(path: string, at: string | null): Promise<CommitInfo | null> {
-    let history = await this.histories.load(path);
-    const place = history.commits.findIndex(({ sha }) => sha === at);
-    if (at !== null && place === -1 && history.pages > 0) return null;
-    const next = place + 1;
-    if (next === history.commits.length && history.hasMore) {
-      history = await this.histories.loadMore(path);
-    }
-    if (next < history.commits.length) return history.commits[next];
-    if (history.error !== null) throw new RepoProviderError(history.error, 'unknown');
-    return null;
+    const { history, place } =
+      at === null
+        ? { history: await this.histories.load(path), place: 0 }
+        : await this.historyTo(path, at, () => this._selectedPath() === path);
+    // A commit that left the file alone shows the version of the one before it.
+    const next = at !== null && history.commits[place]?.sha === at ? place + 1 : place;
+    const { commits, error } =
+      next === history.commits.length && history.hasMore
+        ? await this.histories.loadMore(path)
+        : history;
+    if (next >= commits.length && error !== null) throw new RepoProviderError(error, 'unknown');
+    return commits[next] ?? null;
+  }
+
+  /** The commit after that version, null when only the current one is newer. */
+  async newerCommit(path: string, at: string): Promise<CommitInfo | null> {
+    const { history, place } = await this.historyTo(path, at, () => this._selectedPath() === path);
+    return history.commits[place - 1] ?? null;
   }
 
   /** Loads the next page of the open file's history, or the one that failed last. */
@@ -1605,7 +1653,7 @@ export class RepoStore {
   async loadAllHistory(): Promise<void> {
     const path = this._selectedPath();
     if (path === null) return;
-    await this.histories.loadAll(path, () => this._selectedPath() === path);
+    await this.histories.loadWhile(path, () => this._selectedPath() === path);
   }
 
   /**
@@ -2007,24 +2055,15 @@ export class RepoStore {
       this._lineTrace.set({ ...this._lineTrace()!, status: 'error', message });
 
     const seq = this.loadSeq;
-    const place = ({ commits }: PathHistory): number =>
-      commits.findIndex((c) => c.sha === anchorSha);
-    let history = await this.histories.load(path);
-    if (seq !== this.loadSeq || run !== this.traceRun) return;
-    if (history.pages === 0) {
-      fail(history.error ?? 'The file history could not be loaded.');
+    const live = (): boolean => seq === this.loadSeq && run === this.traceRun;
+    let place: number;
+    try {
+      ({ place } = await this.historyTo(path, anchorSha, live));
+    } catch (error) {
+      if (live()) fail(toRepoProviderError(error).message);
       return;
     }
-    if (place(history) === -1 && history.status === 'loading-more') {
-      history = await this.histories.loadMore(path); // the page that is on its way
-      if (seq !== this.loadSeq || run !== this.traceRun) return;
-    }
-    const anchor = place(history);
-    if (anchor === -1) {
-      fail('This version is not part of the loaded history of the file.');
-      return;
-    }
-    await this.walkLineTrace(run, path, anchor, range);
+    if (live()) await this.walkLineTrace(run, path, place, range);
   }
 
   /** Continues a trace that paused at the end of the loaded history pages. */
@@ -3770,6 +3809,12 @@ export class RepoStore {
       }
       throw error;
     }
+  }
+
+  /** The full id of the commit that a shortened one stands for. Rejects when there is none. */
+  async fullSha(sha: string): Promise<string> {
+    const slug = this._slug();
+    return slug ? (await this.resolveCommit(slug, sha)).sha : sha;
   }
 
   /** Commit metadata by sha, served from cache when already seen. */
