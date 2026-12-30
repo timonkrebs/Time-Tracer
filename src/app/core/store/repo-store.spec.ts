@@ -3415,12 +3415,35 @@ describe('RepoStore', () => {
     await expect(store.fullSha('fffffff')).rejects.toThrow('no such');
   });
 
-  it('knows the full id of a commit that is listed without its parents', async () => {
+  it('asks for a commit once, whether it is there or not', async () => {
     await store.loadRepo(slug);
-    provider.listCommitsResult = () => Promise.resolve([commit('c1')]); // as Azure DevOps does
-    await store.loadHistory('README.md');
-    expect(await store.fullSha('c1')).toBe('c1');
-    expect(provider.getCommitCalls).toEqual([]);
+    const answer = deferred<CommitInfo>();
+    provider.commitResult = () => answer.promise;
+    const both = [store.fullSha('c1'), store.loadDiff('README.md', 'c1')];
+    answer.resolve(commit('c1')); // the first commit: it has no parents to wait for
+    await Promise.all(both);
+    await store.loadDiff('docs/guide.md', 'c1');
+    expect(provider.getCommitCalls).toEqual(['c1']);
+
+    const kinds = { f1: 'not-found', f2: 'invalid-ref' } as const;
+    provider.commitResult = (sha) =>
+      Promise.reject(new RepoProviderError('no such', kinds[sha as keyof typeof kinds]));
+    for (const sha of ['f1', 'f1', 'f2', 'f2']) {
+      await expect(store.fullSha(sha)).rejects.toThrow('no such');
+    }
+    expect(provider.getCommitCalls).toEqual(['c1', 'f1', 'f2']);
+
+    await store.loadRepo(slug, undefined, { force: true }); // it may have come since
+    await expect(store.fullSha('f1')).rejects.toThrow('no such');
+    expect(provider.getCommitCalls).toEqual(['c1', 'f1', 'f2', 'f1']);
+  });
+
+  it('asks for a commit again when that has failed', async () => {
+    await store.loadRepo(slug);
+    provider.commitResult = () => Promise.reject(new RepoProviderError('offline', 'network'));
+    await expect(store.fullSha('c1c1')).rejects.toThrow('offline');
+    provider.commitResult = (sha) => Promise.resolve(commit(sha));
+    expect(await store.fullSha('c1c1')).toBe('c1c1');
   });
 
   describe('lastTouch', () => {

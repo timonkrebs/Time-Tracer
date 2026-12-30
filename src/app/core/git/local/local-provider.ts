@@ -278,13 +278,13 @@ export class LocalGitProvider implements GitProvider {
    * call is repeated once with nothing remembered about the object files, and its
    * error only stands while the folder itself can be read.
    *
-   * `notFound` is what to say when the caller has asked for something by name that
+   * `notFound` tells what to say when the caller has asked for something by name that
    * does not exist. Any other missing object is a hole in the clone.
    */
   private async read<T>(
     fs: FsLike,
     call: (git: GitApi, repo: GitRepo) => Promise<T>,
-    notFound?: string,
+    notFound?: () => string | Promise<string>,
   ): Promise<T> {
     const git = await loadGit();
     await this.giveTurn(fs);
@@ -295,7 +295,7 @@ export class LocalGitProvider implements GitProvider {
       } catch (error) {
         await this.checkFolder(fs);
         const { name } = error as Error;
-        if (repeated || name === 'ObjectTypeError') throw gitError(error, notFound);
+        if (repeated || name === 'ObjectTypeError') throw gitError(error, await notFound?.());
         fs.refresh?.();
         // A pack index that could not be read stays in the cache as a failure. A sound
         // cache is kept, or else every pack would have to be loaded again.
@@ -308,7 +308,7 @@ export class LocalGitProvider implements GitProvider {
   private async readRefs<T>(
     fs: FsLike,
     call: (git: GitApi, repo: GitRepo) => Promise<T>,
-    notFound?: string,
+    notFound?: () => string,
   ): Promise<T> {
     const answer = await this.read(fs, call, notFound);
     await this.checkFolder(fs);
@@ -338,7 +338,7 @@ export class LocalGitProvider implements GitProvider {
       oid = this.readRefs(
         fs,
         (git, repo) => git.resolveRef({ ...repo, ref }),
-        `Ref "${ref}" was not found in this repository.`,
+        () => `Ref "${ref}" was not found in this repository.`,
       );
       refs.set(ref, oid);
       oid.catch(() => refs.delete(ref));
@@ -351,8 +351,38 @@ export class LocalGitProvider implements GitProvider {
     return this.read(
       fs,
       (git, repo) => git.readCommit({ ...repo, oid }),
-      `Commit ${oid.slice(0, 7)} was not found in this repository.`,
+      () => this.noCommit(fs, oid),
     );
+  }
+
+  /** The full id of the commit whose id begins with `short`. That of a file can do so, too. */
+  private async expand(fs: FsLike, short: string): Promise<string> {
+    const ids = await this.read(
+      fs,
+      async (git, repo) => {
+        try {
+          return [await git.expandOid({ ...repo, oid: short })];
+        } catch (error) {
+          const matches = (error as { data?: { matches?: string[] } }).data?.matches;
+          if (!matches) throw error;
+          const objects = matches.map((oid) => git.readObject({ ...repo, oid }));
+          const isCommit = (await Promise.all(objects)).map(({ type }) => type === 'commit');
+          return matches.filter((_, i) => isCommit[i]);
+        }
+      },
+      () => this.noCommit(fs, short),
+    );
+    if (ids.length === 1) return ids[0];
+    const problem = `More than one object in this repository has an id that begins with ${short}.`;
+    throw new RepoProviderError(problem, 'invalid-ref');
+  }
+
+  /** What to say of a commit that is not there: a shallow clone was made without many. */
+  private async noCommit(fs: FsLike, sha: string): Promise<string> {
+    const commit = `Commit ${sha.slice(0, 7)}`;
+    return (await this.oldestCloned(fs)).size === 0
+      ? `${commit} was not found in this repository.`
+      : `${commit} is not part of this shallow clone. "git fetch --unshallow" brings in the whole history.`;
   }
 
   /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
@@ -501,8 +531,7 @@ export class LocalGitProvider implements GitProvider {
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
     const fs = this.fs(slug);
-    const at = await this.commitIfCloned(fs, ref);
-    if (!at) throw new RepoProviderError(notCloned(ref), 'invalid-ref');
+    const at = await this.commitAt(fs, ref);
     const gate = new Semaphore(TREE_WALK_CONCURRENCY);
     const entries = await this.withSizes(fs, await this.walkTree(fs, at.commit.tree, '', gate));
     await this.checkFolder(fs); // a size that could not be read looks like a deleted file
@@ -593,7 +622,7 @@ export class LocalGitProvider implements GitProvider {
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
     const fs = this.fs(slug);
     const at = await this.commitIfCloned(fs, ref);
-    if (!at) throw new RepoProviderError(notCloned(ref), 'not-found');
+    if (!at) throw new RepoProviderError(await this.noCommit(fs, ref), 'not-found');
     const oid = await this.blobAt(fs, at.commit.tree, path);
     if (!oid) {
       throw new RepoProviderError(
@@ -894,16 +923,8 @@ export class LocalGitProvider implements GitProvider {
   /** Also takes a shortened id, as the hosts do. */
   async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
     const fs = this.fs(slug);
-    const oid = SHA_PATTERN.test(sha)
-      ? sha
-      : await this.read(
-          fs,
-          (git, repo) => git.expandOid({ ...repo, oid: sha }),
-          `Commit ${sha} was not found in this repository.`,
-        );
-    const commit = await this.commitIfCloned(fs, oid);
-    if (!commit) throw new RepoProviderError(notCloned(oid), 'invalid-ref');
-    return mapCommit(commit);
+    const oid = SHA_PATTERN.test(sha) ? sha : await this.expand(fs, sha);
+    return mapCommit(await this.commitAt(fs, oid));
   }
 
   async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
@@ -946,19 +967,18 @@ export class LocalGitProvider implements GitProvider {
 /** Why git cannot give an answer, when the folder itself is fine (see `read`). */
 function gitError(error: unknown, notFound?: string): RepoProviderError {
   const { name, message, data } = error as Error & { data?: { what?: string; message?: string } };
+  // What is there under that name can also be something else, say, a file.
+  if (notFound && (name === 'NotFoundError' || name === 'ObjectTypeError')) {
+    return new RepoProviderError(notFound, 'invalid-ref');
+  }
   if (name !== 'NotFoundError') {
     const reason = data?.message ?? message; // without the library's call for a bug report
     return new RepoProviderError(`This repository could not be read: ${reason}`, 'unknown');
   }
-  if (notFound) return new RepoProviderError(notFound, 'invalid-ref');
   return new RepoProviderError(
     `The git object ${data?.what?.slice(0, 7)} is missing in this folder. A partial clone (git clone --filter) leaves objects out; "git fetch --refetch --no-filter" completes it.`,
     'unknown',
   );
-}
-
-function notCloned(sha: string): string {
-  return `Commit ${sha.slice(0, 7)} is not part of this shallow clone. "git fetch --unshallow" brings in the whole history.`;
 }
 
 /** Those of `commits` that `start` has in its history, itself included. */

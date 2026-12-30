@@ -592,6 +592,30 @@ describe('LocalGitProvider', () => {
     });
   });
 
+  it('takes a shortened id for the commit, though a file can have such an id, too', async () => {
+    const short = c2.slice(0, 2);
+    const alike = async (id: (text: string) => Promise<string>): Promise<string> => {
+      for (let i = 0; ; i++) if ((await id(`${i}`)).startsWith(short)) return `${i}`;
+    };
+    const text = await alike(async (object) => (await git.hashBlob({ object })).oid);
+    const file = await git.writeBlob({ fs, dir: '/', blob: new TextEncoder().encode(text) });
+    expect((await provider.getCommit(slug, short)).sha).toBe(c2);
+    for (const id of [file, file.slice(0, 7)]) {
+      await expect(provider.getCommit(slug, id)).rejects.toMatchObject({
+        kind: 'invalid-ref',
+        message: `Commit ${file.slice(0, 7)} was not found in this repository.`,
+      });
+    }
+
+    const commit = (message: string, dryRun = true): Promise<string> =>
+      git.commit({ fs, dir: '/', message, author, noUpdateBranch: true, dryRun });
+    await commit(await alike(commit), false);
+    await expect(provider.getCommit(slug, short)).rejects.toMatchObject({
+      kind: 'invalid-ref',
+      message: `More than one object in this repository has an id that begins with ${short}.`,
+    });
+  });
+
   it("writes author times in the author's own offset, keeping the instant", () => {
     // isomorphic-git reports +0200 as -120 (like Date#getTimezoneOffset).
     expect(authorTime(1_700_000_000, -120)).toBe('2023-11-15T00:13:20+02:00');
@@ -971,7 +995,11 @@ describe('LocalGitProvider', () => {
       });
       const error = { kind: 'invalid-ref', message };
       await expect(provider.getTree(slug, c1)).rejects.toMatchObject(error);
-      await expect(provider.getCommit(slug, c1)).rejects.toMatchObject(error);
+      // Nobody can tell what else was left out.
+      for (const id of [c1, c1.slice(0, 7), 'deadbeef'.repeat(5), 'abcdef1']) {
+        await expect(provider.getCommit(slug, id)).rejects.toMatchObject(error);
+      }
+      await expect(provider.getTree(slug, 'gone')).rejects.toThrow('not found in this repository');
     });
 
     it('goes on where the parent is there all the same, by way of another branch', async () => {
@@ -989,12 +1017,9 @@ describe('LocalGitProvider', () => {
       await fs.promises.writeFile('/.git/shallow', `${c1}\n`);
       await fs.promises.unlink(looseFile(c2));
 
-      const message = `Commit ${c2.slice(0, 7)} was not found in this repository.`;
-      await expect(provider.getCommitFiles(slug, c3)).rejects.toThrow(message);
-      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).rejects.toMatchObject({
-        kind: 'invalid-ref',
-        message,
-      });
+      const error = { kind: 'invalid-ref', message: expect.stringContaining(c2.slice(0, 7)) };
+      await expect(provider.getCommitFiles(slug, c3)).rejects.toMatchObject(error);
+      await expect(provider.getFileAtRef(slug, 'hello.txt', c2)).rejects.toMatchObject(error);
     });
   });
 });

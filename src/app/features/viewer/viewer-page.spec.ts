@@ -922,6 +922,8 @@ describe('ViewerPage (integration)', () => {
       await harness.navigateByUrl(link('a1b2c3d'));
       await noticed('failed with status 500');
       expect(await textOnScreen()).not.toContain('Current version'); // of the other file
+      const loading = harness.routeNativeElement!.querySelector('[aria-label="Loading file"]');
+      expect(loading).toBeNull(); // rather than bars for good
 
       await harness.navigateByUrl(`${link('a1b2c3d')}&blame=0`);
       await noticed('failed with status 500');
@@ -939,6 +941,51 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('Go!');
       expect(text).toContain('docs: update readme'); // the history
     });
+  });
+
+  it.each(['ArrowLeft', 'ArrowRight'])('says so after a step taken too early: %s', async (key) => {
+    const unknown = 'ab'.repeat(20);
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.includes(`sha=${unknown}`) ? new Response('{}', { status: 404 }) : answer(url),
+    );
+    const release = hold((url) => url.pathname.endsWith('/README.md')); // its content
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${unknown}&view=file`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Viewing at'));
+    press(key);
+    release();
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('was not found in this repository. Showing the newest');
+      expect(text).toContain('Go!');
+      expect(harness.routeNativeElement!.querySelector('[role="alert"]')).toBeNull();
+    });
+  });
+
+  it('leaves the reason for a step in place at a commit without the file', async () => {
+    const answer = fetch as (url: string) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.includes(`sha=${OLD_SHA}&path=src%2Fengine.ts`) ? new Response('[]') : answer(url),
+    );
+    const asked: string[] = [];
+    hold((url) => url.pathname.includes('/commits/') && asked.push(url.pathname) < 0);
+    await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fengine.ts&at=${OLD_SHA}&view=file`);
+    await vi.waitFor(async () => {
+      expect(await textOnScreen()).toContain('does not exist at');
+      expect(asked).toHaveLength(1); // for the commit, which is there
+    });
+    const lookUp = vi.spyOn(TestBed.inject(RepoStore), 'fullSha');
+    press('ArrowLeft');
+    const alert = () => harness.routeNativeElement!.querySelector('[role="alert"]');
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(async () => {
+        await textOnScreen();
+        expect(alert()?.textContent).toContain('not part of the history');
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(alert()!.querySelector('button')).toBeNull(); // trying again would not help
+    expect(lookUp).not.toHaveBeenCalled();
   });
 
   it('keeps to the commit in the link when it is only the file that is missing', async () => {

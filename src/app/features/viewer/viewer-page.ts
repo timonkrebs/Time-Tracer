@@ -1014,6 +1014,12 @@ export class ViewerPage {
     return null;
   });
 
+  /** Whether the latest step has failed for good. */
+  private readonly stepInVain = computed(() => {
+    const error = this.openStep()?.error;
+    return error !== undefined && !this.canRecover(error);
+  });
+
   /** Whether a step has found that nothing is older than the version on screen. */
   private readonly atFirst = linkedSignal(() => {
     this.router.lastSuccessfulNavigation();
@@ -1083,9 +1089,11 @@ export class ViewerPage {
       const at = this.atParam();
       const file = this.store.selectedFile();
       const missing = file?.status === 'error' && !this.canRecover(file);
-      const doubtful = this.store.phase() === 'ready' && (this.atShortened() || missing);
+      const unsure = this.atShortened() || (missing && !this.store.viewAtCommit());
+      const doubtful = this.store.phase() === 'ready' && unsure;
+      const inVain = this.stepInVain(); // it may have been taken from that very commit
       untracked(() => {
-        if (at && doubtful && !this.openStep()) this.lookUpAt(at);
+        if (at && doubtful && (inVain || !this.openStep())) this.lookUpAt(at);
       });
     });
 

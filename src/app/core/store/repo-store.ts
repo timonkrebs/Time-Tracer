@@ -638,6 +638,9 @@ export class RepoStore {
   private readonly commitFilesCache = new Map<string, Promise<readonly CommitFileChange[]>>();
   /** Results of {@link lastTouch} by {@link fileKey}. */
   private readonly versionCommits = new Map<string, Promise<CommitInfo | null>>();
+
+  /** What {@link resolveCommit} has asked for, also what turned out not to exist. */
+  private readonly commitLookups = new Map<string, Promise<CommitInfo>>();
   /**
    * Where the file last left each path for (null: deleted), out of the file
    * lists that the Insights walks have read.
@@ -932,6 +935,7 @@ export class RepoStore {
     this.blameReach.clear();
     this.commitFilesCache.clear();
     this.versionCommits.clear();
+    this.commitLookups.clear();
     this.departures.clear();
     this.generatedPaths.clear();
     this.inflight.clear();
@@ -3915,21 +3919,29 @@ export class RepoStore {
   /** The full id of the commit with this, perhaps shortened, id. Rejects when there is none. */
   async fullSha(sha: string): Promise<string> {
     const slug = this._slug();
-    if (!slug || this._commitsBySha().has(sha)) return sha;
-    return (await this.resolveCommit(slug, sha)).sha;
+    return slug ? (await this.resolveCommit(slug, sha)).sha : sha;
   }
 
   /** Commit metadata by sha, served from cache when already seen. */
-  private async resolveCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  private resolveCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
     const cached = this._commitsBySha().get(sha);
     // Some providers (Azure DevOps) omit parents in commit lists; an entry
     // without parents could be a root commit or just unfilled — fetch the
     // full commit once to disambiguate.
-    if (cached && cached.parentShas.length > 0) return cached;
-    const seq = this.loadSeq;
-    const commit = await this.ask(slug, (provider) => provider.getCommit(slug, sha));
-    if (seq === this.loadSeq) this.cacheCommits([commit]);
-    return commit;
+    if (cached && cached.parentShas.length > 0) return Promise.resolve(cached);
+    const asked = this.commitLookups.get(sha);
+    if (asked) return asked;
+    const found = this.ask(slug, (provider) => provider.getCommit(slug, sha));
+    this.commitLookups.set(sha, found);
+    found.then(
+      (commit) => this.commitLookups.get(sha) === found && this.cacheCommits([commit]),
+      (error) => {
+        const { kind } = toRepoProviderError(error);
+        const isUnknown = kind === 'not-found' || kind === 'invalid-ref';
+        if (!isUnknown) this.commitLookups.delete(sha); // to be asked for again
+      },
+    );
+    return found;
   }
 
   private cacheCommits(commits: readonly CommitInfo[]): void {
