@@ -1097,7 +1097,7 @@ export class RepoStore {
       let baseState: FileState | null;
       [currentState, baseState] = await Promise.all([
         this.ensureFile(path, at),
-        baseSha ? this.ensureFile(baseFetchPath, baseSha) : Promise.resolve(null),
+        baseSha ? this.pastFile(baseFetchPath, baseSha) : Promise.resolve(null),
       ]);
       if (seq !== this.loadSeq) return;
 
@@ -1388,7 +1388,7 @@ export class RepoStore {
         return;
       }
 
-      const olderState = await this.ensureFile(path, older.sha);
+      const olderState = await this.pastFile(path, older.sha);
       if (!live()) return;
       if (olderState.status === 'error' && olderState.kind === 'not-found') {
         // The file is absent at `older` — it was deleted there and re-added
@@ -1508,7 +1508,7 @@ export class RepoStore {
 
       const parents: { sha: string; lines: readonly string[] }[] = [];
       let unread = false;
-      for (const parentSha of commit.parentShas) {
+      for (const parentSha of this.versionsBefore(history, place)) {
         const version = await this.versionText(path, parentSha);
         if (!live()) return;
         if (version.kind === 'error') return blame.fail(version.message);
@@ -1550,6 +1550,18 @@ export class RepoStore {
       }
     }
     blame.publish('ready', truncated, message);
+  }
+
+  /**
+   * Where to find what `history[place]` has changed as it was before: at its parents.
+   * Up to its first merge, though, a host's listing is a single chain (see
+   * {@link needsParentWalk}). There, the next commit has the same version, is known to
+   * have made it, and has often been read before the merge was loaded.
+   */
+  private versionsBefore(history: readonly CommitInfo[], place: number): readonly string[] {
+    const isHost = this._slug()?.provider !== 'local';
+    const isChain = isHost && !history.slice(0, place + 1).some(isMerge);
+    return isChain ? [history[place + 1].sha] : history[place].parentShas;
   }
 
   /**
@@ -1676,7 +1688,7 @@ export class RepoStore {
     | { kind: 'absent' | 'binary' | 'too-large' }
     | { kind: 'error'; message: string }
   > {
-    const state = await this.ensureFile(path, ref);
+    const state = await this.pastFile(path, ref);
     if (state.status === 'ready') {
       const { file } = state;
       return file.kind === 'text' ? { kind: 'text', text: file.text } : { kind: file.kind };
@@ -3298,7 +3310,7 @@ export class RepoStore {
         newerLines = splitLines(newerFile.file.text);
       }
 
-      const olderFile = await this.ensureFile(path, older.sha);
+      const olderFile = await this.pastFile(path, older.sha);
       if (!live()) return;
       if (olderFile.status === 'error' && olderFile.kind === 'not-found') {
         // The file is absent at `older` (deleted there and re-added since), so
@@ -3420,7 +3432,7 @@ export class RepoStore {
       let follow: { sha: string; text: string; range: LineRange } | null = null;
       let changed = true;
       let unread = false;
-      for (const parentSha of commit.parentShas) {
+      for (const parentSha of this.versionsBefore(history, i)) {
         const version = await this.versionText(path, parentSha);
         if (!live()) return;
         if (version.kind === 'error') return versionError(version.message);
@@ -3852,6 +3864,13 @@ export class RepoStore {
     return promise;
   }
 
+  /** {@link ensureFile} for a walk through the past: what a commit has not got, it never will. */
+  private pastFile(path: string, sha: string): Promise<FileState> {
+    const known = this._files().get(fileKey(path, sha));
+    const isAbsent = known?.status === 'error' && known.kind === 'not-found';
+    return isAbsent ? Promise.resolve(known) : this.ensureFile(path, sha);
+  }
+
   private async fetchFile(path: string, at: string | null, key: string): Promise<FileState> {
     const slug = this._slug();
     if (!slug) {
@@ -4096,7 +4115,11 @@ function notInHistory(): RepoProviderError {
  * DevOps) cannot be followed and keep the pairwise walk.
  */
 function needsParentWalk(slug: RepoSlug, history: readonly CommitInfo[]): boolean {
-  return slug.provider === 'local' || history.some((commit) => commit.parentShas.length > 1);
+  return slug.provider === 'local' || history.some(isMerge);
+}
+
+function isMerge(commit: CommitInfo): boolean {
+  return commit.parentShas.length > 1;
 }
 
 /**

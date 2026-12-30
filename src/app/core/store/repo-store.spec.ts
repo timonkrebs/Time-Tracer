@@ -214,7 +214,8 @@ class FilePast {
     provider.fileResult = (entry) => file(entry.path, tip);
     provider.fileAtRefResult = file;
     const shaOf = (ref?: string): string => (!ref || ref === 'main' ? tip : ref);
-    provider.listCommitsResult = ({ ref }) => Promise.resolve(this.simplified(shaOf(ref)));
+    provider.listCommitsResult = ({ ref, page = 1, perPage = 30 }) =>
+      Promise.resolve(this.simplified(shaOf(ref)).slice((page - 1) * perPage, page * perPage));
     if (!local) return;
     provider.id = 'local';
     provider.listCommitsResult = () =>
@@ -222,6 +223,36 @@ class FilePast {
     provider.lastChange = (_slug, _path, ref) => Promise.resolve(this.maker(shaOf(ref)));
   }
 }
+
+/**
+ * Two pull requests branch off b0 and both edit the file: b1 inserts P1, b2 inserts P2.
+ * m1 merges b1 (the file is b1's, so the listing skips m1); m2 merges b2 and is listed
+ * because it differs from both parents. Date order interleaves the branches:
+ * [m2, b2, b1, b0].
+ */
+const merged: readonly (readonly [CommitInfo, string])[] = [
+  [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
+  [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
+  [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
+  [commit('b1', ['b0']), 'A\nP1\nB\nC\n'],
+  [commit('b0'), 'A\nB\nC\n'],
+];
+
+/**
+ * Since then, c39 to c0 have each put a line on top, on a single branch. Right before
+ * each of them is another commit, x39 to x0, which left the file alone.
+ */
+const longSinceMerged = new FilePast([
+  ...Array.from({ length: 40 }, (_, i) => i).flatMap((i): [CommitInfo, string][] => {
+    const text = (from: number): string =>
+      Array.from({ length: 40 - from }, (_, k) => `line of c${from + k}\n`).join('') + merged[0][1];
+    return [
+      [commit(`c${i}`, [`x${i}`]), text(i)],
+      [commit(`x${i}`, [i < 39 ? `c${i + 1}` : 'm2']), text(i + 1)],
+    ];
+  }),
+  ...merged,
+]);
 
 /** Has the versions at `shas` be too large to be read. */
 function tooLarge(provider: FakeProvider, ...shas: string[]): void {
@@ -2050,6 +2081,42 @@ describe('RepoStore', () => {
       expect(provider.fileAtRefCalls).toEqual([{ path: 'README.md', ref: 'c2' }]);
       // It only made sure that the repository itself can still be seen.
       expect(provider.metadataCalls).toBe(2);
+
+      // Nobody else asks for the gap again.
+      await store.openFile('README.md', 'c3');
+      await store.loadBlame('README.md', 'c3');
+      await store.startLineTrace('README.md', 'c3', { start: 1, end: 1 });
+      expect(ownerShas()).toEqual(['c3', 'c3']);
+      expect(store.lineTrace()?.origin?.sha).toBe('c3');
+      expect(provider.fileAtRefCalls.map(({ ref }) => ref)).toEqual(['c2', 'c3']);
+    });
+
+    it('asks only once for a version that is not there', async () => {
+      new FilePast([
+        [commit('m', ['b2', 's2']), 'A\nB\nC\n'],
+        [commit('s2', ['b0']), 'A\nC\n'],
+        [commit('b2', ['b0']), 'A\nB\n'],
+        [commit('b0'), 'A\n'],
+      ]).serve(provider, 'm');
+      const { listCommitsResult, fileAtRefResult } = provider;
+      // b0 has added the file to a repository that was there before.
+      provider.listCommitsResult = async (options) =>
+        (await listCommitsResult(options)).map((c) => (c.sha === 'b0' ? commit('b0', ['old']) : c));
+      const gone = new RepoProviderError('"README.md" does not exist at old.', 'not-found');
+      provider.fileAtRefResult = (path, ref) =>
+        ref === 'old' ? Promise.reject(gone) : fileAtRefResult(path, ref);
+
+      for (const at of [null, 's2', 'b0']) {
+        await store.openFile('README.md', at);
+        await store.loadBlame('README.md', at);
+        expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: false });
+      }
+      await store.loadDiff('README.md', 'b0');
+      const asked = (): number => provider.fileAtRefCalls.filter(({ ref }) => ref === 'old').length;
+      expect(asked()).toBe(1);
+
+      await store.openFile('README.md', 'old'); // the reader may insist
+      expect(asked()).toBe(2);
     });
 
     it('fails when the host hides the repository instead of taking that for the beginning', async () => {
@@ -2122,17 +2189,7 @@ describe('RepoStore', () => {
     });
 
     describe('with parallel branches', () => {
-      // Two pull requests branch off b0 and both edit the file: b1 inserts P1,
-      // b2 inserts P2. m1 merges b1 (the file is b1's, so the listing skips
-      // m1); m2 merges b2 and is listed because it differs from both parents.
-      // Date order interleaves the branches: [m2, b2, b1, b0].
-      const past = new FilePast([
-        [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
-        [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
-        [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
-        [commit('b1', ['b0']), 'A\nP1\nB\nC\n'],
-        [commit('b0'), 'A\nB\nC\n'],
-      ]);
+      const past = new FilePast(merged);
       // Both branches made the change P: b1 first, and s1, which is newer. On
       // main, u1 left the file alone before b2 added Q; s2 added R.
       const twins = new FilePast([
@@ -2214,6 +2271,24 @@ describe('RepoStore', () => {
 
         // The next commit in the listing with u1's content is s1, but u1 has it from b1.
         expect(ownerShas()).toEqual(['b1', 'b0', 'b2', 'b0', 's2']);
+      });
+
+      it('reads nothing again when it finds a merge further back', async () => {
+        longSinceMerged.serve(provider, 'c0');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        const read = provider.fileAtRefCalls.length;
+        const asked = provider.listCommitsCalls.length;
+        expect(read).toBe(29);
+
+        await store.blameFurther('README.md', null, () => true);
+        await store.loadBlame('README.md');
+        const lines = Array.from({ length: 40 }, (_, i) => `c${i}`);
+        expect(ownerShas()).toEqual([...lines, 'b0', 'b1', 'b0', 'b2', 'b0']);
+        const since = provider.fileAtRefCalls.slice(read).map(({ ref }) => ref);
+        expect(since).toEqual([...lines.slice(30), 'm2', 'm1', 'b2', 'b0']);
+        const lookUps = provider.listCommitsCalls.slice(asked).map(({ ref }) => ref);
+        expect(lookUps).toEqual(['main', 'm1']); // the next page, and who made what m1 has
       });
 
       it('begins a local blame at the commit that made the current version', async () => {
@@ -2914,16 +2989,6 @@ describe('RepoStore', () => {
     });
 
     describe('with parallel branches', () => {
-      // Same shape as the blame case: b1 and b2 branch off b0, m1 (unlisted)
-      // merges b1, m2 merges b2; the listing interleaves them by date.
-      const merged: ConstructorParameters<typeof FilePast>[0] = [
-        [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
-        [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
-        [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
-        [commit('b1', ['b0']), 'A\nP1\nB\nC\n'],
-        [commit('b0'), 'A\nB\nC\n'],
-      ];
-
       beforeEach(() => new FilePast(merged).serve(provider, 'm2'));
 
       it.each([
@@ -2950,11 +3015,7 @@ describe('RepoStore', () => {
           ]),
           ...merged,
         ]).serve(provider, 'n1');
-        const { listCommitsResult, fileAtRefResult } = provider;
-        provider.listCommitsResult = async (options) => {
-          const from = ((options.page ?? 1) - 1) * 30;
-          return (await listCommitsResult(options)).slice(from, from + 30);
-        };
+        const { fileAtRefResult } = provider;
         provider.fileAtRefResult = async (path, ref) => {
           if (ref === 'n9') await store.loadAllHistory();
           return fileAtRefResult(path, ref);
@@ -2966,6 +3027,22 @@ describe('RepoStore', () => {
         expect(store.history()).toHaveLength(34);
         expect(traceShas()).toEqual(['b1']);
         expect(store.lineTrace()?.origin).toEqual({ sha: 'b1', range: { start: 2, end: 2 } });
+      });
+
+      it('reads no version and no commit twice on the way to them', async () => {
+        longSinceMerged.serve(provider, 'c0');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md'); // c1 to c29
+        await store.loadAllHistory();
+        const read = provider.fileAtRefCalls.length;
+        const asked = provider.listCommitsCalls.length;
+        await store.startLineTrace('README.md', 'c0', { start: 42, end: 42 }); // P1
+
+        expect(traceShas()).toEqual(['b1']);
+        const since = provider.fileAtRefCalls.slice(read).map(({ ref }) => ref);
+        const lines = Array.from({ length: 10 }, (_, i) => `c${30 + i}`);
+        expect(since).toEqual(['c0', ...lines, 'm2', 'm1', 'b0']);
+        expect(provider.listCommitsCalls.slice(asked).map(({ ref }) => ref)).toEqual(['m1']);
       });
 
       it('follows a line from the first-parent side back to its own commit', async () => {
