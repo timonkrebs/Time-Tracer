@@ -878,6 +878,9 @@ export class ViewerPage {
     return raw === '1' || (INSIGHTS_TABS as readonly string[]).includes(raw ?? '');
   });
 
+  /** Insights and the Branch Explorer replace the file view. */
+  private readonly fileViewShown = computed(() => !this.graphMode() && !this.insightsMode());
+
   /** Tab named by the `insights` param; the legacy `1` maps to hotspots. */
   protected readonly insightsTab = computed<InsightsTab>(() => {
     const raw = this.insights();
@@ -978,7 +981,7 @@ export class ViewerPage {
    */
   private readonly versionsToBlame = computed(() => {
     const path = this.store.selectedPath();
-    if (path === null) return [];
+    if (path === null || !this.fileViewShown()) return [];
     const diff = this.diffMode() ? this.store.selectedDiff() : null;
     const head = diff?.status === 'ready' ? diff.headPath : path;
     const before = this.diffMode() ? this.beforeBlameAnchor() : null;
@@ -1146,8 +1149,8 @@ export class ViewerPage {
       untracked(() => this.loadBlames());
     });
 
-    // Nothing is on screen any more, and what is on its way for it can stop.
-    inject(DestroyRef).onDestroy(() => this.store.clearSelection());
+    // Whoever comes back still has the trace.
+    inject(DestroyRef).onDestroy(() => this.store.leaveFile());
 
     // The viewer routes carry no static title (the router would re-apply it on
     // every query-param navigation), so this effect owns the tab title:
@@ -1245,12 +1248,10 @@ export class ViewerPage {
     if (event.defaultPrevented || this.finderOpen() || isEditableTarget(event.target)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-    // The commit-stepping and panel keys act on the file view, which Insights
-    // and the Branch Explorer replace: there they would change the hidden file
-    // (and ←/→ would steal the graph's keyboard scrolling). Only the tree and
-    // Branch Explorer toggles stay global.
-    const fileViewShown = !this.graphMode() && !this.insightsMode();
-    if (!fileViewShown && !['t', 'T', 'g', 'G'].includes(event.key)) return;
+    // The commit-stepping and panel keys act on the file view: elsewhere they would
+    // change the hidden file (and ←/→ would steal the graph's keyboard scrolling).
+    // Only the tree and Branch Explorer toggles stay global.
+    if (!this.fileViewShown() && !['t', 'T', 'g', 'G'].includes(event.key)) return;
 
     switch (event.key) {
       case 'ArrowLeft':
@@ -1798,6 +1799,7 @@ export class ViewerPage {
 
   /** Puts the full id into the link, or gives up the one that stands for no commit. */
   private lookUpAt(at: string): void {
+    const inVain = this.openStep();
     const lookUp = async (): Promise<{ sha?: string; unknown?: string }> => {
       try {
         return { sha: await this.store.fullSha(at) };
@@ -1809,6 +1811,7 @@ export class ViewerPage {
     };
     void this.step(lookUp, ({ sha, unknown }) => {
       if (unknown !== undefined) return this.atUnknown.set(unknown);
+      if (sha === at) return this.openStep.set(inVain); // for another reason, which stands
       void this.router.navigate([], {
         relativeTo: this.route,
         queryParams: { at: sha },
@@ -1924,13 +1927,10 @@ export class ViewerPage {
   }
 
   /** Lists the next commits, or all of them. The blame on screen goes on with them. */
-  protected async onLoadOlder(all: boolean): Promise<void> {
-    const path = this.store.selectedPath()!;
+  protected onLoadOlder(all: boolean): void {
+    if (this.openStep()?.error) this.openStep.set(null); // the panel has the news from now on
     const blamed = this.versionsToBlame().length > 0;
-    await (all ? this.store.loadAllHistory(blamed) : this.store.loadMoreHistory());
-    const step = this.openStep();
-    if (step && !step.error) return; // on the way to another version
-    if (this.store.historyStatus() === 'ready') this.onBlameOlder(path);
+    void (all ? this.store.loadAllHistory(blamed) : this.store.loadMoreHistory(blamed));
   }
 
   /** Loads whatever of a file has failed: its content, its history, its blame. */

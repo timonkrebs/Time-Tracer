@@ -79,7 +79,7 @@ const MAX_AUTHORS = 8;
             · {{ summary().pendingLines }} still computing
           }
           @if (summary().olderLines > 0) {
-            · {{ summary().olderLines }} from commits not read yet
+            · {{ summary().olderLines }} from commits further back
           }
         </p>
       }
@@ -209,7 +209,7 @@ export class OwnershipSummaryView {
             }
             <!-- Export waits for the blame to finish: a mid-computation
                  breakdown misattributes the lines still pending. -->
-            @if (s.authors.length && s.pendingLines === 0) {
+            @if (s.authors.length && (s.pendingLines === 0 || blame()?.status === 'ready')) {
               <div class="mt-2 flex items-center gap-1.5 text-[10px] text-zinc-600">
                 <span>Export</span>
                 <button
@@ -571,10 +571,14 @@ function ownersToCsv(summary: OwnershipSummary): string {
     a.lastAuthoredAt,
     a.lastSha,
   ]);
-  // Lines from further back would otherwise silently vanish — the shares above
+  // Lines without an author would otherwise silently vanish — the shares above
   // cover only attributed lines, so name the remainder.
-  if (summary.olderLines > 0) {
-    rows.push(['(unattributed: from commits further back)', summary.olderLines, '', '', '']);
+  const remainder = [
+    ['from commits further back', summary.olderLines],
+    ['an older version is too large to be read', summary.pendingLines],
+  ] as const;
+  for (const [reason, lines] of remainder) {
+    if (lines > 0) rows.push([`(unattributed: ${reason})`, lines, '', '', '']);
   }
   return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
@@ -583,8 +587,10 @@ function ownersToCsv(summary: OwnershipSummary): string {
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
-    // Lines from commits further back — author shares exclude them.
+    // Author shares exclude lines from commits further back, and those whose author is
+    // hidden behind a version that is too large to be read.
     olderLines: summary.olderLines,
+    unreadableLines: summary.pendingLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,
     latest: summary.latest,

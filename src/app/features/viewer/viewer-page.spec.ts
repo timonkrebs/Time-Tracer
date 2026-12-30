@@ -988,6 +988,29 @@ describe('ViewerPage (integration)', () => {
     expect(lookUp).not.toHaveBeenCalled();
   });
 
+  it.each(['ArrowLeft', 'ArrowRight'])(
+    'also when the step was taken before that was known: %s',
+    async (key) => {
+      const answer = fetch as (url: string) => Promise<Response>;
+      vi.stubGlobal('fetch', async (url: string) =>
+        url.includes(`sha=${OLD_SHA}&path=src%2Fengine.ts`) ? new Response('[]') : answer(url),
+      );
+      const release = hold((url) => url.pathname.endsWith('/engine.ts')); // its content
+      await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fengine.ts&at=${OLD_SHA}&view=file`);
+      await vi.waitFor(async () => expect(await textOnScreen()).toContain('Viewing at'));
+      const lookUp = vi.spyOn(TestBed.inject(RepoStore), 'fullSha');
+      press(key);
+      release();
+      await vi.waitFor(() => expect(lookUp).toHaveBeenCalled());
+      const alert = () => harness.routeNativeElement!.querySelector('[role="alert"]');
+      await vi.waitFor(async () => {
+        expect(await textOnScreen()).toMatch(/docs: initial readme\s+· Grace/); // the commit
+        expect(alert()?.textContent).toContain('not part of the history');
+      });
+      expect(lookUp).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps to the commit in the link when it is only the file that is missing', async () => {
     const link = `/r/acme/rocket?path=src%2Fengine.ts&at=${OLD_SHA}&view=file`;
     const asked: string[] = [];
@@ -1357,6 +1380,19 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it('goes further back also when the view is changed before the answer', async () => {
+    const link = (view: string) =>
+      `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&view=file${view}`;
+    await harness.navigateByUrl(link(''));
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Look further back'));
+    const release = hold((url) => url.searchParams.get('page') === '2');
+    clickButton('Look further back');
+    await harness.navigateByUrl(link('&graph=1'));
+    await harness.navigateByUrl(link(''));
+    release();
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.01.2020 Zoe'));
+  });
+
   it('goes further back on both sides of the changes, for one may have come to its end', async () => {
     await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=diff`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('· · ·'));
@@ -1393,6 +1429,16 @@ describe('ViewerPage (integration)', () => {
       expect(alert()).toBeNull();
     });
 
+    it('has blame go further that is still on its way', async () => {
+      const release = hold((url) => url.searchParams.get('ref') === pagedSha(5));
+      await harness.navigateByUrl(tip);
+      await shown('Load older commits');
+      clickButton('Load older commits');
+      await listed(31);
+      release();
+      await shown('01.01.2020 Zoe');
+    });
+
     it('leaves it at the message in the panel when that is refused', async () => {
       await harness.navigateByUrl(tip);
       await shown('Look further back');
@@ -1401,6 +1447,22 @@ describe('ViewerPage (integration)', () => {
       clickButton('Load older commits');
       await shown('failed with status 500');
       await listed(30);
+      expect(requests).toBe(1);
+    });
+
+    it('leaves the file alone that has been opened meanwhile', async () => {
+      await harness.navigateByUrl(tip);
+      await shown('Look further back');
+      let requests = 0;
+      const isOlder = (url: URL) => url.searchParams.get('page') === '2';
+      refuse((url) => isOlder(url) && ++requests > 0);
+      const release = hold(isOlder);
+      clickButton('Load older commits');
+      await harness.navigateByUrl(tip.replace('PAGED', 'README'));
+      await shown('docs: initial readme');
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await textOnScreen()).not.toContain('failed with status 500');
       expect(requests).toBe(1);
     });
 
@@ -1446,6 +1508,16 @@ describe('ViewerPage (integration)', () => {
       release();
       await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(30)}`));
     });
+
+    it('does not stop a step that is on its way already', async () => {
+      const release = hold((url) => url.searchParams.get('per_page') === '1');
+      await harness.navigateByUrl(tip);
+      await shown('Load older commits');
+      press('ArrowLeft');
+      clickButton('Load older commits');
+      release();
+      await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(1)}`));
+    });
   });
 
   it.each([
@@ -1453,6 +1525,8 @@ describe('ViewerPage (integration)', () => {
     ['the start page is', '/'],
     ['another version is', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(30)}&view=file`],
     ['the annotations are hidden', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&blame=0`],
+    ['Insights are', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&insights=1`],
+    ['the Branch Explorer is', `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&graph=1`],
   ])('reads no more versions of a file once %s, and goes on later', async (_, elsewhere) => {
     const versions: string[] = [];
     const answer = fetch as (url: string) => Promise<Response>;
@@ -2164,6 +2238,19 @@ describe('ViewerPage (integration)', () => {
       expect(text).not.toContain('Tracing lines');
       expect(text).toContain('docs: initial readme'); // full history is back
     });
+  });
+
+  it('still has the trace after a visit to the start page', async () => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}&view=diff`);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('@@ -1,1 +1,3 @@'));
+    clickButton('Trace');
+    const traced = 'The oldest commit above introduced these lines.';
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain(traced));
+
+    const url = router.url;
+    await router.navigateByUrl('/');
+    await harness.navigateByUrl(url);
+    expect(await textOnScreen()).toContain(traced);
   });
 
   it('traces a single change run inside a merged display hunk', async () => {

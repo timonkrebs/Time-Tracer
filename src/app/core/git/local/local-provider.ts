@@ -382,7 +382,7 @@ export class LocalGitProvider implements GitProvider {
     const commit = `Commit ${sha.slice(0, 7)}`;
     return (await this.oldestCloned(fs)).size === 0
       ? `${commit} was not found in this repository.`
-      : `${commit} is not part of this shallow clone. "git fetch --unshallow" brings in the whole history.`;
+      : `${commit} is not part of this shallow clone. To get the whole history, run "git fetch --unshallow" and reload the folder.`;
   }
 
   /** {@link commitAt}, or null for a commit that a shallow clone was made without. */

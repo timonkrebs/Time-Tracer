@@ -1255,15 +1255,15 @@ export class RepoStore {
    * Lets blame go one page further back from the version of `path` at `at` than it has
    * gone, and loads the history as far as that takes, while it is `wanted`. No effect
    * while blame is still on its way: an impatient reader has clicked twice. Rejects when
-   * the history could not be loaded.
+   * the history could not be loaded. Blame may use whatever has arrived in any case.
    */
   async blameFurther(path: string, at: string | null, wanted: () => boolean): Promise<void> {
     const blame = this.blameFor(path, at);
     if (blame?.status !== 'ready' || !blame.truncated) return;
     const gone = blame.place === -1 ? 0 : blame.processed - blame.place;
     const reach = gone + HISTORY_PAGE_SIZE;
-    await this.historyTo(path, at, wanted, { reach });
     this.blameReach.set(path, Math.max(reach, this.blameReach.get(path) ?? 0));
+    await this.historyTo(path, at, wanted, { reach });
   }
 
   /**
@@ -1766,11 +1766,19 @@ export class RepoStore {
     return history.commits[place - 1] ?? null;
   }
 
-  /** Loads the next page of the open file's history, or what failed last. */
-  async loadMoreHistory(): Promise<void> {
+  /**
+   * Loads the next page of the open file's history. Blame may go one page further back,
+   * too, if it is `blamed`, but not once more when that page has to be tried again.
+   */
+  async loadMoreHistory(blamed = false): Promise<void> {
     const path = this._selectedPath();
     if (path === null) return;
-    if (this.histories.of(path).pages === 0) return this.loadHistory(path, this._viewAt());
+    const { pages, status } = this.histories.of(path);
+    if (pages === 0) return this.loadHistory(path, this._viewAt());
+    if (blamed && status === 'ready') {
+      const reach = this.blameReach.get(path) ?? HISTORY_PAGE_SIZE;
+      this.blameReach.set(path, reach + HISTORY_PAGE_SIZE);
+    }
     await this.histories.loadMore(path);
   }
 
@@ -3812,10 +3820,15 @@ export class RepoStore {
   }
 
   clearSelection(): void {
+    this.leaveFile();
+    this.clearLineTrace();
+  }
+
+  /** The open file is off the screen: what is on its way for it can stop. */
+  leaveFile(): void {
     this._selectedPath.set(null);
     this._viewAt.set(null);
     this._compareBase.set(null);
-    this.clearLineTrace();
   }
 
   toggleDir(path: string): void {
