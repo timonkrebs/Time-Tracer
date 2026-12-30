@@ -100,6 +100,7 @@ import { CopyButton } from './copy-button';
               ? 'bg-indigo-500/15 text-zinc-100'
               : 'text-zinc-400 hover:bg-overlay/5'
           "
+          [attr.aria-current]="selectedSha() === null || null"
           (click)="commitSelect.emit(null)"
         >
           <span class="block truncate text-xs font-medium">Current version</span>
@@ -502,10 +503,10 @@ export class FileHistory {
   /** Files coupled to this one (from the co-change analysis); empty until run. */
   readonly related = input<readonly RelatedFile[]>([]);
 
-  /** The viewed commit, once it is listed. */
+  /** The viewed commit (null: the current version), or undefined while it is not listed. */
   private readonly listedSha = computed(() => {
     const viewed = this.selectedSha();
-    return this.commits().find(({ sha }) => sha === viewed)?.sha ?? null;
+    return viewed && this.commits().find(({ sha }) => sha === viewed)?.sha;
   });
 
   readonly commitSelect = output<string | null>();
@@ -534,7 +535,7 @@ export class FileHistory {
     // the list alone: scrollIntoView would also move a page too narrow for the panel.
     afterRenderEffect(() => {
       const list = this.list()?.nativeElement;
-      if (!list || this.listedSha() === null || this.trace()) return;
+      if (!list || this.listedSha() === undefined || this.trace()) return;
       const entry = list.querySelector('[aria-current]')!.getBoundingClientRect();
       const { top, bottom } = list.getBoundingClientRect();
       list.scrollTop += Math.min(0, entry.top - top) + Math.max(0, entry.bottom - bottom);

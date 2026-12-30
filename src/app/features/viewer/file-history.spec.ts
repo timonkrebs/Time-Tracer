@@ -78,7 +78,7 @@ describe('FileHistory', () => {
       const top = place * 50 - list().scrollTop;
       return { top, bottom: top + 50 } as DOMRect;
     });
-    const show = async (selected: string, length: number): Promise<void> => {
+    const show = async (selected: string | null, length: number): Promise<void> => {
       const entry = (_: unknown, i: number) => ({ ...commit, sha: `sha${i}` });
       fixture.componentRef.setInput('commits', Array.from({ length }, entry));
       fixture.componentRef.setInput('selectedSha', selected);
@@ -105,6 +105,12 @@ describe('FileHistory', () => {
     fixture.componentRef.setInput('trace', null);
     await fixture.whenStable();
     expect(list().scrollTop).toBe(350);
+
+    await show(null, 9); // the current version
+    expect(list().scrollTop).toBe(0);
+    list().scrollTop = 300;
+    await show(null, 12);
+    expect(list().scrollTop).toBe(300); // where the reader went to load older ones
     rects.mockRestore();
   });
 
