@@ -2319,20 +2319,16 @@ export class RepoStore {
 
   /**
    * Re-bucket the Age cohort stack (week / month / year) without re-walking
-   * history: only the finished report's cohort stack is rebuilt from the retained
-   * lifetimes (O(lines)). A no-op when nothing has been analysed yet; a walk in
-   * flight picks up the new granularity on its next streamed publish.
+   * history: only the cohort stack of the last report is rebuilt from the retained
+   * lifetimes (O(lines)), also while a walk is in flight. A no-op when nothing has
+   * been analysed yet.
    */
   setCohortBucket(bucket: CohortBucket): void {
     if (this._cohortBucket() === bucket) return;
     this._cohortBucket.set(bucket);
     const state = this._survival();
     const lines = this.survivalLifetimes;
-    // Re-bucket for any *terminal* state with retained lifetimes — a finished
-    // walk ('ready') or one stopped early ('error') whose partial report is still
-    // on screen. An in-flight walk ('reading'/'computing') is left alone: its
-    // next streamed publish already re-buckets, and its lifetimes are partial.
-    if (!state || !lines || (state.status !== 'ready' && state.status !== 'error')) return;
+    if (!state || !lines) return;
     // Only the cohort stack depends on the grain — keep the (unchanged) curve,
     // author shares and counts so a slider move stays O(lines), never a full
     // Kaplan–Meier re-sort that could freeze the tab on a large repo.
@@ -2658,9 +2654,8 @@ export class RepoStore {
     // so an archived or old ref is not read as if its code survived until today.
     let now = Date.now();
     // Retain the lifetimes + tip time so the cohort granularity can be changed
-    // afterwards (setCohortBucket) without re-walking — only the report's cohort
-    // stack is rebuilt. Reads the current bucket so a change mid-walk takes hold
-    // on the next streamed publish too.
+    // at any time (setCohortBucket) without re-walking — only the report's cohort
+    // stack is rebuilt.
     const reportFrom = (): SurvivalReport => {
       const lines = lifetimes();
       this.survivalLifetimes = lines;
@@ -2671,11 +2666,14 @@ export class RepoStore {
         bucket: this._cohortBucket(),
       });
     };
-    let report = reportFrom();
-    const publish = (status: SurvivalState['status'], message?: string): void =>
-      this._survival.set({ status, scanned, total, read, report, message });
+    /** Shows how far the walk is, with the last report unless there is a new one. */
+    const publish = (
+      status: SurvivalState['status'],
+      message?: string,
+      report = this._survival()!.report,
+    ): void => this._survival.set({ status, scanned, total, read, report, message });
 
-    publish('reading', 'Reading history…');
+    publish('reading', 'Reading history…', reportFrom());
     try {
       await this.loadPeople();
       if (!live()) return;
@@ -2743,7 +2741,6 @@ export class RepoStore {
       let walkClock = Number.NEGATIVE_INFINITY;
       let nextPublish = Date.now() + SURVIVAL_PUBLISH_MS;
       let nextReport = 0;
-      let bucket = this._cohortBucket();
       for (let index = 0; index < walk.length; index++) {
         const commit = walk[index];
         // A provider failure (rate limit, network) must surface as an error, not
@@ -3033,26 +3030,25 @@ export class RepoStore {
         scanned++;
         const time = Date.now();
         if (time < nextPublish) continue;
-        // The count always goes on, a new report has to be due or asked for.
-        if (time >= nextReport || bucket !== this._cohortBucket()) {
-          bucket = this._cohortBucket();
+        let report: SurvivalReport | undefined; // The count always goes on, a report has to be due.
+        if (time >= nextReport) {
           report = reportFrom();
           const done = Date.now();
           nextReport = done + (done - time) * SURVIVAL_REPORT_PAUSE;
         }
-        publish('computing');
+        publish('computing', undefined, report);
         nextPublish = Date.now() + SURVIVAL_PUBLISH_MS;
       }
 
-      report = reportFrom();
+      const report = reportFrom();
       publish(
         'ready',
         report.trackedLines === 0 ? 'No text lines found in this history.' : undefined,
+        report,
       );
     } catch (error) {
       if (!live()) return; // a cleared/superseded walk must not resurrect state
-      report = reportFrom();
-      publish('error', toRepoProviderError(error).message);
+      publish('error', toRepoProviderError(error).message, reportFrom());
     }
   }
 

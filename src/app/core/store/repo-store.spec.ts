@@ -4578,8 +4578,8 @@ describe('RepoStore', () => {
         await store.computeSurvival();
 
         const bands = shown.map(({ report }) => report.cohorts.bands[0]);
-        expect(bands[20]).toBe('2026');
-        expect(bands[21]).toBe('2026-01');
+        expect(bands[19]).toBe('2026');
+        expect(new Set(bands.slice(20))).toEqual(new Set(['2026-01']));
         expect(reports()).toBeLessThan(6);
       });
 
