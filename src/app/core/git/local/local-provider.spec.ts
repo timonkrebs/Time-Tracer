@@ -548,6 +548,19 @@ describe('LocalGitProvider', () => {
       expect(reads).toHaveBeenCalledTimes(3);
       reads.mockRestore();
     });
+
+    it('does not wait for the walk of another branch when the answer is at hand', async () => {
+      const change = await commitOn([root], 1, 'two');
+      const tip = await commitOn([change], 2, 'two', 'a');
+      const other = await commitOn([change], 3, 'three');
+      await git.writeRef({ fs, dir: '/', ref: 'refs/heads/work', value: tip });
+      await provider.primeHistories(slug, 'work');
+      const reads = vi.spyOn(git, 'readCommit').mockReturnValue(new Promise(() => undefined));
+      void provider.primeHistories(slug, other); // never ends
+      expect(await lastChange('work')).toBe(change);
+      expect(await lastChange(change)).toBe(change);
+      reads.mockRestore();
+    });
   });
 
   it('primeHistories matches the history of a file and is idempotent', async () => {

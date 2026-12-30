@@ -718,11 +718,12 @@ export class LocalGitProvider implements GitProvider {
 
   /** A prime walk that has come across the commit `ref` names. */
   private async walkWith(fs: FsLike, ref: string): Promise<PrimedWalk> {
-    await Promise.allSettled(this.primeRuns.get(fs)?.values() ?? []); // one of them may
-    for (const walk of this.primedRefs.get(fs)?.values() ?? []) {
-      if (walk.commits.has(ref)) return walk;
+    const atHand = (): PrimedWalk | undefined =>
+      [...(this.primedRefs.get(fs)?.values() ?? [])].find((walk) => walk.commits.has(ref));
+    if (!atHand() && SHA_PATTERN.test(ref)) {
+      await Promise.allSettled(this.primeRuns.get(fs)?.values() ?? []); // one of them may
     }
-    return this.ensurePrimed(fs, ref);
+    return atHand() ?? this.ensurePrimed(fs, ref);
   }
 
   /**
