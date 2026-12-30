@@ -1607,14 +1607,11 @@ describe('ViewerPage (integration)', () => {
       await vi.waitFor(() => expect(router.url).toContain('view=file'));
     });
 
-    it.each([
-      ['olderCommit', 'ArrowLeft'],
-      ['newerCommit', 'ArrowRight'],
-    ] as const)('is not wanted any more once the reader moves on: %s', async (neighbour, key) => {
+    it('is not wanted any more once the reader moves on', async () => {
       const never = new Promise<never>(() => undefined);
-      const lookUp = vi.spyOn(TestBed.inject(RepoStore), neighbour).mockReturnValue(never);
+      const lookUp = vi.spyOn(TestBed.inject(RepoStore), 'newerCommit').mockReturnValue(never);
       await open(`path=PAGED.md&at=${pagedSha(1)}&view=file&blame=0`, 'L0');
-      press(key);
+      press('ArrowRight');
       const wanted = lookUp.mock.calls[0][2];
       expect(wanted()).toBe(true);
 

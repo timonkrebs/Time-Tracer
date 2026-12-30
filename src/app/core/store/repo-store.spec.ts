@@ -965,8 +965,7 @@ describe('RepoStore', () => {
     describe('the commits next to a version', () => {
       let wanted = true;
       const goOn = (): boolean => wanted;
-      const older = async (at: string | null) =>
-        (await store.olderCommit('README.md', at, goOn))?.sha;
+      const older = async (at: string | null) => (await store.olderCommit('README.md', at))?.sha;
       const newer = async (at: string) => (await store.newerCommit('README.md', at, goOn))?.sha;
       const pages = () => provider.listCommitsCalls.filter(({ ref }) => ref === 'main').length;
 
@@ -1007,17 +1006,10 @@ describe('RepoStore', () => {
         ['c170', 'c171'],
         ['x170', 'c170'],
         ['c199', undefined],
-      ])('take a host one request where they are not listed: %s', async (at, before) => {
-        // Which is also the only way to one on a branch that is not merged.
+      ])('begin with one request at a commit that is not listed: %s', async (at, before) => {
         await store.loadHistory('README.md');
         expect(await older(at)).toBe(before);
         expect(provider.listCommitsCalls).toHaveLength(2);
-      });
-
-      it.each(['c170', 'x170'])('are looked for in the pages of a local folder: %s', async (at) => {
-        provider.primeHistories = () => Promise.resolve();
-        expect(await older(at)).toBe(at === 'c170' ? 'c171' : 'c170');
-        expect(pages()).toBe(6);
       });
 
       it('do not wait for a page that they are not on', async () => {
@@ -1038,8 +1030,12 @@ describe('RepoStore', () => {
         await expect(newer('elsewhere')).rejects.toMatchObject(reason);
       });
 
-      it('have no newer one for a version that the branch does not list', async () => {
-        // c30 has made it, but the branch lists 30 other commits: it was rewritten.
+      it.each([
+        ['on a host', undefined],
+        ['in a local folder', () => Promise.resolve()],
+      ])('have no newer one for a version of another branch, %s', async (_, prime) => {
+        provider.primeHistories = prime as never;
+        // c30 has made it, but this branch lists 30 other commits.
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = (options) =>
           options.ref === 'main' && options.page === 2 ? Promise.resolve([]) : answer(options);
@@ -1048,16 +1044,12 @@ describe('RepoStore', () => {
         expect(await older('c30')).toBe('c31');
       });
 
-      it.each([
-        ['older', older],
-        ['newer', newer],
-      ])('are not looked for any further once nobody wants them: %s', async (_, neighbour) => {
-        provider.primeHistories = () => Promise.resolve(); // where both are looked for in pages
+      it('are not looked for any further once nobody wants them', async () => {
         const answer = provider.listCommitsResult;
         const second = deferred<CommitInfo[]>();
         provider.listCommitsResult = (options) =>
           options.page === 2 ? second.promise : answer(options);
-        const next = neighbour('c170').catch(() => null);
+        const next = newer('c170').catch(() => null);
         await vi.waitFor(() => expect(pages()).toBe(2));
         wanted = false;
         second.resolve(await answer({ ref: 'main', page: 2 }));
@@ -2372,7 +2364,7 @@ describe('RepoStore', () => {
 
       expect(store.lineTrace()).toMatchObject({
         status: 'error',
-        message: 'This version is not part of the history of the file.',
+        message: 'This version is not part of the history of the file on this branch.',
       });
     });
 

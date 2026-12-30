@@ -1818,7 +1818,7 @@ export class ViewerPage {
     if (!path) return;
     const at = this.store.viewAt();
     void this.step(
-      (wanted) => this.store.olderCommit(path, at, wanted),
+      () => this.store.olderCommit(path, at),
       (older) => {
         if (older) this.goToCommit(older.sha);
       },

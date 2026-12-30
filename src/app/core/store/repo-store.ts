@@ -1646,30 +1646,22 @@ export class RepoStore {
 
   /**
    * The commit before the version of `path` at `at` (null: the current one) in the
-   * history of the path, null when there is none. For a version that is not listed, a
-   * host names it in one request, however far back that is and on whatever branch; in a
-   * local folder the pages up to there are loaded, as long as they are `wanted`. Rejects
-   * when it could not be looked up.
+   * history of the path, null when there is none. One question names it for a version
+   * that is not listed, however far back that is and on whatever branch. Rejects when
+   * it could not be looked up.
    */
-  async olderCommit(
-    path: string,
-    at: string | null,
-    wanted: () => boolean,
-  ): Promise<CommitInfo | null> {
+  async olderCommit(path: string, at: string | null): Promise<CommitInfo | null> {
     const slug = this._slug();
-    const first = await this.histories.load(path);
-    const listed = at === null || first.commits.some(({ sha }) => sha === at);
-    if (slug && !listed && !this.hasLocalData()) {
+    const history = await this.histories.load(path);
+    const next = history.commits.findIndex(({ sha }) => sha === at) + 1;
+    if (slug && at !== null && next === 0) {
       const options = { ref: at, path, perPage: 2 };
       const past = await this.ask(slug, (provider) => provider.listCommits(slug, options));
       if (past.length === 0) throw notInHistory();
+      // A commit that left the file alone shows the version of the one before it.
       return past.find(({ sha }) => sha !== at) ?? null;
     }
 
-    const { history, place } =
-      at === null ? { history: first, place: 0 } : await this.historyTo(path, at, wanted);
-    // A commit that left the file alone shows the version of the one before it.
-    const next = at !== null && history.commits[place]?.sha === at ? place + 1 : place;
     const { commits, error } =
       next === history.commits.length && history.hasMore
         ? await this.histories.loadMore(path)
@@ -4011,7 +4003,7 @@ export class RepoStore {
 }
 
 function notInHistory(): RepoProviderError {
-  const message = 'This version is not part of the history of the file.';
+  const message = 'This version is not part of the history of the file on this branch.';
   return new RepoProviderError(message, 'not-found');
 }
 
