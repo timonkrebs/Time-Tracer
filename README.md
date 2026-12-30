@@ -43,7 +43,9 @@ renames — see the feature list and roadmap below for what's done and what's ne
 - **Open local repositories** like vscode.dev: pick a folder with the File System Access API and
   Time Tracer parses its `.git` directly in the browser with isomorphic-git — full tree, history,
   diffs, blame and rename candidates, completely offline and read-only. Folder handles persist
-  across reloads (IndexedDB); a one-click "Reconnect folder" re-grants permission. Local
+  across reloads (IndexedDB); a one-click "Reconnect folder" re-grants permission, and asks for the
+  new place of a folder that was moved. "Reload folder" next to the branch shows the commits made
+  since the folder was opened. Two folders of the same name stay apart (`app` and `app (2)`). Local
   repositories also unlock the **Age** tab (code survival & cohorts), which walks the whole history.
 - **Desktop-first split-pane viewer**: resizable file tree (drag the divider, double-click to
   reset, or collapse it entirely with the header toggle — remembered while you browse, and
@@ -285,8 +287,9 @@ src/app/
 │   │   ├── azd/             # Azure DevOps URL parser + REST 7.1 implementation
 │   │   └── local/           # FS-Access filesystem + isomorphic-git provider
 │   ├── store/
-│   │   ├── repo-store.ts    # signals store: load lifecycle, tree, selection, file +
-│   │   │                    # history caches, time-travel (viewAt) state
+│   │   ├── repo-store.ts    # signals store: load lifecycle, tree, selection, file
+│   │   │                    # cache, time-travel (viewAt) state
+│   │   ├── history-loader.ts # commit listings per file, shared by panel, blame and traces
 │   │   └── recent-repos.ts  # localStorage-backed recents
 │   └── util/                # pure helpers: tree building, diffing, line tracking, similarity
 └── features/

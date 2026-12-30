@@ -3,9 +3,6 @@ import { Injectable, WritableSignal, signal } from '@angular/core';
 import { RepoSlug } from '../models';
 import { readStorage, removeStorage, writeStorage } from '../util/storage';
 
-/** Public hosted providers with a built-in personal-access-token field. */
-export type TokenProviderId = 'github' | 'gitlab' | 'azd' | 'bitbucket';
-
 const STORAGE_PREFIX = 'time-tracer.token.';
 
 /**

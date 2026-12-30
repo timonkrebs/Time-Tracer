@@ -7,6 +7,9 @@ import { GIT_PROVIDERS } from '../../core/git/git-provider';
 import { GithubProvider } from '../../core/git/github/github-provider';
 import { GitlabProvider } from '../../core/git/gitlab/gitlab-provider';
 import { AzdProvider } from '../../core/git/azd/azd-provider';
+import { LocalRepos } from '../../core/git/local/local-repos';
+import { RepoProviderError } from '../../core/models';
+import { RecentRepos } from '../../core/store/recent-repos';
 import { LoaderPage } from './loader-page';
 
 describe('LoaderPage', () => {
@@ -57,6 +60,37 @@ describe('LoaderPage', () => {
     return element;
   }
 
+  /** Types into a field the way a user does: one `input` event per state. */
+  async function type(input: HTMLInputElement, ...states: string[]): Promise<void> {
+    for (const state of states) {
+      input.value = state;
+      input.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+    }
+  }
+
+  /** Leaves a field (or presses Enter): the browser fires `change` for new text. */
+  async function commit(input: HTMLInputElement): Promise<void> {
+    input.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+  }
+
+  /** A tap: `change` and `click` arrive together, with nothing drawn in between. */
+  async function tapClear(input: HTMLInputElement, name: string): Promise<void> {
+    input.dispatchEvent(new Event('change'));
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>(`[aria-label="Clear ${name} token"]`)!
+      .click();
+    await fixture.whenStable();
+  }
+
+  const TOKEN_FIELDS = [
+    ['github', 'GitHub'],
+    ['gitlab', 'GitLab'],
+    ['bitbucket', 'Bitbucket'],
+    ['azd', 'Azure DevOps'],
+  ];
+
   it('navigates to the viewer for a valid repository URL', async () => {
     enter('https://github.com/angular/angular/tree/main/packages');
     await submit();
@@ -79,6 +113,39 @@ describe('LoaderPage', () => {
     expect(navigateSpy).toHaveBeenCalledWith(['/r', 'timonkrebs', 'Time-Tracer'], {
       queryParams: { ref: 'claude/brave-hamilton' },
     });
+  });
+
+  it('stays and says why when the branch of a link cannot be looked up', async () => {
+    resolveRefPathSpy.mockRejectedValue(new RepoProviderError('limit reached', 'rate-limited'));
+
+    enter('https://github.com/acme/rocket/tree/feature/foo/src/a.ts');
+    await submit();
+
+    expect(navigateSpy).not.toHaveBeenCalled();
+    const message = () => (fixture.nativeElement as HTMLElement).querySelector('[role="alert"]');
+    expect(message()?.textContent).toContain('limit reached');
+
+    // Gone while it is looked up again, or else nobody would notice the second failure.
+    let refuse!: (error: Error) => void;
+    resolveRefPathSpy.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    await submit();
+    expect(message()).toBeNull();
+    refuse(new RepoProviderError('still reached', 'rate-limited'));
+    await vi.waitFor(() => expect(message()?.textContent).toContain('still reached'));
+  });
+
+  it('does not come back for a link that is looked up when the page has been left', async () => {
+    let answer!: (resolved: null) => void;
+    resolveRefPathSpy.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    enter('https://github.com/acme/rocket/tree/feature/foo');
+    const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit'));
+
+    fixture.destroy(); // by the time of the answer, the reader may be back on another start page
+    answer(null);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 
   it('skips ref resolution for unambiguous URLs', async () => {
@@ -218,16 +285,140 @@ describe('LoaderPage', () => {
     const element = await openTokens();
 
     const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
-    githubInput.value = ' ghp_secret ';
-    githubInput.dispatchEvent(new Event('input'));
+    await type(githubInput, ' ghp_secret ');
+    await commit(githubInput);
     const azdInput = element.querySelector<HTMLInputElement>('#azd-token')!;
-    azdInput.value = 'azd-pat';
-    azdInput.dispatchEvent(new Event('input'));
+    await type(azdInput, 'azd-pat');
+    await commit(azdInput);
 
     const tokens = TestBed.inject(AccessTokens);
     expect(tokens.tokenFor('github')).toBe('ghp_secret');
     expect(tokens.tokenFor('azd')).toBe('azd-pat');
     expect(localStorage.getItem('time-tracer.token.github')).toBe('ghp_secret');
+  });
+
+  it.each(TOKEN_FIELDS)(
+    'stores no half-typed token of %s: deleting it again leaves nothing',
+    async (id, name) => {
+      const element = await openTokens();
+
+      const input = element.querySelector<HTMLInputElement>(`#${id}-token`)!;
+      await type(input, 'g', 'gh', 'ghp', 'gh', 'g', '');
+
+      expect(TestBed.inject(AccessTokens).tokenFor(id)).toBe('');
+      expect(localStorage.getItem(`time-tracer.token.${id}`)).toBeNull();
+      expect(element.querySelector(`[aria-label="Clear ${name} token"]`)).toBeNull();
+    },
+  );
+
+  it.each(TOKEN_FIELDS)('"Clear" for %s also empties its field', async (id, name) => {
+    const tokens = TestBed.inject(AccessTokens);
+    tokens.setToken(id, 'stored');
+    const input = (await openTokens()).querySelector<HTMLInputElement>(`#${id}-token`)!;
+
+    await type(input, 'typed');
+    await tapClear(input, name);
+
+    expect(input.value).toBe('');
+    expect(tokens.tokenFor(id)).toBe('');
+  });
+
+  it('takes a token from a password manager that only reports `change`', async () => {
+    const element = await openTokens();
+    const input = element.querySelector<HTMLInputElement>('#github-token')!;
+    input.value = 'filled in';
+    await commit(input);
+    expect(TestBed.inject(AccessTokens).tokenFor('github')).toBe('filled in');
+
+    element.querySelector<HTMLButtonElement>('[aria-label="Clear GitHub token"]')!.click();
+    await fixture.whenStable();
+    expect(input.value).toBe('');
+  });
+
+  it('keeps the stored token when a replacement is typed and deleted again', async () => {
+    const tokens = TestBed.inject(AccessTokens);
+    tokens.setToken('github', 'ghp_stored');
+    const element = await openTokens();
+
+    await type(element.querySelector<HTMLInputElement>('#github-token')!, 'g', '');
+
+    expect(tokens.tokenFor('github')).toBe('ghp_stored');
+  });
+
+  describe('token of a self-hosted instance', () => {
+    const KEY = 'time-tracer.token.https://git.example.com';
+    const stored = (): string[] =>
+      Object.keys(localStorage).filter((key) => key.startsWith('time-tracer.token.'));
+    const field = (id: string): HTMLInputElement =>
+      fixture.nativeElement.querySelector(`#custom-${id}`);
+    const enter = async (host: string, token: string): Promise<void> => {
+      const before = stored();
+      await type(field('host'), host);
+      await type(field('token'), token);
+      expect(stored()).toEqual(before); // it may be half typed
+      await commit(field('token'));
+    };
+
+    beforeEach(async () => {
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find((b) => (b.textContent ?? '').includes('Self-hosted'))!
+        .click();
+      await fixture.whenStable();
+    });
+
+    it('belongs to the address it was entered for, and to no other', async () => {
+      TestBed.inject(AccessTokens).setToken('https://git.example.org', 'of another one');
+      await enter('git.example.com', 'secret');
+
+      for (const [host, shown] of [
+        ['https://Git.example.com/', 'secret'], // the same in another spelling
+        ['git.example.org', ''],
+        ['git.example.com', 'secret'],
+        ['git.example.net', ''],
+      ]) {
+        await type(field('host'), host);
+        expect(field('token').value).toBe(shown);
+      }
+
+      await type(field('repo'), 'acme/rocket');
+      field('repo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await fixture.whenStable();
+      expect(navigateSpy).toHaveBeenCalled();
+      expect(stored().map((key) => [key, localStorage.getItem(key)])).toEqual([
+        ['time-tracer.token.https://git.example.org', 'of another one'],
+        [KEY, 'secret'],
+      ]);
+    });
+
+    it('is not stored for an address that is not allowed, nor for the next one', async () => {
+      await enter('http://localhost:3000', 'secret');
+      expect(stored()).toEqual([]);
+
+      await type(field('host'), 'git.example.com');
+      expect(field('token').value).toBe('');
+      expect(stored()).toEqual([]);
+    });
+
+    it('is removed with the explicit Clear control', async () => {
+      TestBed.inject(AccessTokens).setToken('https://git.example.com', 'stored');
+      await type(field('host'), 'git.example.com');
+      await type(field('token'), 'typed');
+      await tapClear(field('token'), 'instance');
+
+      expect(field('token').value).toBe('');
+      expect(stored()).toEqual([]);
+    });
+
+    it.each(['newer', null])('leaves alone what another tab stores since: %s', async (token) => {
+      await enter('git.example.com', 'secret');
+      if (token) localStorage.setItem(KEY, token);
+      else localStorage.removeItem(KEY);
+
+      document.dispatchEvent(new Event('visibilitychange'));
+      await type(field('host'), 'git.example.org');
+      fixture.destroy();
+      expect(localStorage.getItem(KEY)).toBe(token);
+    });
   });
 
   it('never renders a stored token back into the field, yet keeps it usable', async () => {
@@ -254,9 +445,8 @@ describe('LoaderPage', () => {
 
     // Emptying a write-only field must not silently drop the saved token.
     const githubInput = element.querySelector<HTMLInputElement>('#github-token')!;
-    githubInput.value = '';
-    githubInput.dispatchEvent(new Event('input'));
-    await fixture.whenStable();
+    await type(githubInput, '');
+    await commit(githubInput);
     expect(tokens.tokenFor('github')).toBe('ghp_stored');
 
     const clear = element.querySelector<HTMLButtonElement>('[aria-label="Clear GitHub token"]')!;
@@ -265,6 +455,25 @@ describe('LoaderPage', () => {
     expect(tokens.tokenFor('github')).toBe('');
     expect(localStorage.getItem('time-tracer.token.github')).toBeNull();
     expect(element.querySelector('[aria-label="Clear GitHub token"]')).toBeNull();
+  });
+
+  it.each([false, true])('opens a folder once it is reconnected (page left: %s)', async (left) => {
+    const folder = { provider: 'local', owner: 'local', repo: 'demo', description: null };
+    TestBed.inject(RecentRepos).record(folder);
+    await fixture.whenStable();
+    let answer!: (connected: boolean) => void;
+    vi.spyOn(TestBed.inject(LocalRepos), 'reconnect').mockReturnValue(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+      .find((b) => (b.textContent ?? '').includes('demo'))!
+      .click();
+
+    if (left) fixture.destroy();
+    answer(true);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(navigateSpy.mock.calls).toEqual(left ? [] : [[['/local', 'demo']]]);
   });
 
   it('keeps the URL button label while a folder pick is in flight', async () => {

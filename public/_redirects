@@ -1,5 +1,7 @@
 # SPA fallback for Netlify: client-side routes like /r/:owner/:repo only exist
 # in the Angular router, so a hard reload or shared deep link must still be
-# served the app shell (HTTP 200) instead of the host's 404 page. Real files
-# (JS, CSS, favicon, sw.js, …) are served directly and never hit this rule.
+# served the app shell (HTTP 200) instead of the host's 404 page. Files that
+# exist (JS, CSS, favicon, sw.js, …) are served directly. A file that is gone,
+# like a script of an earlier build, gets the app shell too: sw.js must not store
+# that, and app.ts says so when a page cannot be loaded.
 /*    /index.html   200

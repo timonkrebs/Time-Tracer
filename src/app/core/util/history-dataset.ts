@@ -79,6 +79,8 @@ export interface HistoryScope {
 export interface HistoryDataset {
   /** Newest first, as walked. */
   readonly commits: readonly HistoryCommit[];
+  /** Files that the last change to them, as far as walked, deleted. */
+  readonly deleted: ReadonlySet<string>;
   readonly scope: HistoryScope;
 }
 
@@ -108,6 +110,7 @@ export interface HistoryContext {
 /** The dataset of a walk that has not read anything. */
 export const EMPTY_HISTORY: HistoryDataset = {
   commits: [],
+  deleted: new Set(),
   scope: {
     limit: null,
     complete: false,
@@ -125,7 +128,8 @@ export const EMPTY_HISTORY: HistoryDataset = {
 
 /** Builds the dataset for what `walk` has read so far. */
 export function buildHistory(walk: HistoryWalk, context: HistoryContext): HistoryDataset {
-  const names = todaysNames(walk, context);
+  const deleted = deletedPaths(walk.commits);
+  const names = todaysNames(walk, context, deleted);
   const generated = new Set<string>();
   let counted = 0;
   let sweeps = 0;
@@ -162,6 +166,7 @@ export function buildHistory(walk: HistoryWalk, context: HistoryContext): Histor
 
   return {
     commits,
+    deleted,
     scope: {
       focus: walk.focus,
       limit: walk.limit,
@@ -200,12 +205,12 @@ function dateRange(
  * whether it was renamed (see {@link HistoryContext.renamedTo}).
  */
 export function missingFiles(walk: HistoryWalk, context: HistoryContext): string[] {
-  const deleted = deletedPaths(walk.commits);
+  const history = buildHistory(walk, context);
   const commits = new Map<string, number>();
-  for (const { files } of buildHistory(walk, context).commits) {
+  for (const { files } of history.commits) {
     for (const file of files) {
       if (file === walk.focus || context.exists(file)) continue;
-      if (deleted.has(file) || context.renamedTo?.(file) === null) continue;
+      if (history.deleted.has(file) || context.renamedTo?.(file) === null) continue;
       commits.set(file, (commits.get(file) ?? 0) + 1);
     }
   }
@@ -240,7 +245,11 @@ export function isRemoval(change: CommitFileChange): boolean {
  * (which may cover one file's history only). Those follow any rename known for
  * the path, unless the walk saw the file being deleted for good.
  */
-function todaysNames(walk: HistoryWalk, context: HistoryContext): (string | null)[][] {
+function todaysNames(
+  walk: HistoryWalk,
+  context: HistoryContext,
+  deleted: ReadonlySet<string>,
+): (string | null)[][] {
   /** What a path in the commits yet to come is called today. */
   const today = new Map<string, string | null>();
   /** The most recent rename away from each path. */
@@ -283,7 +292,6 @@ function todaysNames(walk: HistoryWalk, context: HistoryContext): (string | null
     return row;
   });
 
-  const deleted = deletedPaths(walk.commits);
   const followed = new Map<string, string | null>();
   const follow = (path: string): string | null => {
     const known = followed.get(path);

@@ -3,7 +3,12 @@ import {
   provideBrowserGlobalErrorListeners,
   provideZonelessChangeDetection,
 } from '@angular/core';
-import { provideRouter, withComponentInputBinding } from '@angular/router';
+import {
+  PreloadAllModules,
+  provideRouter,
+  withComponentInputBinding,
+  withPreloading,
+} from '@angular/router';
 
 import { routes } from './app.routes';
 import { AzdProvider } from './core/git/azd/azd-provider';
@@ -18,7 +23,13 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
-    provideRouter(routes, withComponentInputBinding()),
+    provideRouter(
+      routes,
+      withComponentInputBinding(),
+      // Once the first page is shown, the tab gets the others, too: after a deploy
+      // the host no longer has the files of the build that is open here.
+      withPreloading(PreloadAllModules),
+    ),
     { provide: GIT_PROVIDERS, useExisting: GithubProvider, multi: true },
     { provide: GIT_PROVIDERS, useExisting: GitlabProvider, multi: true },
     { provide: GIT_PROVIDERS, useExisting: AzdProvider, multi: true },

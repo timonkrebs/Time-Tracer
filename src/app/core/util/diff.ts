@@ -3,9 +3,9 @@
  *
  * Implements Myers' O(ND) difference algorithm in its linear-space
  * (middle-snake / divide & conquer) variant, producing a *minimal* edit
- * script. Minimality matters here: the upcoming blame milestone attributes
- * lines to commits via these diffs, and a sloppy diff would mis-blame lines
- * that never actually changed.
+ * script. Minimality matters here: blame attributes lines to commits via
+ * these diffs, and a sloppy diff would mis-blame lines that never actually
+ * changed.
  */
 
 export type DiffOp =

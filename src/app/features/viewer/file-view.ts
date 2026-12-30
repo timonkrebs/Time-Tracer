@@ -486,7 +486,10 @@ export class FileView {
     if (!blame) return null;
     if (blame.status === 'unavailable' || blame.status === 'error') return blame.message ?? null;
     if (blame.status === 'ready' && blame.truncated) {
-      return 'Some lines predate the loaded history — load older commits in the History panel to attribute them.';
+      return (
+        blame.message ??
+        'Some lines predate the loaded history — load older commits in the History panel to attribute them.'
+      );
     }
     return null;
   });

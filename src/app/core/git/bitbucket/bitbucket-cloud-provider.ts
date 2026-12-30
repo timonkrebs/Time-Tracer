@@ -210,8 +210,9 @@ export class BitbucketCloudProvider implements GitProvider {
         messages,
       );
       if (branch.target?.hash) return branch.target.hash;
-    } catch {
+    } catch (error) {
       // Not a branch — a tag name can carry a slash too (release/1.0).
+      if ((error as RepoProviderError).kind !== 'invalid-ref') throw error;
     }
     const tag = await this.getJson<{ target?: { hash?: string } }>(
       slug,
@@ -222,6 +223,8 @@ export class BitbucketCloudProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
+    // Loading a branch again shows where the branches are now; the histories then follow.
+    if (!SHA_PATTERN.test(ref)) this.slashRefCache.clear();
     const target = await this.resolveSlashRef(slug, ref);
     const entries: TreeEntry[] = [];
     let resolvedCommit = SHA_PATTERN.test(target) ? target : '';
@@ -278,7 +281,7 @@ export class BitbucketCloudProvider implements GitProvider {
   }
 
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
-    return this.fetchSource(slug, path, ref);
+    return this.fetchSource(slug, path, await this.resolveSlashRef(slug, ref));
   }
 
   private async fetchSource(slug: RepoSlug, path: string, commit: string): Promise<RepoFile> {
@@ -475,7 +478,7 @@ export class BitbucketCloudProvider implements GitProvider {
         auth
           ? 'Bitbucket rejected the access token — check that it is valid and has Repositories: Read.'
           : 'Bitbucket denied anonymous access — this repository is private. A token (start page) can open it.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 404) {

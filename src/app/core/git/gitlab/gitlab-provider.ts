@@ -307,12 +307,12 @@ export class GitlabProvider implements GitProvider {
     if (response.ok) {
       return (await response.json()) as T;
     }
-    if (response.status === 401) {
+    if (response.status === 401 || response.status === 403) {
       throw new RepoProviderError(
         token
           ? 'GitLab rejected the access token — check it on the start page, or clear it to browse anonymously.'
           : 'GitLab requires authentication for this project — add a personal access token on the start page.',
-        'not-found',
+        'unauthorized',
       );
     }
     if (response.status === 429) {

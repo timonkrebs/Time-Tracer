@@ -52,6 +52,18 @@ describe('FileView blame virtualization', () => {
     expect(rendered).toBeLessThan(300);
   });
 
+  it('says why the older lines could not be traced further', async () => {
+    fixture.componentRef.setInput('state', textState(2));
+    const blame = { status: 'ready', lines: ['older', 'older'], truncated: true, processed: 30 };
+    fixture.componentRef.setInput('blame', blame);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('load older commits');
+
+    fixture.componentRef.setInput('blame', { ...blame, message: 'limit reached' });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('limit reached');
+  });
+
   // Blame is computed on `splitLines` and matched to the rows by line number.
   for (const [name, text] of [
     ['LF', 'a\nb\n'],

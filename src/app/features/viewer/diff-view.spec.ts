@@ -153,6 +153,29 @@ describe('DiffView split scrolling', () => {
     expect(left.scrollLeft).toBe(200);
   });
 
+  it('says why a side has no annotations', async () => {
+    const blame = (message: string, status = 'error') => ({
+      status,
+      lines: [],
+      truncated: false,
+      processed: 0,
+      message,
+    });
+    const message = () => fixture.nativeElement.querySelector('[role="alert"]')?.textContent;
+    fixture.componentRef.setInput('leftBlame', blame('limit reached'));
+    await fixture.whenStable();
+    expect(message()).toContain('limit reached');
+
+    fixture.componentRef.setInput('rightBlame', blame('not part of the history', 'unavailable'));
+    await fixture.whenStable();
+    expect(message()).toContain('not part of the history');
+    fixture.componentRef.setInput('rightBlame', null);
+
+    fixture.componentRef.setInput('leftBlame', null);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).not.toContain('limit reached');
+  });
+
   it('keeps Trace on the After side, never the Before side', () => {
     // The default fixture is a replace run (remove paired with add).
     const [before, after] = panes(fixture);

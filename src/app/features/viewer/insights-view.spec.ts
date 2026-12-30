@@ -274,6 +274,24 @@ describe('InsightsView', () => {
     expect(text()).toContain('Based on the last 3 commits, up to where the analysis stopped.');
   });
 
+  it('repeats the analysis that was stopped', async () => {
+    const stopped = (scope: Partial<HistoryScope>): CoChangeState =>
+      analysed(COUPLED, { scope: { complete: false, ...scope }, incomplete: 'limit reached' });
+    const asked = (): unknown[] => {
+      button('Try again')!.click();
+      return [analyzed, loadedAll, focused];
+    };
+
+    await setState(stopped({}));
+    expect(asked()).toEqual([1, 0, []]);
+    await setState(stopped({ limit: null })); // "Load all", on its way
+    expect(asked()).toEqual([1, 1, []]);
+    await setState({ ...CAPPED, incomplete: 'limit reached' }); // "Load all", at its first request
+    expect(asked()).toEqual([1, 2, []]);
+    await setFocus(stopped({ focus: 'src/auth.ts' }));
+    expect(asked()).toEqual([1, 2, ['src/auth.ts']]);
+  });
+
   it('prompts when there is no result yet, and emits from both buttons', () => {
     expect(text()).toContain('Find files that change together');
     button('Analyze recent history')!.click();
@@ -1017,6 +1035,19 @@ describe('InsightsView', () => {
       expect(text()).toContain('2020'); // the oldest cohort with live lines…
       expect(text()).not.toContain('2019'); // …not the fully-dead 2019 cohort
     });
+
+    it.each(['reading', 'computing', 'error'] as const)(
+      'does not call code the oldest while the Age walk is in status "%s"',
+      async (status) => {
+        await setState(PUNCH);
+        fixture.componentRef.setInput('survival', { ...SURVIVAL, status });
+        await fixture.whenStable();
+        button('Git Wrapped')!.click();
+        await fixture.whenStable();
+        expect(text()).toContain('Busiest day');
+        expect(text()).not.toContain('Oldest code alive');
+      },
+    );
   });
 
   describe('Surprising couplings', () => {
@@ -1110,6 +1141,8 @@ describe('InsightsView', () => {
 
       await setState({ ...CAPPED, status: 'computing' });
       expect(button('Load all')).toBeUndefined();
+      await setState({ ...CAPPED, incomplete: 'limit reached' }); // "Load all" got nowhere
+      expect(button('Load all')).toBeDefined();
       await setState(OVERVIEW); // read to the end within the limit
       expect(button('Load all')).toBeUndefined();
     });

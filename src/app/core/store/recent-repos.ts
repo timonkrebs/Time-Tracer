@@ -42,7 +42,8 @@ function sameRepo(a: RecentRepo, b: RecentRepo): boolean {
     (a.provider ?? 'github') === (b.provider ?? 'github') &&
     (a.host ?? '') === (b.host ?? '') &&
     a.owner.toLowerCase() === b.owner.toLowerCase() &&
-    a.repo.toLowerCase() === b.repo.toLowerCase()
+    // The hosts ignore case in names. Two folders can be called `App` and `app`.
+    (a.provider === 'local' ? a.repo === b.repo : a.repo.toLowerCase() === b.repo.toLowerCase())
   );
 }
 

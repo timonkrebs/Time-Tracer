@@ -117,6 +117,22 @@ describe('createFsaFs', () => {
     await expect(fs.promises.stat('/nope')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('looks for `.git` once, although the library asks ahead of every object', async () => {
+    await fs.promises.stat('/.git');
+    const lookups = [root.dirLookups, root.fileLookups];
+    expect((await fs.promises.stat('/.git')).isDirectory()).toBe(true);
+    expect([root.dirLookups, root.fileLookups]).toEqual(lookups);
+  });
+
+  it('sees when a file has taken the place of a directory', async () => {
+    const heads = makeTree({ feature: { login: 'c1' } }); // a branch called feature/login
+    dir('.git').children.set('heads', heads);
+    expect(await fs.promises.readdir('/.git/heads/feature')).toEqual(['login']);
+
+    heads.children.set('feature', makeTree({ feature: 'c2' }).children.get('feature')!);
+    expect((await fs.promises.stat('/.git/heads/feature')).isFile()).toBe(true);
+  });
+
   it('rejects every write with EROFS', async () => {
     await expect(fs.promises.writeFile('/x', 'y')).rejects.toMatchObject({ code: 'EROFS' });
     await expect(fs.promises.mkdir('/d')).rejects.toMatchObject({ code: 'EROFS' });
@@ -174,6 +190,18 @@ describe('createFsaFs', () => {
       code: 'ENOENT',
     });
     expect(dir('.git/objects/aa').fileLookups).toBe(1);
+  });
+
+  it('looks for object files again after a refresh (git gc moves the objects)', async () => {
+    await expect(fs.promises.readFile('/.git/objects/ff/0011')).rejects.toThrow();
+    await fs.promises.readdir('/.git/objects/pack');
+
+    dir('.git/objects').children.set('ff', makeTree({ '0011': 'appeared' }));
+    dir('.git/objects/pack').children.set('pack-2.idx', file('.git/objects/pack/pack-1.idx'));
+    fs.refresh!();
+
+    expect(await fs.promises.readFile('/.git/objects/ff/0011', 'utf8')).toBe('appeared');
+    expect(await fs.promises.readdir('/.git/objects/pack')).toContain('pack-2.idx');
   });
 
   it('keeps retrying missing working-tree paths (no negative cache outside .git/objects)', async () => {

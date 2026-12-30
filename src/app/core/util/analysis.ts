@@ -18,6 +18,8 @@ export interface AggregateInput {
   readonly history: HistoryDataset;
   /** Current-tree file sizes (path → bytes). */
   readonly sizes: ReadonlyMap<string, number>;
+  /** Whether the listing behind the sizes is cut off, so that it lacks files that exist. */
+  readonly truncated?: boolean;
   readonly minSupport?: number;
 }
 
@@ -45,7 +47,12 @@ const EMPTY_FORECAST: Forecast = { files: [], splitAt: 0, from: 0, to: 0 };
  * Runs every Insights analysis over one dataset. A single file's history (a
  * dataset with a `focus`) only yields coupling; the other metrics are repo-wide.
  */
-export function aggregateInsights({ history, sizes, minSupport }: AggregateInput): AggregateResult {
+export function aggregateInsights({
+  history,
+  sizes,
+  truncated = false,
+  minSupport,
+}: AggregateInput): AggregateResult {
   const { commits, scope } = history;
   const result = computeCoChange(commits, { minSupport });
   if (scope.focus !== undefined) {
@@ -63,13 +70,15 @@ export function aggregateInsights({ history, sizes, minSupport }: AggregateInput
   // project or an old tag is not read as if everyone had left since.
   const now = scope.to === null ? undefined : Date.parse(scope.to);
   const knowledge = computeKnowledgeRisk(commits, sizes, { now });
+  // A listing that is cut off lacks files that exist; the history knows some that do not.
+  const exists = (path: string): boolean =>
+    sizes.has(path) || (truncated && !history.deleted.has(path));
   return {
     result,
     hotspots: computeHotspots(commits, sizes, { now }),
     teamGraph: computeTeamGraph(commits),
-    // Knowledge-loss risk only makes sense for files that still exist, so drop any
-    // touched in history but since deleted from the current tree (absent from `sizes`).
-    knowledge: { ...knowledge, files: knowledge.files.filter((file) => sizes.has(file.path)) },
+    // Knowledge-loss risk only makes sense for files that still exist.
+    knowledge: { ...knowledge, files: knowledge.files.filter((file) => exists(file.path)) },
     forecast: computeForecast(commits),
   };
 }
