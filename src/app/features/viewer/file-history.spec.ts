@@ -111,6 +111,9 @@ describe('FileHistory', () => {
     list().scrollTop = 300;
     await show(null, 12);
     expect(list().scrollTop).toBe(300); // where the reader went to load older ones
+    fixture.componentRef.setInput('path', 'b.md'); // the history of which is at hand, too
+    await fixture.whenStable();
+    expect(list().scrollTop).toBe(0);
     rects.mockRestore();
   });
 

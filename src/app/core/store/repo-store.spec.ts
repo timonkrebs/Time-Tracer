@@ -1993,6 +1993,22 @@ describe('RepoStore', () => {
       expect(store.selectedBlame()).toMatchObject({ status: 'unavailable', message: gone.message });
     });
 
+    it('is unavailable for a file that the branch has deleted, or never had', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      for (const path of ['deleted.md', 'src']) {
+        await store.loadBlame(path);
+        expect(store.blameFor(path, null)).toMatchObject({ status: 'unavailable' });
+      }
+
+      provider.listCommitsResult = () => Promise.resolve([]);
+      await store.loadBlame('elsewhere.md', 'side');
+      const message = 'No commit history found for this file on this branch.';
+      expect(store.blameFor('elsewhere.md', 'side')).toMatchObject({
+        status: 'unavailable',
+        message,
+      });
+    });
+
     it('is unavailable when the viewed version is not in the history', async () => {
       provider.listCommitsResult = ({ ref }) =>
         Promise.resolve([commit(ref === 'ghost' ? 'elsewhere' : 'c1')]);

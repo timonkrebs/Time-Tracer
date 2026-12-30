@@ -83,7 +83,7 @@ describe('FileView blame virtualization', () => {
     fixture.componentRef.setInput('state', textState(2));
 
     await show({ status: 'ready', truncated: true });
-    expect(notice().textContent).toContain('have not been read yet');
+    expect(notice().textContent).toContain('come from commits further back');
     notice().querySelector('button')!.click(); // "Look further back"
     for (const cell of fixture.nativeElement.querySelectorAll('.blame-tooltip')) cell.click();
     const commit = { sha: owner.commit.sha, line: 7 };

@@ -1314,8 +1314,9 @@ export class RepoStore {
     const v0 = await this.ensureFile(path, at);
     if (!live()) return;
     if (v0.status !== 'ready') {
-      // A commit that has not got the file never will have it.
-      const absent = at !== null && v0.status === 'error' && v0.kind === 'not-found';
+      // A commit that has not got the file never will have it. Nor will the loaded tree.
+      const listed = at === null && this.entriesByPath().get(path)?.kind === 'file';
+      const absent = v0.status === 'error' && v0.kind === 'not-found' && !listed;
       const message = v0.status === 'error' ? v0.message : 'The file content could not be loaded.';
       fail(absent ? 'unavailable' : 'error', message);
       return;
@@ -1572,7 +1573,8 @@ export class RepoStore {
       new RepoProviderError(history.error ?? 'The file history could not be loaded.', 'unknown');
     if (history.pages === 0 || !live()) throw failure();
     if (history.commits.length === 0) {
-      throw new RepoProviderError('No commit history found for this file.', 'not-found');
+      const message = 'No commit history found for this file on this branch.';
+      throw new RepoProviderError(message, 'not-found');
     }
 
     const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');

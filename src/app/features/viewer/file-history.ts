@@ -341,7 +341,9 @@ import { CopyButton } from './copy-button';
             }
             @default {
               @if (commits().length === 0 && status() === 'ready') {
-                <p class="px-3 py-2 text-xs text-zinc-600">No commits found for this file.</p>
+                <p class="px-3 py-2 text-xs text-zinc-600">
+                  No commits found for this file on this branch.
+                </p>
               }
               @for (commit of commits(); track commit.sha) {
                 <button
@@ -535,6 +537,7 @@ export class FileHistory {
     // the list alone: scrollIntoView would also move a page too narrow for the panel.
     afterRenderEffect(() => {
       const list = this.list()?.nativeElement;
+      this.path(); // each file has a list of its own
       if (!list || this.listedSha() === undefined || this.trace()) return;
       const entry = list.querySelector('[aria-current]')!.getBoundingClientRect();
       const { top, bottom } = list.getBoundingClientRect();

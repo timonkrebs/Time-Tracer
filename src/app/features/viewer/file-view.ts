@@ -484,7 +484,7 @@ export class FileView {
   protected readonly blameNotice = computed(() => {
     const blame = this.blameActive() ? this.blame() : null;
     if (blame?.truncated) {
-      const text = 'Some lines come from commits that have not been read yet.';
+      const text = 'Some lines come from commits further back.';
       return {
         text,
         action: this.blameComputing() ? 'Looking further back…' : 'Look further back',

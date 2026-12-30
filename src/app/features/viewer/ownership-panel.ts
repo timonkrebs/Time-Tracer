@@ -19,7 +19,7 @@ const MAX_AUTHORS = 8;
     @if (summary().attributedLines === 0) {
       <p class="text-xs text-zinc-600">
         @if (summary().olderLines > 0) {
-          All lines come from commits that have not been read yet.
+          All lines come from commits further back.
         } @else if (summary().pendingLines === 0) {
           Nothing to attribute.
         } @else if (!stopped()) {
@@ -574,7 +574,7 @@ function ownersToCsv(summary: OwnershipSummary): string {
   // Lines from further back would otherwise silently vanish — the shares above
   // cover only attributed lines, so name the remainder.
   if (summary.olderLines > 0) {
-    rows.push(['(unattributed: from commits not read yet)', summary.olderLines, '', '', '']);
+    rows.push(['(unattributed: from commits further back)', summary.olderLines, '', '', '']);
   }
   return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
@@ -583,7 +583,7 @@ function ownersToCsv(summary: OwnershipSummary): string {
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
-    // Lines from commits that have not been read — author shares exclude them.
+    // Lines from commits further back — author shares exclude them.
     olderLines: summary.olderLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,

@@ -1298,7 +1298,7 @@ describe('ViewerPage (integration)', () => {
 
     await vi.waitFor(async () => {
       const text = await textOnScreen();
-      expect(text).toContain('Some lines come from commits that have not been read');
+      expect(text).toContain('Some lines come from commits further back.');
       expect(text).toContain('Load all'); // pagination control (history auto-opened)
     });
     expect(await textOnScreen()).not.toContain('01.01.2020 Zoe'); // root not attributed yet
@@ -1309,7 +1309,7 @@ describe('ViewerPage (integration)', () => {
       const text = await textOnScreen();
       // The whole history is now loaded: the notice clears and the oldest line
       // is attributed to the root commit — i.e. the annotations updated.
-      expect(text).not.toContain('Some lines come from commits that have not been read');
+      expect(text).not.toContain('Some lines come from commits further back.');
       expect(text).toContain('01.01.2020 Zoe');
     });
   });
@@ -2550,7 +2550,9 @@ describe('ViewerPage (integration)', () => {
       expect(router.url).toContain(`at=${OLD_SHA}`);
     });
 
-    clickButton('refactor: rename thruster to engine');
+    const renamed = 'refactor: rename thruster to engine';
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain(renamed));
+    clickButton(renamed);
 
     await vi.waitFor(async () => {
       expect(router.url).toContain('path=src%2Fthruster.ts');

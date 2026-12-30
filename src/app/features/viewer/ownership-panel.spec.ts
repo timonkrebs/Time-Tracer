@@ -87,7 +87,7 @@ describe('OwnershipPanel', () => {
     fixture.componentRef.setInput('blame', blame);
     fixture.componentRef.setInput('fileSummary', summarize(['older', 'older']));
     await fixture.whenStable();
-    expect(text()).toContain('All lines come from commits that have not been read yet.');
+    expect(text()).toContain('All lines come from commits further back.');
     button('Look further back')!.click();
     expect(clicks).toBe(1);
 
@@ -211,7 +211,7 @@ describe('OwnershipPanel', () => {
 
       // Author shares cover only attributed lines; the older remainder must
       // be visible in the export, not silently dropped.
-      expect(csv).toContain('(unattributed: from commits not read yet),1');
+      expect(csv).toContain('(unattributed: from commits further back),1');
       expect(JSON.parse(json).olderLines).toBe(1);
     } finally {
       URL.createObjectURL = original.create;

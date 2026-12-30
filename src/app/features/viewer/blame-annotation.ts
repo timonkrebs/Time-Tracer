@@ -108,7 +108,7 @@ export function buildAnnotationCells(
       return {
         ...EMPTY_CELL,
         label: '· · ·',
-        title: 'Comes from a commit that has not been read yet. Click to look further back.',
+        title: 'Comes from a commit further back. Click to look for it.',
         labelClass: 'text-zinc-500',
       };
     }
