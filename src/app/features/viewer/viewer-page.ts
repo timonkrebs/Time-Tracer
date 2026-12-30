@@ -13,7 +13,12 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { LocalRepos } from '../../core/git/local/local-repos';
-import { FileState, RepoProviderError, toRepoProviderError } from '../../core/models';
+import {
+  FileState,
+  RepoErrorKind,
+  RepoProviderError,
+  toRepoProviderError,
+} from '../../core/models';
 import {
   CO_CHANGE_COMMIT_CAP,
   FOLDER_OWNERSHIP_CAP,
@@ -488,9 +493,9 @@ interface OpenStep {
             />
           } @else {
             <section class="flex min-w-0 flex-1 flex-col bg-zinc-950">
-              @if (atInvalid()) {
+              @if (atProblem(); as problem) {
                 <app-notice-bar role="status">
-                  The commit in this link isn't a valid commit id — showing the newest version.
+                  {{ problem }} Showing the newest version.
                 </app-notice-bar>
               }
               @if (store.selectedPath()) {
@@ -807,15 +812,29 @@ export class ViewerPage {
 
   /**
    * The `at` query param, accepted only when it can name a commit (7–64 hex
-   * chars, not the all-zero null sha). Anything else — a truncated link, a
-   * fabricated value — is dropped so the viewer shows the newest version with
-   * a notice instead of a navigable-looking dead state.
+   * chars, not the all-zero null sha) and as long as it is not known to name
+   * none. Anything else — a truncated link, a fabricated value — is dropped so
+   * the viewer shows the newest version with a notice instead of a
+   * navigable-looking dead state.
    */
   private readonly atParam = computed(() => {
     const at = this.at() || null;
-    if (!at) return null;
+    if (!at || this.atUnknown() !== null) return null;
     // Lower-cased: shas key caches and history lookups, which store lowercase.
     return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at.toLowerCase() : null;
+  });
+
+  /** Why the id in the link stands for no commit, once this is known. */
+  private readonly atUnknown = linkedSignal<string | null>(() => {
+    this.at();
+    this.store.phase(); // a repository that is loaded again may have it
+    return null;
+  });
+
+  /** Why the link does not lead to the version it names. */
+  protected readonly atProblem = computed(() => {
+    if (!this.at() || this.atParam()) return null;
+    return this.atUnknown() ?? "The commit in this link isn't a valid commit id.";
   });
 
   /** Whether the id in the link is a shortened one. Everything else compares full ones. */
@@ -836,9 +855,6 @@ export class ViewerPage {
       ? { status: 'loading', path }
       : null;
   });
-
-  /** True when the URL carried an `at` value that cannot name a commit. */
-  protected readonly atInvalid = computed(() => !!(this.at() || null) && !this.atParam());
 
   /** Blame is available in both views: gutter in File, split in Changes. */
   protected readonly blameOn = computed(() => this.blame() !== '0');
@@ -1036,22 +1052,16 @@ export class ViewerPage {
       );
     });
 
+    // Looks the commit of the link up when its id is shortened, and when the file is
+    // not there at a full one: perhaps there is no such commit.
     effect(() => {
+      this.router.lastSuccessfulNavigation(); // which closes a look-up that is on its way
       const at = this.atParam();
-      const shortened = this.store.phase() === 'ready' && this.atShortened();
+      const file = this.store.selectedFile();
+      const missing = file?.status === 'error' && !this.canRecover(file);
+      const doubtful = this.store.phase() === 'ready' && (this.atShortened() || missing);
       untracked(() => {
-        if (!at || !shortened) return;
-        void this.step(
-          () => this.store.fullSha(at),
-          (sha) => {
-            void this.router.navigate([], {
-              relativeTo: this.route,
-              queryParams: { at: sha },
-              queryParamsHandling: 'merge',
-              replaceUrl: true,
-            });
-          },
-        );
+        if (at && doubtful && !this.openStep()) this.lookUpAt(at);
       });
     });
 
@@ -1060,7 +1070,7 @@ export class ViewerPage {
       const path = this.path() || null;
       const at = this.atParam();
       untracked(() => {
-        if (!ready) return;
+        if (!ready) return this.store.clearSelection(); // the file of another link
         if (path) {
           void this.store.openFile(path, at);
           if (at && !this.historyAutoOpened) {
@@ -1769,8 +1779,30 @@ export class ViewerPage {
     take(found);
   }
 
+  /** Puts the full id into the link, or gives up the one that stands for no commit. */
+  private lookUpAt(at: string): void {
+    const lookUp = async (): Promise<{ sha?: string; unknown?: string }> => {
+      try {
+        return { sha: await this.store.fullSha(at) };
+      } catch (reason) {
+        const error = toRepoProviderError(reason);
+        if (this.canRecover(error)) throw error;
+        return { unknown: error.message };
+      }
+    };
+    void this.step(lookUp, ({ sha, unknown }) => {
+      if (unknown !== undefined) return this.atUnknown.set(unknown);
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: { at: sha },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      });
+    });
+  }
+
   /** Whether it can help to ask again: not for what does not exist. */
-  protected canRecover({ kind }: RepoProviderError): boolean {
+  protected canRecover({ kind }: { kind: RepoErrorKind }): boolean {
     return kind !== 'not-found' && kind !== 'invalid-ref';
   }
 

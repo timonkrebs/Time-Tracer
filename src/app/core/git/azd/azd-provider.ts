@@ -214,6 +214,10 @@ export class AzdProvider implements GitProvider {
   }
 
   async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+    if (!SHA_PATTERN.test(sha)) {
+      const message = 'Azure DevOps finds a commit only by its full id.';
+      throw new RepoProviderError(message, 'invalid-ref');
+    }
     const data = await this.requestJson<AzdCommit>(
       `${repoApi(slug)}/commits/${encodeURIComponent(sha)}?${API_VERSION}`,
       { notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.` },

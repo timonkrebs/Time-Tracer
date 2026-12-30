@@ -623,7 +623,7 @@ describe('ViewerPage (integration)', () => {
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${'0'.repeat(40)}`);
     await vi.waitFor(async () => {
       const text = await textOnScreen();
-      expect(text).toContain("isn't a valid commit id");
+      expect(text).toContain("isn't a valid commit id. Showing the newest version.");
       expect(text).toContain('Go!'); // the newest version renders, not a dead state
       expect(text).not.toContain('Viewing at');
     });
@@ -825,6 +825,13 @@ describe('ViewerPage (integration)', () => {
 
   describe('a shortened commit id in the link', () => {
     const link = (at: string) => `/r/acme/rocket?path=README.md&at=${at}&view=diff`;
+    const looking = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
+    const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar');
+    const noticed = (reason: string) =>
+      vi.waitFor(async () => {
+        await textOnScreen();
+        expect(notice()?.textContent).toContain(reason);
+      });
     const answer = (status: number, body: unknown) => {
       const others = fetch as (url: string) => Promise<Response>;
       vi.stubGlobal('fetch', async (url: string) =>
@@ -855,12 +862,11 @@ describe('ViewerPage (integration)', () => {
       expect(asked).toEqual(['/repos/acme/rocket/commits/a1b2c3d']); // used for nothing else
     });
 
-    it('that stands for no commit is called unknown', async () => {
+    it('gives way to the newest version when it stands for no commit', async () => {
       answer(422, { message: 'No commit found for SHA: abcdef1' });
-      const release = hold((url) => url.pathname.endsWith('/abcdef1'));
+      const asked: string[] = [];
+      const release = hold((url) => url.pathname.endsWith('/abcdef1') && !!asked.push(url.href));
       await harness.navigateByUrl(link('abcdef1'));
-
-      const looking = () => harness.routeNativeElement!.querySelector('[role="progressbar"]');
       await vi.waitFor(async () => {
         const text = await textOnScreen();
         expect(looking()).not.toBeNull();
@@ -868,14 +874,68 @@ describe('ViewerPage (integration)', () => {
       });
       release();
 
-      const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar');
-      await vi.waitFor(async () => {
-        const text = await textOnScreen();
-        expect(notice()?.textContent).toContain('Commit abcdef1 was not found');
-        expect(text).toContain('Select a file');
-      });
+      const reason = 'Commit abcdef1 was not found in this repository. Showing the newest version.';
+      await noticed(reason);
       expect(notice()!.querySelector('button')).toBeNull(); // trying again would not help
+      await vi.waitFor(async () => expect(await textOnScreen()).toContain('Go!'));
+
+      await harness.navigateByUrl(`${link('abcdef1')}&blame=0`);
+      await noticed(reason);
+      expect(asked).toHaveLength(1);
+
+      await harness.navigateByUrl(link('0'.repeat(40)));
+      await noticed("isn't a valid commit id");
     });
+
+    it('is looked up although the reader switches something meanwhile', async () => {
+      answer(200, NEW_COMMIT);
+      const release = hold((url) => url.pathname.endsWith('/a1b2c3d'));
+      await harness.navigateByUrl(link('a1b2c3d'));
+      await vi.waitFor(() => expect(looking()).not.toBeNull());
+      await harness.navigateByUrl(`${link('a1b2c3d')}&blame=0`);
+      release();
+      await vi.waitFor(async () => {
+        expect(await textOnScreen()).toContain('Viewing at');
+        expect(router.url).toBe(`${link(NEW_SHA)}&blame=0`);
+      });
+    });
+
+    it('stays, with the reason, while it cannot be looked up', async () => {
+      await harness.navigateByUrl('/r/acme/rocket?path=PAGED.md');
+      await vi.waitFor(async () => expect(await textOnScreen()).toContain('Current version'));
+      answer(500, {});
+      await harness.navigateByUrl(link('a1b2c3d'));
+      await noticed('failed with status 500');
+      expect(await textOnScreen()).not.toContain('Current version'); // of the other file
+
+      await harness.navigateByUrl(`${link('a1b2c3d')}&blame=0`);
+      await noticed('failed with status 500');
+      answer(200, NEW_COMMIT);
+      notice()!.querySelector('button')!.click(); // Try again
+      await vi.waitFor(() => expect(router.url).toBe(`${link(NEW_SHA)}&blame=0`));
+    });
+  });
+
+  it.each(['file', 'diff'])('says that no commit has the id in the link: %s', async (view) => {
+    await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${'ab'.repeat(20)}&view=${view}`);
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('Commit abababa was not found in this repository. Showing the newest');
+      expect(text).toContain('Go!');
+      expect(text).toContain('docs: update readme'); // the history
+    });
+  });
+
+  it('keeps to the commit in the link when it is only the file that is missing', async () => {
+    const link = `/r/acme/rocket?path=src%2Fengine.ts&at=${OLD_SHA}&view=file`;
+    const asked: string[] = [];
+    hold((url) => url.pathname.includes('/commits/') && asked.push(url.pathname) < 0);
+    await harness.navigateByUrl(link);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('does not exist at'));
+    await vi.waitFor(() => expect(asked).toEqual([`/repos/acme/rocket/commits/${OLD_SHA}`]));
+    expect(await textOnScreen()).toContain('does not exist at');
+    expect(harness.routeNativeElement!.querySelector('app-notice-bar')).toBeNull();
+    expect(router.url).toBe(link);
   });
 
   it('steps between commits with the older/newer controls', async () => {
@@ -2276,21 +2336,8 @@ describe('ViewerPage · local repository', () => {
     harness = await RouterTestingHarness.create();
   });
 
-  it('reads the folder again on demand, keeping the open file', async () => {
-    await harness.navigateByUrl('/local/demo?path=readme.md');
-    await vi.waitFor(async () => {
-      const text = await textOnScreen();
-      expect(text).toContain('hello world');
-      expect(text).toContain('1 file · 0 folders');
-    });
-
-    // Two files are committed in the terminal meanwhile…
-    await fs.promises.writeFile('/readme.md', 'hello again\n');
-    await fs.promises.writeFile('/new.md', 'new\n');
-    await git.add({ fs, dir: '/', filepath: ['readme.md', 'new.md'] });
-    const author = { name: 'Bob', email: 'bob@example.com' };
-    await git.commit({ fs, dir: '/', message: 'second', author });
-    // …and reconnecting opens the folder with nothing cached.
+  /** Reconnecting opens the folder with nothing cached. */
+  const reload = (): void => {
     const repos = TestBed.inject(LocalRepos);
     vi.spyOn(repos, 'reconnect').mockImplementation(async (name) => {
       repos.register(name, { promises: fs.promises });
@@ -2299,6 +2346,23 @@ describe('ViewerPage · local repository', () => {
     harness
       .routeNativeElement!.querySelector<HTMLButtonElement>('[aria-label="Reload folder"]')!
       .click();
+  };
+
+  it('reads the folder again on demand, keeping the open file', async () => {
+    await harness.navigateByUrl('/local/demo?path=readme.md');
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('hello world');
+      expect(text).toContain('1 file · 0 folders');
+    });
+
+    // Two files are committed in the terminal meanwhile.
+    await fs.promises.writeFile('/readme.md', 'hello again\n');
+    await fs.promises.writeFile('/new.md', 'new\n');
+    await git.add({ fs, dir: '/', filepath: ['readme.md', 'new.md'] });
+    const author = { name: 'Bob', email: 'bob@example.com' };
+    await git.commit({ fs, dir: '/', message: 'second', author });
+    reload();
 
     await vi.waitFor(async () => {
       const text = await textOnScreen();
@@ -2314,13 +2378,38 @@ describe('ViewerPage · local repository', () => {
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('hello world'));
     expect(TestBed.inject(Router).url).toContain(`at=${oid}`);
 
-    await harness.navigateByUrl('/local/demo?path=readme.md&view=file&at=abcdef1');
+    // One that is fetched later is found once the folder is read again.
+    const author = { name: 'Bob', email: 'bob@example.com' };
+    const branch = { ref: 'refs/heads/topic', parent: [oid] };
+    const later = await git.commit({ fs, dir: '/', message: 'later', author, ...branch });
+    const file = `/.git/objects/${later.slice(0, 2)}/${later.slice(2)}`;
+    const content = await fs.promises.readFile(file);
+    await fs.promises.unlink(file);
+
+    await harness.navigateByUrl(`/local/demo?path=readme.md&view=file&at=${later.slice(0, 7)}`);
     const notice = () => harness.routeNativeElement!.querySelector('app-notice-bar');
     await vi.waitFor(async () => {
       await textOnScreen();
-      expect(notice()?.textContent).toContain('Commit abcdef1 was not found');
+      expect(notice()?.textContent).toContain(`Commit ${later.slice(0, 7)} was not found`);
     });
     expect(notice()!.querySelector('button')).toBeNull();
+
+    await fs.promises.writeFile(file, content);
+    reload();
+    await vi.waitFor(async () => {
+      await textOnScreen();
+      expect(notice()).toBeNull();
+      expect(TestBed.inject(Router).url).toContain(`at=${later}`);
+    });
+  });
+
+  it('shows the newest version when the folder does not have the commit in the link', async () => {
+    await harness.navigateByUrl(`/local/demo?path=readme.md&view=file&at=${'ab'.repeat(20)}`);
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text).toContain('Commit abababa was not found in this repository. Showing the newest');
+      expect(text).toContain('hello world');
+    });
   });
 
   it('offers to reconnect a folder after the page was reloaded', async () => {

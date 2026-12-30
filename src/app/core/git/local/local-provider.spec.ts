@@ -956,10 +956,9 @@ describe('LocalGitProvider', () => {
         kind: 'not-found',
         message,
       });
-      await expect(provider.getTree(slug, c1)).rejects.toMatchObject({
-        kind: 'invalid-ref',
-        message,
-      });
+      const error = { kind: 'invalid-ref', message };
+      await expect(provider.getTree(slug, c1)).rejects.toMatchObject(error);
+      await expect(provider.getCommit(slug, c1)).rejects.toMatchObject(error);
     });
 
     it('goes on where the parent is there all the same, by way of another branch', async () => {

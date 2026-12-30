@@ -3822,10 +3822,11 @@ export class RepoStore {
     }
   }
 
-  /** The full id of the commit that a shortened one stands for. Rejects when there is none. */
+  /** The full id of the commit with this, perhaps shortened, id. Rejects when there is none. */
   async fullSha(sha: string): Promise<string> {
     const slug = this._slug();
-    return slug ? (await this.resolveCommit(slug, sha)).sha : sha;
+    if (!slug || this._commitsBySha().has(sha)) return sha;
+    return (await this.resolveCommit(slug, sha)).sha;
   }
 
   /** Commit metadata by sha, served from cache when already seen. */

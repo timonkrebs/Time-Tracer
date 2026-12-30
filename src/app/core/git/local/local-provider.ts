@@ -900,7 +900,9 @@ export class LocalGitProvider implements GitProvider {
           (git, repo) => git.expandOid({ ...repo, oid: sha }),
           `Commit ${sha} was not found in this repository.`,
         );
-    return mapCommit(await this.commitAt(fs, oid));
+    const commit = await this.commitIfCloned(fs, oid);
+    if (!commit) throw new RepoProviderError(notCloned(oid), 'invalid-ref');
+    return mapCommit(commit);
   }
 
   async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {

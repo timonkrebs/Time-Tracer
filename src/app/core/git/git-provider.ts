@@ -113,7 +113,7 @@ export interface GitProvider {
    */
   lastChange?(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null>;
 
-  /** A single commit by sha — used to resolve parents for diffs/blame. */
+  /** A single commit by sha, which may be shortened where the host knows such ones. */
   getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo>;
 
   /**
