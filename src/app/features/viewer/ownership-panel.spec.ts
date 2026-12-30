@@ -101,6 +101,33 @@ describe('OwnershipPanel', () => {
     expect(button('further back')).toBeUndefined();
   });
 
+  it.each([
+    ['none', [null, null], /Folder/],
+    ['some', [null, line('Ada')], /1 of 2 lines attributed.*Folder.*1 of 2 lines attributed/],
+  ])(
+    'expects no more when %s of the lines have got an author in the end',
+    async (_, lines, all) => {
+      const message = 'An older version of this file is too large to be read here.';
+      const blame = { status: 'ready', lines, truncated: false, place: 0, processed: 5, message };
+      fixture.componentRef.setInput('blame', blame);
+      fixture.componentRef.setInput('fileSummary', summarize(lines));
+      const scan = {
+        filesTotal: 1,
+        filesScanned: 1,
+        matchedTotal: 1,
+        capped: false,
+        files: ['a.ts'],
+      };
+      const folder = { status: 'ready', path: 'src/app', summary: summarize(lines), ...scan };
+      fixture.componentRef.setInput('folder', folder);
+      await fixture.whenStable();
+
+      expect(text()).toContain(message);
+      expect(text()).toMatch(all);
+      expect(text()).not.toMatch(/Annotating|still computing|Nothing to attribute/);
+    },
+  );
+
   it('renders per-author shares and the bus factor once a summary is set', async () => {
     fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
     await fixture.whenStable();

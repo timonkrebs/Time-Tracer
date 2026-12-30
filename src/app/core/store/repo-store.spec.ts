@@ -223,6 +223,24 @@ class FilePast {
   }
 }
 
+/** Has the versions at `shas` be too large to be read. */
+function tooLarge(provider: FakeProvider, ...shas: string[]): void {
+  const answer = provider.fileAtRefResult;
+  provider.fileAtRefResult = (path, ref) =>
+    shas.includes(ref)
+      ? Promise.resolve({ kind: 'too-large', path, sha: `at-${ref}`, size: 9_000_000 })
+      : answer(path, ref);
+}
+
+/** c3 made a small file large, and c4 made it small again. */
+const swollen = new FilePast([
+  [commit('c5', ['c4']), 'A\nB\nC\nD\nE\n'],
+  [commit('c4', ['c3']), 'A\nB\nC\nD\n'],
+  [commit('c3', ['c2']), 'A\nB\nC\nD\nmuch\nmore\n'],
+  [commit('c2', ['c1']), 'A\nB\nC\nD\n'],
+  [commit('c1'), 'A\nB\nC\n'],
+]);
+
 /**
  * The clock of whoever made b0 was ahead: it is listed before c1, which has its lines
  * from there by way of g, a commit that left the file alone.
@@ -2058,6 +2076,35 @@ describe('RepoStore', () => {
       },
     );
 
+    it('names no commit for lines from before a version that is too large to be read', async () => {
+      swollen.serve(provider, 'c5');
+      tooLarge(provider, 'c3');
+      await store.openFile('README.md');
+      await store.loadBlame('README.md');
+
+      expect(ownerShas()).toEqual([null, null, null, null, 'c5']);
+      expect(store.selectedBlame()).toMatchObject({
+        status: 'ready',
+        truncated: false,
+        message: expect.stringContaining('too large'),
+      });
+    });
+
+    it('takes the marks back when it comes to such a version later', async () => {
+      serveLongPast(provider);
+      provider.fileResult = (entry) => text(entry.path, entry.sha, 'same\n');
+      provider.fileAtRefResult = (path, ref) => text(path, ref, 'same\n');
+      tooLarge(provider, 'c40');
+      await store.openFile('README.md');
+      await store.loadBlame('README.md');
+      expect(ownerShas()).toEqual(['older']);
+
+      await store.blameFurther('README.md', null, () => true);
+      await store.loadBlame('README.md');
+      expect(ownerShas()).toEqual([null]);
+      expect(store.selectedBlame()?.truncated).toBe(false);
+    });
+
     describe('with parallel branches', () => {
       // Two pull requests branch off b0 and both edit the file: b1 inserts P1,
       // b2 inserts P2. m1 merges b1 (the file is b1's, so the listing skips
@@ -2093,6 +2140,35 @@ describe('RepoStore', () => {
         // A, P1, B, P2, C — pairing m2 with b2 would have credited P1 to m2.
         expect(ownerShas()).toEqual(['b0', 'b1', 'b0', 'b2', 'b0']);
         expect(ownerLines()).toEqual([1, 2, 2, 3, 3]);
+      });
+
+      it('names no commit for lines that only a version too large to be read can have', async () => {
+        past.serve(provider, 'm2');
+        tooLarge(provider, 'b2');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(ownerShas()).toEqual(['b0', 'b1', 'b0', null, 'b0']);
+        expect(store.selectedBlame()).toMatchObject({
+          status: 'ready',
+          truncated: false,
+          message: expect.stringContaining('too large'),
+        });
+      });
+
+      it('does not mind a version too large to be read when others have all the lines', async () => {
+        new FilePast([
+          [commit('m2', ['b2', 'b1']), 'P1\nB\n'],
+          [commit('b2', ['b0']), 'A\nB\nP2\n'],
+          [commit('b1', ['b0']), 'A\nP1\nB\n'],
+          [commit('b0'), 'A\nB\n'],
+        ]).serve(provider, 'm2');
+        tooLarge(provider, 'b2');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(ownerShas()).toEqual(['b1', 'b0']);
+        expect(store.selectedBlame()?.message).toBeUndefined();
       });
 
       it('marks lines whose version lies beyond the loaded pages as older', async () => {
@@ -2806,6 +2882,21 @@ describe('RepoStore', () => {
       expect(store.lineTrace()).toBeNull();
     });
 
+    it('names no origin before a version that is too large to be read', async () => {
+      swollen.serve(provider, 'c5');
+      tooLarge(provider, 'c3');
+      await store.openFile('README.md');
+      await store.startLineTrace('README.md', 'c5', { start: 1, end: 5 });
+
+      const trace = store.lineTrace();
+      expect(trace).toMatchObject({
+        status: 'error',
+        origin: null,
+        message: expect.stringContaining('too large'),
+      });
+      expect(trace?.commits.map(({ sha }) => sha)).toEqual(['c5']);
+    });
+
     describe('with parallel branches', () => {
       // Same shape as the blame case: b1 and b2 branch off b0, m1 (unlisted)
       // merges b1, m2 merges b2; the listing interleaves them by date.
@@ -2818,6 +2909,20 @@ describe('RepoStore', () => {
       ];
 
       beforeEach(() => new FilePast(merged).serve(provider, 'm2'));
+
+      it.each([
+        ['names no origin that only a version too large to be read can tell', 'b2', null],
+        ['follows the lines past a version too large to be read', 'm1', 'b2'],
+      ])('%s', async (_, large, origin) => {
+        tooLarge(provider, large);
+        await store.openFile('README.md');
+        await store.startLineTrace('README.md', 'm2', { start: 4, end: 4 }); // P2
+
+        const trace = store.lineTrace();
+        expect(trace?.origin?.sha ?? null).toBe(origin);
+        expect(trace?.status).toBe(origin ? 'ready' : 'error');
+        expect(trace?.message?.includes('too large') ?? false).toBe(origin === null);
+      });
 
       it('follows them when they are loaded only while it is on its way', async () => {
         // The first page, n1 … n30, is a straight line.

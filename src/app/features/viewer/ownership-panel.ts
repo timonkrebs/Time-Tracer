@@ -18,12 +18,12 @@ const MAX_AUTHORS = 8;
   template: `
     @if (summary().attributedLines === 0) {
       <p class="text-xs text-zinc-600">
-        @if (summary().pendingLines > 0) {
-          Annotating…
-        } @else if (summary().olderLines > 0) {
+        @if (summary().olderLines > 0) {
           All lines come from commits that have not been read yet.
-        } @else {
+        } @else if (summary().pendingLines === 0) {
           Nothing to attribute.
+        } @else if (!stopped()) {
+          Annotating…
         }
       </p>
     } @else {
@@ -181,7 +181,7 @@ export class OwnershipSummaryView {
             }
           }
           @if (fileSummary(); as s) {
-            <app-ownership-summary [summary]="s" [stopped]="blameFailed()" />
+            <app-ownership-summary [summary]="s" [stopped]="blame()?.status !== 'computing'" />
             @if (blame()?.truncated) {
               @let looking = blame()?.status === 'computing';
               <button
@@ -298,7 +298,7 @@ export class OwnershipSummaryView {
               </button>
             </div>
             @if (folderTab() === 'authors') {
-              <app-ownership-summary [summary]="fo.summary" />
+              <app-ownership-summary [summary]="fo.summary" [stopped]="true" />
             } @else {
               <p class="mb-2 text-[11px] leading-4 text-zinc-500">
                 Files most at risk of knowledge loss — those whose code has gone stale (old,

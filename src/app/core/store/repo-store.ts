@@ -139,6 +139,9 @@ const SURVIVAL_RENAME_PAIR_LIMIT = 200;
 /** Minimum content similarity (0..1) to treat an unflagged remove+add as a rename. */
 const SURVIVAL_RENAME_SIMILARITY = 0.5;
 
+/** Why blame or a trace ends before the lines do. */
+const TOO_LARGE = 'An older version of this file is too large to be read here.';
+
 /** Walk steps between yields to the renderer (see {@link yieldToBrowser}). */
 const WALK_YIELD_EVERY = 16;
 
@@ -301,7 +304,7 @@ export interface BlameState {
   readonly place: number;
   /** How many commits of the history it had to go by — used to extend it later. */
   readonly processed: number;
-  /** Why no line has an owner, or, after an error, why not every line. */
+  /** Why no line has an owner, or not every line. */
   readonly message?: string;
 }
 
@@ -1322,14 +1325,17 @@ export class RepoStore {
     const owners: BlameOwner[] = new Array<BlameOwner>(blamedLines.length).fill(null);
     // What an earlier walk has left on screen stays there until this one gets there.
     const known = this._blames().get(key);
-    const publish = (status: 'computing' | 'ready', truncated: boolean): void =>
+    const publish = (status: 'computing' | 'ready', truncated: boolean, message?: string): void => {
+      const before = status === 'computing' ? known : undefined;
       this.setBlameState(key, {
         status,
-        lines: owners.map((owner, j) => owner ?? known?.lines[j] ?? null),
-        truncated: truncated || (status === 'computing' && known?.truncated === true),
+        lines: owners.map((owner, j) => owner ?? before?.lines[j] ?? null),
+        truncated: truncated || before?.truncated === true,
         place: anchor,
         processed: history.length,
+        message,
       });
+    };
 
     if (anchor === -1) {
       owners.fill('older'); // than the pages loaded so far
@@ -1400,6 +1406,7 @@ export class RepoStore {
         );
         return;
       }
+      if (olderState.file.kind === 'too-large') return publish('ready', false, TOO_LARGE);
       if (olderState.file.kind !== 'text') {
         // The file was binary before this point; everything left was
         // (re)introduced as text at `newer`.
@@ -1455,7 +1462,7 @@ export class RepoStore {
     blamedLines: readonly string[],
     blame: {
       readonly owners: BlameOwner[];
-      publish(status: 'computing' | 'ready', truncated: boolean): void;
+      publish(status: 'computing' | 'ready', truncated: boolean, message?: string): void;
       fail(message: string): void;
     },
   ): Promise<void> {
@@ -1465,6 +1472,7 @@ export class RepoStore {
     const { commits: history, hasMore } = historyState;
     const { owners } = blame;
     let truncated = false;
+    let message: string | undefined;
     /**
      * Versions with lines to explain, by the place of the commit that made them, each
      * with the places `seen` on the way there.
@@ -1494,10 +1502,12 @@ export class RepoStore {
       const commit = history[place];
 
       const parents: { sha: string; lines: readonly string[] }[] = [];
+      let unread = false;
       for (const parentSha of commit.parentShas) {
         const version = await this.versionText(path, parentSha);
         if (!live()) return;
         if (version.kind === 'error') return blame.fail(version.message);
+        unread ||= version.kind === 'too-large';
         // An absent or binary parent version has none of these text lines.
         if (version.kind === 'text') {
           parents.push({ sha: parentSha, lines: splitLines(version.text) });
@@ -1507,8 +1517,9 @@ export class RepoStore {
       const handed = parents.map((): Positions => new Map());
       for (const [j, position] of pending) {
         const k = origins.findIndex((origin) => origin.has(position));
-        if (k === -1) owners[j] = { commit, line: position + 1 };
-        else handed[k].set(j, origins[k].get(position)!);
+        if (k !== -1) handed[k].set(j, origins[k].get(position)!);
+        else if (unread) message = TOO_LARGE;
+        else owners[j] = { commit, line: position + 1 };
       }
       blame.publish('computing', false);
 
@@ -1533,7 +1544,7 @@ export class RepoStore {
         }
       }
     }
-    blame.publish('ready', truncated);
+    blame.publish('ready', truncated, message);
   }
 
   /**
@@ -1648,21 +1659,21 @@ export class RepoStore {
 
   /**
    * `path` at `ref` for the history walks: its text, `absent` when the file
-   * does not exist there, `binary` for a non-text version, or an error.
+   * does not exist there, `binary` or `too-large` for a version that has none to
+   * show, or an error.
    */
   private async versionText(
     path: string,
     ref: string,
   ): Promise<
     | { kind: 'text'; text: string }
-    | { kind: 'absent' | 'binary' }
+    | { kind: 'absent' | 'binary' | 'too-large' }
     | { kind: 'error'; message: string }
   > {
     const state = await this.ensureFile(path, ref);
     if (state.status === 'ready') {
-      return state.file.kind === 'text'
-        ? { kind: 'text', text: state.file.text }
-        : { kind: 'binary' };
+      const { file } = state;
+      return file.kind === 'text' ? { kind: 'text', text: file.text } : { kind: file.kind };
     }
     if (state.status === 'error' && state.kind === 'not-found') return { kind: 'absent' };
     return {
@@ -3302,6 +3313,10 @@ export class RepoStore {
         });
         return;
       }
+      if (olderFile.file.kind === 'too-large') {
+        publish({ status: 'error', message: TOO_LARGE });
+        return;
+      }
       if (olderFile.file.kind !== 'text') {
         // The file was binary before this point; `newer` (re)introduced the
         // text lines, so the trail ends with it.
@@ -3398,10 +3413,12 @@ export class RepoStore {
 
       let follow: { sha: string; text: string; range: LineRange } | null = null;
       let changed = true;
+      let unread = false;
       for (const parentSha of commit.parentShas) {
         const version = await this.versionText(path, parentSha);
         if (!live()) return;
         if (version.kind === 'error') return versionError(version.message);
+        unread ||= version.kind === 'too-large';
         if (version.kind !== 'text') continue;
         const ops = diffLines(splitLines(version.text), lines);
         const mapped = followRange(ops, r);
@@ -3415,6 +3432,7 @@ export class RepoStore {
         follow ??= candidate;
       }
 
+      if (!follow && unread) return versionError(TOO_LARGE);
       if (!follow) {
         // No parent has the lines (or this is the root): they start here.
         recordHit(commit, r);
