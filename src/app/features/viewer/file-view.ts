@@ -236,7 +236,7 @@ interface BlameWindow {
                       <span class="animate-pulse text-zinc-700">·</span>
                     } @else if (row.cell.label) {
                       <span
-                        class="blame-tooltip inline-block max-w-full"
+                        class="blame-tooltip inline-block max-w-full align-top"
                         [class]="row.cell.labelClass"
                         [attr.data-blame-title]="row.cell.title"
                         [title]="row.cell.title"
