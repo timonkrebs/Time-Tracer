@@ -102,4 +102,11 @@ describe('buildAnnotationCells', () => {
     expect(done.pending).toBe(false);
     expect(done.label).toBe('');
   });
+
+  it('labels the lines that a blame had found when it was stopped', () => {
+    const lines = [owner('c1', '2020-01-01T00:00:00Z'), null];
+    const cells = buildAnnotationCells({ ...ready(lines), status: 'error', message: 'limit' }, 2);
+    expect(cells[0].label).toBe('01.01.2020 Ada');
+    expect(cells[1]).toMatchObject({ label: '', pending: false });
+  });
 });

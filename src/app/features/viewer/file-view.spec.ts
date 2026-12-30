@@ -59,9 +59,20 @@ describe('FileView blame virtualization', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent).toContain('load older commits');
 
-    fixture.componentRef.setInput('blame', { ...blame, message: 'limit reached' });
+    expect(fixture.nativeElement.querySelector('app-notice-bar button')).toBeNull();
+
+    let retried: string | undefined;
+    fixture.componentInstance.retry.subscribe((path) => (retried = path));
+    fixture.componentRef.setInput('blame', { ...blame, status: 'error', message: 'limit reached' });
     await fixture.whenStable();
-    expect(fixture.nativeElement.textContent).toContain('limit reached');
+    const notice = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
+    expect(notice.textContent).toContain('limit reached');
+    notice.querySelector('button')!.click();
+    expect(retried).toBe('big.ts');
+
+    fixture.componentRef.setInput('blameActive', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-notice-bar')).toBeNull();
   });
 
   // Blame is computed on `splitLines` and matched to the rows by line number.

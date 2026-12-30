@@ -1433,6 +1433,7 @@ describe('RepoStore', () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
         expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
+        expect(ownerShas()).toEqual([null, null, 'b2', null, 's2']);
 
         provider.listCommitsResult = serve;
         await store.loadBlame('README.md');
@@ -1455,30 +1456,57 @@ describe('RepoStore', () => {
     });
 
     it('keeps what is attributed when the older versions cannot be read', async () => {
+      // Each commit has put one line on top.
       const all = Array.from({ length: 32 }, (_, i) => commit(`c${i}`));
       const textFor = (i: number): string =>
         Array.from({ length: 32 - i }, (_, k) => `L${i + k}`).join('\n') + '\n';
       provider.listCommitsResult = ({ page = 1 }) =>
         Promise.resolve(all.slice((page - 1) * 30, page * 30));
       provider.fileResult = (entry) => text(entry.path, entry.sha, textFor(0));
-      const versions = (path: string, ref: string): Promise<RepoFile> =>
-        text(path, `blob-${ref}`, textFor(Number(ref.slice(1))));
-      provider.fileAtRefResult = versions;
+      const readable = (versions: number): void => {
+        provider.fileAtRefResult = (path, ref) => {
+          const i = Number(ref.slice(1));
+          return i <= versions
+            ? text(path, `blob-${ref}`, textFor(i))
+            : Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+        };
+      };
+      const attributed = (lines: number): (string | null)[] =>
+        all.map(({ sha }, i) => (i < lines ? sha : null));
+      const failed = { status: 'error', message: 'limit reached' };
+
+      readable(0);
       await store.openFile('README.md');
       await store.loadBlame('README.md');
-      const firstPage = [...all.slice(0, 29).map((c) => c.sha), 'older', 'older', 'older'];
-      expect(ownerShas()).toEqual(firstPage);
+      expect(store.selectedBlame()).toMatchObject({ ...failed, lines: [] });
+      expect(store.selectedOwnership()).toBeNull();
+      expect(store.selectedFileRisk()).toBeNull();
 
-      provider.fileAtRefResult = () =>
-        Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+      readable(9);
+      await store.loadBlame('README.md');
+      expect(store.selectedBlame()).toMatchObject(failed);
+      expect(ownerShas()).toEqual(attributed(9));
+      expect(store.selectedOwnership()).toMatchObject({ attributedLines: 9, pendingLines: 23 });
+      expect(store.selectedFileRisk()?.attributedLines).toBe(9);
+
+      // Trying again goes on from there, and the lines stay on screen meanwhile.
+      readable(30);
+      const again = store.loadBlame('README.md');
+      expect(store.selectedBlame()).toMatchObject({ status: 'computing', message: undefined });
+      expect(ownerShas()).toEqual(attributed(9));
+      await again;
+      expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
+
+      // A page more, and it is stopped again.
       await store.loadMoreHistory();
       await store.loadBlame('README.md');
-      expect(store.selectedBlame()).toMatchObject({ status: 'ready', message: 'limit reached' });
-      expect(ownerShas()).toEqual(firstPage);
+      expect(store.selectedBlame()).toMatchObject(failed);
+      expect(ownerShas()).toEqual(attributed(30));
 
-      provider.fileAtRefResult = versions;
+      readable(31);
       await store.loadBlame('README.md');
       expect(ownerShas()).toEqual(all.map((c) => c.sha));
+      expect(store.selectedBlame()?.status).toBe('ready');
       expect(store.selectedBlame()?.message).toBeUndefined();
     });
 
@@ -1514,7 +1542,17 @@ describe('RepoStore', () => {
 
       await store.loadMoreHistory();
       await store.loadBlame('README.md', 'elsewhere');
-      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable' });
+      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable', lines: [] });
+    });
+
+    it('finds nothing to attribute in an empty file', async () => {
+      provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
+      provider.fileResult = (entry) => text(entry.path, entry.sha, '');
+      await store.openFile('README.md');
+      await store.loadBlame('README.md');
+
+      expect(store.selectedBlame()).toMatchObject({ status: 'ready', lines: [] });
+      expect(store.selectedOwnership()).toMatchObject({ totalLines: 0 });
     });
 
     it('says why the history could not be loaded', async () => {
@@ -1526,6 +1564,10 @@ describe('RepoStore', () => {
         status: 'error',
         message: 'The token has expired.',
       });
+
+      void store.loadBlame('README.md'); // another try
+      expect(store.selectedBlame()?.status).toBe('computing');
+      expect(store.selectedOwnership()).toBeNull(); // or the panel would find nothing to attribute
     });
 
     it('waits for the page that holds the commit of an older version', async () => {
@@ -2549,7 +2591,7 @@ describe('RepoStore', () => {
         await store.loadBlame(path);
         await store.loadMoreHistory();
         await store.loadBlame(path);
-        expect(store.selectedBlame()).toMatchObject({ status: 'ready', message: 'limit reached' });
+        expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
       }
 
       expect(store.folderOwnershipFromCache('')).toBeNull();

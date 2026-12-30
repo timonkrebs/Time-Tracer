@@ -25,6 +25,7 @@ export interface AnnotationCell {
   readonly pending: boolean;
 }
 
+/** Of a line whose commit is not known. */
 const EMPTY_CELL: AnnotationCell = {
   sha: null,
   lineAtCommit: 0,
@@ -50,8 +51,7 @@ export function buildAnnotationCells(
   blame: BlameState | null,
   count: number,
 ): readonly AnnotationCell[] {
-  const owners: readonly BlameOwner[] =
-    blame && (blame.status === 'computing' || blame.status === 'ready') ? blame.lines : [];
+  const owners: readonly BlameOwner[] = blame?.lines ?? [];
   const computing = blame?.status === 'computing';
 
   // Rank unique commit times so annotation colour reflects relative age, then

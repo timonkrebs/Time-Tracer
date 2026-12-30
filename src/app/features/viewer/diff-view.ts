@@ -14,6 +14,7 @@ import { BlameState, DiffState } from '../../core/store/repo-store';
 import { ChangeRun, LineRange, formatRangeLabel, hunkChangeRuns } from '../../core/util/line-range';
 import { shortSha } from '../../core/util/relative-time';
 import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
+import { NoticeBar } from './notice-bar';
 
 /** Line height of diff rows (`leading-6`), used for scroll/highlight maths. */
 const LINE_HEIGHT_PX = 24;
@@ -80,6 +81,7 @@ function traceFields(run: ChangeRun | undefined): {
 @Component({
   selector: 'app-diff-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [NoticeBar],
   host: { class: 'flex h-full min-h-0 flex-col' },
   template: `
     @if (state(); as s) {
@@ -279,13 +281,13 @@ function traceFields(run: ChangeRun | undefined): {
             <span class="font-mono">{{ abbrev(s.commit.sha) }}</span>
           </span>
         </div>
-        @if (blameNotice(); as message) {
-          <div
+        @if (blameProblem(); as problem) {
+          <app-notice-bar
             role="alert"
-            class="shrink-0 border-b border-amber-400/20 bg-amber-400/5 px-4 py-1 text-[11px] text-amber-300/90"
+            [retryable]="problem.status === 'error'"
+            (retry)="retry.emit()"
+            >{{ problem.message }}</app-notice-bar
           >
-            {{ message }}
-          </div>
         }
         <div class="flex min-h-0 flex-1">
           <!--
@@ -646,10 +648,11 @@ export class DiffView {
     return s.basePath && s.basePath !== this.path() ? s.basePath : null;
   });
 
-  /** Why a side shows no annotations, or not all of them. */
-  protected readonly blameNotice = computed(
-    () => this.rightBlame()?.message ?? this.leftBlame()?.message ?? null,
-  );
+  /** The side that shows no annotations, or not all of them; first the one to try again. */
+  protected readonly blameProblem = computed(() => {
+    const sides = [this.rightBlame(), this.leftBlame()];
+    return sides.find((side) => side?.status === 'error') ?? sides.find((side) => side?.message);
+  });
 
   protected readonly blameComputing = computed(
     () =>

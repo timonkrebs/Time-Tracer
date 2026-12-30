@@ -56,16 +56,28 @@ describe('OwnershipPanel', () => {
   });
 
   it('surfaces the reason when blame is unavailable rather than annotating forever', async () => {
-    fixture.componentRef.setInput('blameNotice', 'Blame is only available for text files.');
+    const blame = { status: 'unavailable', lines: [], truncated: false, processed: 0 };
+    const message = 'Blame is only available for text files.';
+    fixture.componentRef.setInput('blame', { ...blame, message });
     await fixture.whenStable();
-    expect(text()).toContain('Blame is only available for text files.');
+    expect(text()).toContain(message);
     expect(text()).not.toContain('Annotating this file');
+    expect(button('Try again')).toBeUndefined();
 
     // Blame can also stop on its way.
-    fixture.componentRef.setInput('blameNotice', 'limit reached');
-    fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
+    let retried = 0;
+    fixture.componentInstance.retryFile.subscribe(() => retried++);
+    fixture.componentRef.setInput('blame', { ...blame, status: 'error', message: 'limit reached' });
+    fixture.componentRef.setInput('fileSummary', { ...FILE_SUMMARY, pendingLines: 2 });
     await fixture.whenStable();
-    expect(text()).toMatch(/limit reached.*Ada/);
+    expect(text()).toMatch(/limit reached.*Ada.* lines attributed/);
+    expect(text()).not.toContain('still computing');
+    button('Try again')!.click();
+    expect(retried).toBe(1);
+
+    fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
+    await fixture.whenStable();
+    expect(text()).toContain('2 still computing');
   });
 
   it('renders per-author shares and the bus factor once a summary is set', async () => {

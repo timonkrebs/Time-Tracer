@@ -161,19 +161,25 @@ describe('DiffView split scrolling', () => {
       processed: 0,
       message,
     });
-    const message = () => fixture.nativeElement.querySelector('[role="alert"]')?.textContent;
-    fixture.componentRef.setInput('leftBlame', blame('limit reached'));
-    await fixture.whenStable();
-    expect(message()).toContain('limit reached');
-
+    const alert = (): HTMLElement | null => fixture.nativeElement.querySelector('[role="alert"]');
+    let retried = 0;
+    fixture.componentInstance.retry.subscribe(() => retried++);
     fixture.componentRef.setInput('rightBlame', blame('not part of the history', 'unavailable'));
     await fixture.whenStable();
-    expect(message()).toContain('not part of the history');
-    fixture.componentRef.setInput('rightBlame', null);
+    expect(alert()?.textContent).toContain('not part of the history');
+    expect(alert()?.querySelector('button')).toBeNull();
+
+    // What can be tried again comes first.
+    fixture.componentRef.setInput('leftBlame', blame('limit reached'));
+    await fixture.whenStable();
+    expect(alert()?.textContent).toContain('limit reached');
+    alert()!.querySelector('button')!.click();
+    expect(retried).toBe(1);
 
     fixture.componentRef.setInput('leftBlame', null);
+    fixture.componentRef.setInput('rightBlame', null);
     await fixture.whenStable();
-    expect(fixture.nativeElement.textContent).not.toContain('limit reached');
+    expect(alert()).toBeNull();
   });
 
   it('keeps Trace on the After side, never the Before side', () => {

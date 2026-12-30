@@ -1076,6 +1076,42 @@ describe('ViewerPage (integration)', () => {
     expect(localStorage.getItem('time-tracer.owners-open')).toBe('0');
   });
 
+  it.each([
+    ['above the file', 'path=src%2Fmulti.ts', 'app-file-view', 5],
+    ['above both sides', `path=src%2Fmulti.ts&at=${RUN_SHA}&view=diff`, 'app-diff-view', 12],
+    ['in the Owners panel', 'path=src%2Fmulti.ts&blame=0', 'app-ownership-panel', 1],
+  ])(
+    'keeps the lines blame has found when it fails, and can go on: %s',
+    async (_, query, tag, n) => {
+      localStorage.setItem('time-tracer.owners-open', '1');
+      const answer = fetch as (url: string) => Promise<Response>;
+      let down = true;
+      vi.stubGlobal('fetch', async (url: string) =>
+        down && url.includes(`ref=${ROOT_SHA}`) ? new Response('{}', { status: 502 }) : answer(url),
+      );
+      await harness.navigateByUrl(`/r/acme/rocket?${query}`);
+      const place = () => harness.routeNativeElement!.querySelector(tag);
+      const mentions = (word: string): number =>
+        place()?.textContent?.split(word).slice(1).length ?? 0;
+      await vi.waitFor(async () => {
+        await textOnScreen();
+        expect(mentions('failed with status 502')).toBe(1);
+      });
+      expect(mentions('Ada')).toBeGreaterThan(0); // the newest commit
+      expect(mentions('Grace')).toBe(0); // the older ones
+
+      down = false;
+      [...place()!.querySelectorAll('button')]
+        .find((button) => button.textContent?.includes('Try again'))!
+        .click();
+      await vi.waitFor(async () => {
+        await textOnScreen();
+        expect(mentions('Grace')).toBeGreaterThanOrEqual(n);
+        expect(mentions('failed with status 502')).toBe(0);
+      });
+    },
+  );
+
   it('names the reason in the Owners panel when blame fails, with blame display off', async () => {
     localStorage.setItem('time-tracer.owners-open', '1');
     const answer = fetch as (url: string) => Promise<Response>;
@@ -1859,7 +1895,7 @@ describe('ViewerPage (integration)', () => {
       ),
     );
     await harness.navigateByUrl(
-      `/r/acme/rocket?path=src%2Fengine.ts&at=${RENAME_SHA}&view=diff&base=src%2Fthruster.ts`,
+      `/r/acme/rocket?path=src%2Fengine.ts&at=${RENAME_SHA}&view=diff&base=src%2Fthruster.ts&blame=0`,
     );
     await vi.waitFor(async () => {
       expect(await textOnScreen()).toContain('Try again');
@@ -1875,6 +1911,7 @@ describe('ViewerPage (integration)', () => {
       expect(text).not.toContain('Try again');
     });
     expect(router.url).toContain('base=src%2Fthruster.ts');
+    expect(TestBed.inject(RepoStore).selectedBlame()).toBeNull(); // nobody asked for it
   });
 
   it('continues past a rename into the predecessor file with blame back on', async () => {

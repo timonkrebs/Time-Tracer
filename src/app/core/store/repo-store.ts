@@ -250,7 +250,7 @@ export type DiffState =
 /**
  * Who introduced a line: a commit (with the line's position in the file as
  * of that commit — the hook for hunk-targeted time travel), `'older'`
- * (predates the loaded history pages) or null (still being computed).
+ * (predates the loaded history pages) or null (not known, or not yet).
  */
 export type BlameOwner = { readonly commit: CommitInfo; readonly line: number } | 'older' | null;
 
@@ -288,12 +288,13 @@ export type RenameState =
 /** Async state of the blame annotations for one `<version, path>` pair. */
 export interface BlameState {
   readonly status: 'computing' | 'ready' | 'unavailable' | 'error';
-  /** One owner per line of the blamed version (empty until computing). */
+  /** One owner per line of the blamed version (empty while none is known). */
   readonly lines: readonly BlameOwner[];
   /** True when some lines predate the loaded history pages. */
   readonly truncated: boolean;
   /** Pages of the history it had to go by — used to extend after loading more. */
   readonly processed: number;
+  /** Why no line has an owner, or, after an error, why not every line. */
   readonly message?: string;
 }
 
@@ -784,14 +785,19 @@ export class RepoStore {
     return this._blames().get(fileKey(path, this._viewAt())) ?? null;
   });
 
+  /** The owners in {@link selectedBlame}, as far as it has got; null while it has none. */
+  private readonly selectedOwners = computed(() => {
+    const blame = this.selectedBlame();
+    return blame && (blame.status === 'ready' || blame.lines.length > 0) ? blame.lines : null;
+  });
+
   /**
    * Authorship of the selected file, folded from its blame — free, reactive,
    * and streaming as blame fills in. Null until blame has begun computing.
    */
   readonly selectedOwnership = computed<OwnershipSummary | null>(() => {
-    const blame = this.selectedBlame();
-    if (!blame || (blame.status !== 'ready' && blame.status !== 'computing')) return null;
-    return summarizeOwnership(blame.lines, this.authors());
+    const lines = this.selectedOwners();
+    return lines && summarizeOwnership(lines, this.authors());
   });
 
   /**
@@ -802,9 +808,9 @@ export class RepoStore {
    */
   readonly selectedFileRisk = computed<FileRisk | null>(() => {
     const path = this._selectedPath();
-    const blame = this.selectedBlame();
-    if (!path || !blame || (blame.status !== 'ready' && blame.status !== 'computing')) return null;
-    return computeOwnershipRisk([{ path, lines: blame.lines }], this.authors())[0] ?? null;
+    const lines = this.selectedOwners();
+    if (!path || !lines) return null;
+    return computeOwnershipRisk([{ path, lines }], this.authors())[0] ?? null;
   });
 
   /**
@@ -1195,6 +1201,9 @@ export class RepoStore {
       // already-walked steps free).
     }
     if (!this._slug() || this._phase() !== 'ready') return Promise.resolve();
+    if (existing?.status === 'error') {
+      this.setBlameState(key, { ...existing, status: 'computing', message: undefined });
+    }
     void this.loadPeople(); // for the owners derived from this blame
 
     const run: Promise<void> = (async () => {
@@ -1222,12 +1231,11 @@ export class RepoStore {
 
   private async runBlame(key: string, path: string, at: string | null): Promise<void> {
     const seq = this.loadSeq;
-    const earlier = this._blames().get(key);
     const fail = (status: 'unavailable' | 'error', message: string): void => {
       // What is attributed stays right when the way further back is blocked.
-      const kept = status === 'error' && earlier?.status === 'ready' ? earlier : null;
-      const nothing = { status, lines: [], truncated: false, processed: 0 };
-      this.setBlameState(key, { ...(kept ?? nothing), message });
+      const found = status === 'error' ? (this._blames().get(key)?.lines ?? []) : [];
+      const lines = found.some((owner) => owner !== null) ? found : [];
+      this.setBlameState(key, { status, lines, truncated: false, processed: 0, message });
     };
 
     const historyState = await this.histories.load(path);
@@ -1445,6 +1453,7 @@ export class RepoStore {
         if (k === -1) owners[j] = { commit, line: position + 1 };
         else handed[k].set(j, origins[k].get(position)!);
       }
+      blame.publish('computing', false);
 
       for (const [k, parent] of parents.entries()) {
         if (handed[k].size === 0) continue;
@@ -1465,7 +1474,6 @@ export class RepoStore {
           }
         }
       }
-      blame.publish('computing', false);
     }
     blame.publish('ready', truncated);
   }
@@ -2077,7 +2085,7 @@ export class RepoStore {
     const blames: FolderScan['blames'][number][] = [];
     for (const { path } of files) {
       const blame = cached.get(fileKey(path, null));
-      if (blame?.status !== 'ready' || blame.message) return null;
+      if (blame?.status !== 'ready') return null;
       blames.push({ path, lines: blame.lines });
     }
     return this.summarizeScan({
@@ -2170,8 +2178,7 @@ export class RepoStore {
         const file = this._files().get(key);
         // Some hosts list a submodule like a file, and then there is nothing to read.
         const absent = file?.status === 'error' && file.kind === 'not-found';
-        // A blame that has been stopped on the way back keeps the lines it knows, with a message.
-        if (blame?.message && blame.status !== 'unavailable' && !absent) {
+        if (blame?.status === 'error' && !absent) {
           failure ??= blame.message;
           return;
         }

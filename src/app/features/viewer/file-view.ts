@@ -17,6 +17,7 @@ import { BlameState } from '../../core/store/repo-store';
 import { LineRange, formatRangeLabel } from '../../core/util/line-range';
 import { plural } from '../../core/util/plural';
 import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
+import { NoticeBar } from './notice-bar';
 
 /** Line height of code rows (`leading-6`), used for scroll/highlight maths. */
 const LINE_HEIGHT_PX = 24;
@@ -60,6 +61,7 @@ interface BlameWindow {
 @Component({
   selector: 'app-file-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [NoticeBar],
   host: { class: 'flex h-full min-h-0 flex-col' },
   template: `
     @if (state(); as s) {
@@ -192,11 +194,12 @@ interface BlameWindow {
         </div>
       } @else {
         @if (blameNotice(); as notice) {
-          <div
-            class="shrink-0 border-b border-amber-400/20 bg-amber-400/5 px-4 py-1 text-[11px] text-amber-300/90"
+          <app-notice-bar
+            [attr.role]="blameFailed() ? 'alert' : null"
+            [retryable]="blameFailed()"
+            (retry)="retry.emit(s.path)"
+            >{{ notice }}</app-notice-bar
           >
-            {{ notice }}
-          </div>
         }
         @if (blameWindow(); as win) {
           <div
@@ -345,7 +348,7 @@ export class FileView {
   /** 1-based inclusive range to highlight and scroll into view, if any. */
   readonly highlightRange = input<LineRange | null>(null);
 
-  /** Emits the path when the user wants to retry a failed fetch. */
+  /** Emits the path when the user wants to retry a failed fetch, of the file or for its blame. */
   readonly retry = output<string>();
   readonly historyToggle = output<void>();
   readonly blameToggle = output<void>();
@@ -480,18 +483,14 @@ export class FileView {
     () => this.blameActive() && this.blame()?.status === 'computing',
   );
 
+  protected readonly blameFailed = computed(() => this.blame()?.status === 'error');
+
   protected readonly blameNotice = computed(() => {
-    if (!this.blameActive()) return null;
-    const blame = this.blame();
-    if (!blame) return null;
-    if (blame.status === 'unavailable' || blame.status === 'error') return blame.message ?? null;
-    if (blame.status === 'ready' && blame.truncated) {
-      return (
-        blame.message ??
-        'Some lines predate the loaded history — load older commits in the History panel to attribute them.'
-      );
+    const blame = this.blameActive() ? this.blame() : null;
+    if (blame?.status === 'ready' && blame.truncated) {
+      return 'Some lines predate the loaded history — load older commits in the History panel to attribute them.';
     }
-    return null;
+    return blame?.message ?? null;
   });
 
   /** Per-line rows with annotations; null when blame rendering is off. */

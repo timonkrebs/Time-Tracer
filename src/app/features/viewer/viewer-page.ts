@@ -34,6 +34,7 @@ import { FileHistory } from './file-history';
 import { FileTree } from './file-tree';
 import { FileView } from './file-view';
 import { INSIGHTS_TABS, InsightsTab, InsightsView } from './insights-view';
+import { NoticeBar } from './notice-bar';
 import { OwnershipPanel } from './ownership-panel';
 
 const TREE_WIDTH_KEY = 'time-tracer.tree-width';
@@ -67,6 +68,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
     FileHistory,
     DiffView,
     FileFinder,
+    NoticeBar,
     OwnershipPanel,
     InsightsView,
     ThemeToggle,
@@ -459,12 +461,9 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
           } @else {
             <section class="flex min-w-0 flex-1 flex-col bg-zinc-950">
               @if (atInvalid()) {
-                <p
-                  class="shrink-0 border-b border-amber-400/30 bg-amber-400/10 px-4 py-1.5 text-xs text-amber-300"
-                  role="status"
-                >
+                <app-notice-bar role="status">
                   The commit in this link isn't a valid commit id — showing the newest version.
-                </p>
+                </app-notice-bar>
               }
               @if (store.selectedPath()) {
                 <div
@@ -620,7 +619,7 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [blameActive]="blameOn()"
                   [historyActive]="historyOpen()"
                   [highlightRange]="activeHighlightRange()"
-                  (retry)="store.retryDiff()"
+                  (retry)="onDiffRetry()"
                   (before)="onHunkBefore($event)"
                   (trace)="onHunkTrace($event)"
                   (traceDeletion)="onHunkTraceDeletion($event)"
@@ -657,13 +656,14 @@ const OWNERS_OPEN_KEY = 'time-tracer.owners-open';
                   [repoName]="repoLabel()"
                   [fileSummary]="store.selectedOwnership()"
                   [fileRisk]="store.selectedFileRisk()"
-                  [blameNotice]="store.selectedBlame()?.message ?? null"
+                  [blame]="store.selectedBlame()"
                   [folderPath]="selectedFolder()"
                   [folder]="folderOwnershipView()"
                   [folderCap]="folderCap"
                   [folderFileCount]="folderFileCount()"
                   [historicalView]="!!store.viewAt()"
                   (closed)="toggleOwners()"
+                  (retryFile)="onFileRetry(store.selectedPath()!)"
                   (scanFolder)="onScanFolder()"
                   (scanAll)="onScanAllFolder()"
                   (clearFolder)="store.clearFolderOwnership()"
@@ -901,6 +901,16 @@ export class ViewerPage {
     return { path: diff.basePath, sha: diff.baseSha };
   });
 
+  /** The versions on screen that carry annotations: in the changes view also the one before. */
+  private readonly versionsToBlame = computed(() => {
+    const path = this.path() || null;
+    if (!path) return [];
+    const diff = this.diffMode() ? this.store.selectedDiff() : null;
+    const head = diff?.status === 'ready' ? diff.headPath : path;
+    const before = this.diffMode() ? this.beforeBlameAnchor() : null;
+    return [...(head ? [{ path: head, sha: this.atParam() }] : []), ...(before ? [before] : [])];
+  });
+
   protected readonly leftBlame = computed(() => {
     const anchor = this.beforeBlameAnchor();
     return anchor ? this.store.blameFor(anchor.path, anchor.sha) : null;
@@ -1033,23 +1043,14 @@ export class ViewerPage {
     });
 
     effect(() => {
-      const phase = this.store.phase();
-      const blame = this.blameOn();
-      const diff = this.diffMode();
-      const path = this.path() || null;
-      const at = this.atParam();
-      const selectedDiff = this.store.selectedDiff();
+      const wanted = this.store.phase() === 'ready' && this.blameOn();
+      const versions = this.versionsToBlame();
       // Depend on the loaded history: when more commits are paged in, lines
       // attributed to "older" (beyond the loaded pages) can finally be traced
       // to the commit that introduced them, so re-run blame.
       void this.store.history();
-      const headPath = diff && selectedDiff?.status === 'ready' ? selectedDiff.headPath : path;
-      // The split changes view also annotates the version before.
-      const before = diff ? this.beforeBlameAnchor() : null;
       untracked(() => {
-        if (phase !== 'ready' || !blame || !path) return;
-        if (headPath) void this.store.loadBlame(headPath, at);
-        if (before) void this.store.loadBlame(before.path, before.sha);
+        if (wanted) this.loadBlames(versions);
       });
     });
 
@@ -1787,12 +1788,22 @@ export class ViewerPage {
     });
   }
 
-  /** Loads a file again, with its history and blame, which may have failed along with it. */
+  private loadBlames(versions: readonly { path: string; sha: string | null }[]): void {
+    for (const { path, sha } of versions) void this.store.loadBlame(path, sha);
+  }
+
+  /** Loads whatever of a file has failed: its content, its history, its blame. */
   protected onFileRetry(path: string): void {
     const at = this.store.viewAt();
     void this.store.openFile(path, at);
     void this.store.loadHistory(path);
     if (this.blameOn() || this.ownersOpen()) void this.store.loadBlame(path, at);
+  }
+
+  /** Loads whatever of the changes has failed: the versions, the history, the blame. */
+  protected onDiffRetry(): void {
+    this.store.retryDiff();
+    if (this.blameOn()) this.loadBlames(this.versionsToBlame());
   }
 
   protected abbrev(sha: string): string {
