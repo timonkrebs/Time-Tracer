@@ -27,16 +27,14 @@ export class Repository {
       writeFileSync(file, text);
     }
     this.git('add', '--all', '--force'); // whatever the user's own ignore file says
-    const identity = {
+    this.run(['commit', '--quiet', '--message', message], {
       GIT_AUTHOR_NAME: author,
       GIT_AUTHOR_EMAIL: `${author.toLowerCase()}@example.com`,
       GIT_AUTHOR_DATE: `${day}T12:00:00Z`,
-    };
-    this.run(['commit', '--quiet', '--message', message], {
-      ...identity,
-      GIT_COMMITTER_NAME: identity.GIT_AUTHOR_NAME,
-      GIT_COMMITTER_EMAIL: identity.GIT_AUTHOR_EMAIL,
-      GIT_COMMITTER_DATE: identity.GIT_AUTHOR_DATE,
+      // As after a rebase. The app should name the author, and the day they wrote it.
+      GIT_COMMITTER_NAME: 'Dora',
+      GIT_COMMITTER_EMAIL: 'dora@example.com',
+      GIT_COMMITTER_DATE: '2025-02-01T12:00:00Z',
     });
   }
 

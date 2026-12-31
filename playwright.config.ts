@@ -9,9 +9,11 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: inCi ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
-    // The server takes a free port and says which, so that no run gets in the way of another.
+    // The server takes a free port and says which, so that runs in two checkouts do not meet.
     baseURL: `http://localhost:${process.env['E2E_PORT']}`,
     trace: 'retain-on-failure',
+    // The app shows all days in UTC. When the test commits were made, it was the next one there.
+    timezoneId: 'Pacific/Kiritimati',
     // Only `offline.spec.ts` is about it, and it would answer requests ahead of `page.route`.
     serviceWorkers: 'block',
     // A browser that is there already, in place of the one Playwright installs.

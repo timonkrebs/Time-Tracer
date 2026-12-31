@@ -53,5 +53,14 @@ test('scrolls to the line of a link', async ({ page, repository }) => {
   await page.getByRole('button', { name: 'Reconnect folder' }).click();
   // Only with blame is the page complete, and it must not have lost its place on the way.
   await expect(page.getByRole('button', { name: '04.11.2024 Cleo' }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Select line 2500' })).toBeInViewport();
+  const row = page.getByText('Shop 2500', { exact: true }).locator('..');
+  await expect(row).toBeInViewport();
+  await expect(row.getByRole('button', { name: 'Select line 2500' })).toBeVisible();
+  // The mark lies above all the rows, and only its place says which of them it means.
+  const [top, marked] = await row.evaluate((element) =>
+    [element, document.querySelector('app-file-view .ring-inset')!].map(
+      (each) => each.getBoundingClientRect().top,
+    ),
+  );
+  expect(marked).toBe(top);
 });

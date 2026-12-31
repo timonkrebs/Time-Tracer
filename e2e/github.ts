@@ -11,6 +11,7 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
   /** The part of an address behind `folder`. */
   const after = (folder: string, { pathname }: URL): string =>
     decodeURIComponent(pathname.slice(new URL(`${API}/${folder}/`).pathname.length));
+  const person = ([name, email, date]: string[]): object => ({ name, email, date });
   const file = (object: string): object => ({
     type: 'file',
     sha: repository.git('rev-parse', object).trim(),
@@ -42,16 +43,16 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
   await answer(`${API}/commits?*`, ({ searchParams: asked }) => {
     const count = Number(asked.get('per_page'));
     const skipped = (Number(asked.get('page') ?? 1) - 1) * count;
-    const format = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s';
+    const format = '--format=%H%x00%P%x00%s%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI';
     const range = [`--max-count=${count}`, `--skip=${skipped}`, asked.get('sha')!];
     return repository
       .git('log', format, ...range, '--', asked.get('path')!)
       .split('\n')
       .filter(Boolean)
       .map((line) => line.split('\0'))
-      .map(([sha, parents, name, email, date, message]) => ({
+      .map(([sha, parents, message, ...people]) => ({
         sha,
-        commit: { message, author: { name, email, date } },
+        commit: { message, author: person(people), committer: person(people.slice(3)) },
         parents: parents
           .split(' ')
           .filter(Boolean)
