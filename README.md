@@ -314,7 +314,7 @@ Design decisions that matter for what's next:
 ## Development
 
 ```bash
-npm install
+npm ci
 npm start          # dev server on http://localhost:4200
 npm test           # vitest unit + integration tests
 npm run build      # production build into dist/
