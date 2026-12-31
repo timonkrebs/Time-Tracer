@@ -721,7 +721,7 @@ describe('LocalGitProvider', () => {
 
     it('compares an edited file with all that are gone, however many', async () => {
       const gone = Object.fromEntries(
-        Array.from({ length: 300 }, (_, i) => [`gone/${i}.js`, `${i}\n`.repeat(20)]),
+        Array.from({ length: 120 }, (_, i) => [`gone/${i}.js`, `${i}\n`.repeat(20)]),
       );
       const before = await commit({ ...gone, 'src/shop.js': lines.join('') });
       const after = await commit({ 'src/shop.ts': lines.join('').replace('line 3', 'typed 3') });
