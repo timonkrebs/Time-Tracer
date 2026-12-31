@@ -27,6 +27,7 @@ export interface FsLike {
    * Forgets what is known of the object files: `git gc` moves the objects into others, and a
    * program that copies or syncs the folder may still have been writing one that was read.
    * Resolves to whether a pack has changed since then, because isomorphic-git keeps those.
+   * That is only told once, also when several calls ask at the same time.
    */
   refresh?(): Promise<boolean>;
 }
@@ -107,7 +108,10 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
   const objectListings = new Map<string, string[]>();
   /** The state of the files in `objects/pack`. */
   const packStats = new Map<string, FsStats>();
-  /** The files in `objects/pack` that were read, with the size and the date they had then. */
+  /**
+   * The files in `objects/pack` that were read, as they were at the first look: what is in use
+   * is never older than that.
+   */
   const packsRead = new Map<string, File>();
   /** Loose object bytes, LRU by re-insertion, capped by {@link LOOSE_CACHE_BUDGET}.
    * Callers never mutate read buffers (isomorphic-git inflates into new arrays),
@@ -181,8 +185,9 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       const read = [...packsRead];
       const now = await Promise.all(read.map(([key, then]) => fileOf(key).catch(() => then)));
       const changed = read.filter(
-        ([, { size, lastModified }], i) =>
-          now[i].size !== size || now[i].lastModified !== lastModified,
+        ([key, then], i) =>
+          packsRead.get(key) === then &&
+          (now[i].size !== then.size || now[i].lastModified !== then.lastModified),
       );
       for (const [key] of changed) packsRead.delete(key);
       return changed.length > 0;
@@ -201,14 +206,15 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
           looseBytes.set(key, bytes);
         } else {
           const file = await fileOf(path);
+          const isPack = key.startsWith(PACK_DIR_PREFIX);
+          if (isPack && !packsRead.has(key)) packsRead.set(key, file);
           const buffer = await file.arrayBuffer().catch((error) => {
             // The browser speaks of permissions, also when a pack is too large for it. The
             // library mentions the size when it does not get a pack.
-            throw key.endsWith('.pack') ? fsError('ENOENT', path) : error;
+            throw key.endsWith('.pack') || isNotFound(error) ? fsError('ENOENT', path) : error;
           });
           bytes = new Uint8Array(buffer);
-          if (key.startsWith(PACK_DIR_PREFIX)) packsRead.set(key, file);
-          else if (inObjectStore(key)) cacheLoose(key, bytes);
+          if (!isPack && inObjectStore(key)) cacheLoose(key, bytes);
         }
         return encoding === 'utf8' ? new TextDecoder().decode(bytes) : bytes;
       },

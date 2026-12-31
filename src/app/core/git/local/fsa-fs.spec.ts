@@ -165,6 +165,14 @@ describe('createFsaFs', () => {
     await expect(fs.promises.readFile(loose)).rejects.toMatchObject({ name: 'NotReadableError' });
   });
 
+  it('does not find a file that is deleted while it is read', async () => {
+    const index = '.git/objects/pack/pack-1.idx';
+    const arrayBuffer = () => Promise.reject(domError('NotFoundError'));
+    const deleted = { size: 9, lastModified: 42, arrayBuffer } as unknown as File;
+    vi.spyOn(file(index), 'getFile').mockResolvedValue(deleted);
+    await expect(fs.promises.readFile(index)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('sees when a file has taken the place of a directory', async () => {
     const heads = makeTree({ feature: { login: 'c1' } }); // a branch called feature/login
     dir('.git').children.set('heads', heads);
@@ -289,6 +297,30 @@ describe('createFsaFs', () => {
     dir(pack).children.delete('pack-1.idx'); // what `git gc` deletes was complete
     expect(await fs.refresh!()).toBe(false);
   });
+
+  // The page asks for many things at once.
+  it.each(['first', 'last'])(
+    'tells whether a pack was incomplete for any of two reads, that one being done %s',
+    async (when) => {
+      const pack = '.git/objects/pack';
+      const index = `/${pack}/pack-1.idx`;
+      const { size, lastModified } = await file(index.slice(1)).getFile();
+      let arrive!: (bytes: ArrayBuffer) => void;
+      const arrayBuffer = () => new Promise<ArrayBuffer>((resolve) => (arrive = resolve));
+      const slow = { size, lastModified, arrayBuffer } as unknown as File;
+      vi.spyOn(file(index.slice(1)), 'getFile').mockResolvedValue(slow);
+
+      const incomplete = fs.promises.readFile(index);
+      await vi.waitFor(() => expect(arrive).toBeDefined());
+      if (when === 'first') arrive(new ArrayBuffer(size));
+      if (when === 'first') await incomplete;
+      write(pack, 'pack-1.idx', 'idx bytes, all of them');
+      await fs.promises.readFile(index);
+      if (when === 'last') arrive(new ArrayBuffer(size));
+      await incomplete;
+      expect(await fs.refresh!()).toBe(true);
+    },
+  );
 
   it('keeps retrying missing working-tree paths (no negative cache outside .git/objects)', async () => {
     await expect(fs.promises.readFile('/missing.txt')).rejects.toMatchObject({ code: 'ENOENT' });

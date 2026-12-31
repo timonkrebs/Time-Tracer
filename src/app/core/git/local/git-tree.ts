@@ -38,15 +38,16 @@ export function parseTree(bytes: Uint8Array): TreeChild[] {
 }
 
 /**
- * A name can be in any encoding. One that is not UTF-8 is written as git itself prints it, for
- * otherwise two of them could end up as the same row of replacement characters.
+ * A name can be in any encoding. In one that is not UTF-8, the other bytes and the backslash are
+ * written as git prints them, for otherwise two names could end up as the same row of
+ * replacement characters.
  */
 function textOf(bytes: Uint8Array): string {
   try {
     return UTF8.decode(bytes);
   } catch {
     const text = (byte: number) =>
-      byte < 0x80 ? String.fromCharCode(byte) : `\\${byte.toString(8)}`;
+      byte < 0x80 ? String.fromCharCode(byte).replace('\\', '\\\\') : `\\${byte.toString(8)}`;
     return Array.from(bytes, text).join('');
   }
 }

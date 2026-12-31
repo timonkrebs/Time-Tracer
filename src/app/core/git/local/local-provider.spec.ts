@@ -921,8 +921,11 @@ describe('LocalGitProvider', () => {
   });
 
   describe('with the objects in a pack', () => {
-    /** Moves the objects into a pack, as `git gc` does. `lost` is in none, as in a partial clone. */
-    async function pack(lost?: string): Promise<void> {
+    /**
+     * Moves the objects into a pack, as `git gc` does, and tells where that is. `lost` is in
+     * none, as in a partial clone.
+     */
+    async function pack(lost?: string): Promise<string> {
       const oids: string[] = [];
       for (const dir of await fs.promises.readdir('/.git/objects')) {
         if (dir.length !== 2) continue;
@@ -935,6 +938,14 @@ describe('LocalGitProvider', () => {
       for (const dir of new Set(oids.map((oid) => oid.slice(0, 2)))) {
         await fs.promises.rmdir(`/.git/objects/${dir}`);
       }
+      return `/.git/objects/pack/${filename}`;
+    }
+
+    /** Leaves the first half of a file, as if it was still being copied. Then it can be completed. */
+    async function halve(path: string): Promise<() => Promise<void>> {
+      const whole = (await fs.promises.readFile(path)) as Uint8Array;
+      await fs.promises.writeFile(path, whole.slice(0, whole.length >> 1));
+      return () => fs.promises.writeFile(path, whole);
     }
 
     /** Where the only file of this type in `objects/pack` is. */
@@ -1057,6 +1068,33 @@ describe('LocalGitProvider', () => {
       expect(folder.indexReads()).toBe(reads + 1);
     });
 
+    // The page asks for many things at once, so a read can outlast the cache it began with.
+    it('reads a pack once it is complete, whichever read notices that', async () => {
+      const complete = await halve(await pack());
+      const c4 = await git.commit({ fs, dir: '/', message: 'c4', author });
+      const completeSecond = await halve(await pack());
+      openPacked();
+      const stat = fs.promises.stat;
+      let goOn: (() => void) | undefined;
+      vi.spyOn(fs.promises, 'stat').mockImplementation(async (path) => {
+        if (path === '/.git/HEAD') await new Promise<void>((resolve) => (goOn = resolve));
+        return stat.call(fs.promises, path);
+      });
+
+      // Has met the second pack, and looks whether the folder is still there.
+      const slow = provider.getCommit(slug, c4).catch((error) => error);
+      await vi.waitFor(() => expect(goOn).toBeDefined());
+      vi.mocked(fs.promises.stat).mockImplementation(stat);
+      await expect(provider.getCommit(slug, c1)).rejects.toThrow('could not be read');
+      await complete();
+      await provider.getCommit(slug, c1); // with a new cache
+      await expect(provider.getCommit(slug, c4)).rejects.toThrow('could not be read');
+      await completeSecond();
+      goOn!();
+      await slow;
+      await expect(provider.getCommit(slug, c4)).resolves.toMatchObject({ sha: c4 });
+    });
+
     it('does not load a damaged pack again for every object in it', async () => {
       await pack();
       const bytes = (await fs.promises.readFile(await packFile('.pack'))) as Uint8Array;
@@ -1097,6 +1135,19 @@ describe('LocalGitProvider', () => {
         await expect(provider.getCommit(slug, id)).rejects.toMatchObject(error);
       }
       await expect(provider.getTree(slug, 'gone')).rejects.toThrow('not found in this repository');
+    });
+
+    // The history of every file ends there. Whatever is missing takes a look at every pack.
+    it('looks for a parent that was left out only once', async () => {
+      await fs.promises.writeFile('/.git/shallow', `${c2}\n`);
+      await fs.promises.unlink(looseFile(c1));
+      TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(fs)));
+      const read = () => provider.getFileAtRef(slug, 'hello.txt', c1);
+      await expect(read()).rejects.toMatchObject({ kind: 'not-found' });
+
+      const stat = vi.spyOn(fs.promises, 'stat');
+      await expect(read()).rejects.toMatchObject({ kind: 'not-found' });
+      expect(stat.mock.calls).toEqual([['/.git/shallow'], ['/.git/shallow']]);
     });
 
     it('goes on where the parent is there all the same, by way of another branch', async () => {

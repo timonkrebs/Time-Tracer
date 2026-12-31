@@ -231,6 +231,9 @@ export class LocalGitProvider implements GitProvider {
   /** See {@link leftOut}, per fs. */
   private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
 
+  /** Those of them that were looked for and are not there, per fs. */
+  private readonly absentParents = new WeakMap<FsLike, Set<string>>();
+
   /** The name of the folder that was opened last, and when it was last read. */
   private opened: string | null = null;
   private openedReadAt = 0;
@@ -284,16 +287,15 @@ export class LocalGitProvider implements GitProvider {
     const git = await loadGit();
     await this.giveTurn(fs);
     for (let repeated = false; ; repeated = true) {
-      const cache = this.gitCache(fs);
       try {
-        return await call(git, { fs, dir: '/', cache });
+        return await call(git, { fs, dir: '/', cache: this.gitCache(fs) });
       } catch (error) {
         await this.checkFolder(fs);
         const { name } = error as Error;
         if (repeated || name === 'ObjectTypeError') throw gitError(error, await notFound?.());
         const hasPackChanged = await fs.refresh?.();
-        // Of several calls that fail at the same time, only the first starts a new cache.
-        if (hasPackChanged && this.gitCache(fs) === cache) this.gitCaches.delete(fs);
+        // Also when this call began with an earlier cache, for no other call is told.
+        if (hasPackChanged) this.gitCaches.delete(fs);
       }
     }
   }
@@ -379,14 +381,22 @@ export class LocalGitProvider implements GitProvider {
       : `${commit} is not part of this shallow clone. To get the whole history, run "git fetch --unshallow" and reload the folder.`;
   }
 
-  /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
+  /**
+   * {@link commitAt}, or null for a commit that a shallow clone was made without. The history
+   * of every file ends at one of those, and looking for it means going through all the packs.
+   * So that is done only once.
+   */
   private async commitIfCloned(fs: FsLike, ref: string): Promise<ReadCommitResult | null> {
+    let absent = this.absentParents.get(fs);
+    if (!absent) this.absentParents.set(fs, (absent = new Set()));
+    if (absent.has(ref)) return null;
     try {
       return await this.commitAt(fs, ref);
     } catch (error) {
       const missing = (error as RepoProviderError).kind === 'invalid-ref';
-      if (missing && (await this.leftOut(fs)).has(ref)) return null;
-      throw error;
+      if (!missing || !(await this.leftOut(fs)).has(ref)) throw error;
+      absent.add(ref);
+      return null;
     }
   }
 

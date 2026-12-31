@@ -64,6 +64,13 @@ describe('parseTree', () => {
     expect(paths).toEqual(['\\271\\244\\276\\337.txt', '\\312\\375\\276\\335.txt']);
   });
 
+  it('doubles a backslash in such a name, for in Shift-JIS it is part of many characters', () => {
+    const plan = [0x97, 0x5c, 0x32, 0x32, 0x32]; // 予222
+    const storm = [0x97, 0x92]; // 嵐
+    const paths = parseTree(treeOf(['100644', plan], ['100644', storm])).map(({ path }) => path);
+    expect(paths).toEqual(['\\227\\222', '\\227\\\\222']);
+  });
+
   it('keeps a byte order mark, which is part of the name', () => {
     expect(parseTree(treeOf(['100644', '\uFEFFa.txt']))[0].path).toBe('\uFEFFa.txt');
   });
