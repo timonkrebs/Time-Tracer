@@ -1,7 +1,8 @@
 import { TraceForExport, traceToMarkdown } from './trace-export';
 
-function commit(sha: string, summary: string, authorName: string, authoredAt: string) {
-  return { sha, summary, authorName, authoredAt, htmlUrl: `https://example.com/${sha}` };
+function hit(path: string, sha: string, summary: string, authorName: string, authoredAt: string) {
+  const htmlUrl = `https://example.com/${sha}`;
+  return { path, commit: { sha, summary, authorName, authoredAt, htmlUrl } };
 }
 
 describe('traceToMarkdown', () => {
@@ -9,10 +10,10 @@ describe('traceToMarkdown', () => {
     const trace: TraceForExport = {
       path: 'src/app.ts',
       range: { start: 10, end: 12 },
-      truncated: false,
-      commits: [
-        commit('aaaaaaa1', 'feat: add it', 'Ada', '2024-01-02T00:00:00Z'),
-        commit('bbbbbbb2', 'fix: tweak it', 'Bob', '2023-06-01T00:00:00Z'),
+      origin: {},
+      hits: [
+        hit('src/app.ts', 'aaaaaaa1', 'fix: tweak it', 'Ada', '2024-01-02T00:00:00Z'),
+        hit('lib/old.ts', 'bbbbbbb2', 'feat: add it', 'Bob', '2023-06-01T00:00:00Z'),
       ],
     };
 
@@ -21,8 +22,8 @@ describe('traceToMarkdown', () => {
         '### Trace of `src/app.ts` lines 10–12',
         '',
         '2 commits changed these lines:',
-        '- [`aaaaaaa`](https://example.com/aaaaaaa1) feat: add it — Ada, 02.01.2024',
-        '- [`bbbbbbb`](https://example.com/bbbbbbb2) fix: tweak it — Bob, 01.06.2023',
+        '- [`aaaaaaa`](https://example.com/aaaaaaa1) fix: tweak it — Ada, 02.01.2024',
+        '- [`bbbbbbb`](https://example.com/bbbbbbb2) feat: add it — Bob, 01.06.2023, in `lib/old.ts`',
       ].join('\n'),
     );
   });
@@ -31,30 +32,20 @@ describe('traceToMarkdown', () => {
     const md = traceToMarkdown({
       path: 'a.ts',
       range: { start: 5, end: 5 },
-      truncated: false,
-      commits: [commit('c1c1c1c1', 'init', 'Ada', '2024-01-01T00:00:00Z')],
+      origin: {},
+      hits: [hit('a.ts', 'c1c1c1c1', 'init', 'Ada', '2024-01-01T00:00:00Z')],
     });
     expect(md).toContain('### Trace of `a.ts` line 5');
     expect(md).toContain('1 commit changed these lines:');
   });
 
-  it('notes when the trace is truncated', () => {
+  it('says when it has not come to the origin of the lines', () => {
     const md = traceToMarkdown({
       path: 'a.ts',
       range: { start: 1, end: 2 },
-      truncated: true,
-      commits: [commit('c1c1c1c1', 'init', 'Ada', '2024-01-01T00:00:00Z')],
+      origin: null,
+      hits: [hit('a.ts', 'c1c1c1c1', 'init', 'Ada', '2024-01-01T00:00:00Z')],
     });
-    expect(md).toContain('(within the loaded history)');
-  });
-
-  it('handles an empty trace', () => {
-    const md = traceToMarkdown({
-      path: 'a.ts',
-      range: { start: 1, end: 1 },
-      truncated: false,
-      commits: [],
-    });
-    expect(md).toContain('_No commits changed these lines in the loaded history._');
+    expect(md).toContain('(older ones were not searched)');
   });
 });

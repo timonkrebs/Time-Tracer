@@ -230,7 +230,7 @@ describe('ViewerPage (integration)', () => {
     '/repos/acme/rocket/git/blobs/blob1': {
       sha: 'blob1',
       size: 24,
-      content: btoa('export const thrust = 1;'),
+      content: btoa('export const thrust = 1;\nexport const unit = 1;\n'),
       encoding: 'base64',
     },
     '/repos/acme/rocket/git/blobs/blob-multi': {
@@ -294,7 +294,7 @@ describe('ViewerPage (integration)', () => {
         path: 'src/engine.ts',
         sha: 'blob1',
         size: 24,
-        content: btoa('export const thrust = 1;'),
+        content: btoa('export const thrust = 1;\nexport const unit = 1;\n'),
         encoding: 'base64',
       };
     },
@@ -305,7 +305,7 @@ describe('ViewerPage (integration)', () => {
         path: 'src/thruster.ts',
         sha: 'blob0',
         size: 24,
-        content: btoa('export const thrust = 0;'),
+        content: btoa('export const thrust = 0;\nexport const unit = 1;\n'),
         encoding: 'base64',
       };
     },
@@ -2130,6 +2130,82 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
+  it('leads to the name that a file had before it was renamed', async () => {
+    const isAtOldName = () => {
+      expect(router.url).toContain('path=src%2Fthruster.ts');
+      expect(router.url).toContain(`at=${OLD_SHA}`);
+    };
+    const link = '/r/acme/rocket?path=src%2Fengine.ts';
+    await harness.navigateByUrl(link);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.01.2026 Grace'));
+    clickButton('01.01.2026 Grace'); // the annotation of line 2
+    await vi.waitFor(isAtOldName);
+
+    // Which is not there any more: the way back is that to the present name.
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Back to main'));
+    clickButton('Back to main');
+    await vi.waitFor(() => expect(router.url).toBe(link));
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('export const unit'));
+    const view = harness.fixture.debugElement.query(By.directive(FileView));
+    (view.componentInstance as FileView).trace.emit({ start: 2, end: 2 });
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('src/thruster.ts'));
+    clickButton('src/thruster.ts'); // what the trace has found
+    await vi.waitFor(isAtOldName);
+  });
+
+  it('compares with the old name where a commit has changed the lines and the name', async () => {
+    const comparison = `path=src%2Fengine.ts&at=${RENAME_SHA}&view=diff`;
+    const base = 'base=src%2Fthruster.ts';
+    await harness.navigateByUrl('/r/acme/rocket?path=src%2Fengine.ts');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.03.2026 Ada'));
+    clickButton('01.03.2026 Ada'); // the annotation of the lines that it has added
+    await vi.waitFor(async () => {
+      expect(router.url).toBe(`/r/acme/rocket?${comparison}&line=1&${base}`);
+      expect(await textOnScreen()).toContain('vs src/thruster.ts');
+    });
+
+    // From there on under the old name…
+    clickButton('◂ Before');
+    await vi.waitFor(async () => {
+      const link = `path=src%2Fthruster.ts&at=${OLD_SHA}&view=file&line=1&blame=1`;
+      expect(router.url).toBe(`/r/acme/rocket?${link}`);
+      expect(await textOnScreen()).toContain('01.01.2026 Grace');
+    });
+
+    // …whose changes at that commit are the same, and can be traced as well.
+    const link = `/r/acme/rocket?path=src%2Fthruster.ts&at=${RENAME_SHA}&view=diff&blame=0`;
+    await harness.navigateByUrl(link);
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('export const unit = 1;'));
+    clickButton('Trace');
+    await vi.waitFor(async () => {
+      expect(router.url).toBe(`/r/acme/rocket?${comparison}&blame=0&line=1&${base}`);
+      const text = await textOnScreen();
+      expect(text).toContain('Tracing line 1');
+      expect(text).toContain('refactor: rename thruster to engine');
+      expect(text).toContain('docs: initial readme');
+    });
+
+    // What it has found leads to the same comparison.
+    await harness.navigateByUrl('/r/acme/rocket?path=src%2Fengine.ts');
+    clickButton('refactor: rename thruster to engine');
+    await vi.waitFor(() => expect(router.url).toContain(`at=${RENAME_SHA}&view=diff`));
+    expect(router.url).toContain(base);
+  });
+
+  it('does not lead back from a removed file to the one that was open before', async () => {
+    await harness.navigateByUrl('/r/acme/rocket?path=src%2Fengine.ts&graph=1');
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('docs: update readme'));
+    const explorer = harness.fixture.debugElement.query(By.directive(BranchExplorer));
+    (explorer.componentInstance as BranchExplorer).openFile.emit({
+      path: 'NOTES.md',
+      sha: NEW_SHA,
+      merge: false,
+    });
+    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Back to main'));
+    clickButton('Back to main');
+    await vi.waitFor(() => expect(router.url).toBe('/r/acme/rocket?path=NOTES.md'));
+  });
+
   it('annotates the before side when the parent is absent from the file history', async () => {
     // gap.ts was rewritten by GAP_NEW, whose parent (GAP_GHOST) never touched
     // the file and so is not in its history. The before side must still be
@@ -2509,15 +2585,6 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('export const thrust = 0;'); // predecessor, on the before side
       expect(text).toContain('export const thrust = 1;'); // the current file, after
     });
-
-    // The before side is a different file, so the per-hunk "Trace" and
-    // "◂ Before" steps — which walk the selected file's own timeline — are
-    // hidden while comparing.
-    const comparingButtons = Array.from(
-      harness.routeNativeElement!.querySelectorAll<HTMLButtonElement>('button'),
-    );
-    expect(comparingButtons.some((b) => b.textContent?.trim() === 'Trace')).toBe(false);
-    expect(comparingButtons.some((b) => (b.textContent ?? '').includes('◂ Before'))).toBe(false);
 
     // Clearing the comparison returns to the commit's own changes (added).
     harness

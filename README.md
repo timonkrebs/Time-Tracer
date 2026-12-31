@@ -200,9 +200,11 @@ renames — see the feature list and roadmap below for what's done and what's ne
   of the list of a very large commit; where that hides the old name of a file, its lines stay
   without an author and a message says why.
 - **Recursive time travel, hunk by hunk**: clicking a blame annotation opens the introducing
-  commit's diff _scrolled to that exact line_, under the name that the file had then; every hunk in a diff offers **◂ Before** — jump to
-  the parent version, annotated, at the hunk's old position. Blame → commit → before → blame
-  chains indefinitely, each step deep-linked (`line=` highlights and scrolls).
+  commit's diff _scrolled to that exact line_, under the name that the file had then — compared
+  with the name before that if the commit has renamed the file as well; every hunk in a diff
+  offers **◂ Before** — jump to the parent version, annotated, at the hunk's old position. Blame →
+  commit → before → blame chains indefinitely, each step deep-linked (`line=` highlights and
+  scrolls).
 - **Per-hunk history filter ("Trace")**: every hunk offers **Trace**, and the file view's blame
   gutter line numbers are selectable as well (click, then shift-/click to extend) — so you can
   trace any range **straight from the current version**, not only from a commit's changes. The
@@ -211,10 +213,11 @@ renames — see the feature list and roadmap below for what's done and what's ne
   blame uses (client-side, so it works for all providers): edits above shift the range and each edge
   follows its own line one step at a time through a rewrite, so the selection keeps its size instead of
   ballooning over a rewritten block — a single line stays a single line — and the walk goes on
-  through merges and renames until the commit that introduced the lines. The traced range lives in the URL (`line=18` or
-  `line=18-19`), so it is shareable and survives reloads and view switches.
-  Matches stream in as they are found, on a host the walk pauses after 30 versions or
-  as many as the panel lists ("Search older commits" continues it), and a banner shows the traced
+  through renames, and into every branch of a merge that has some of the lines, until the commit
+  that introduced them. The traced range lives in the URL (`line=18` or `line=18-19`), so it is
+  shareable and survives reloads and view switches.
+  Matches stream in as they are found, on a host the walk pauses after as many versions as blame
+  may read or the panel lists ("Search older commits" continues it), and a banner shows the traced
   range with a one-click way back to the full history. Clicking a filtered commit time-travels
   as usual — stepping through exactly the commits that shaped those lines. Where the trace ends,
   **"Where did these lines come from?"** hunts for the block's origin: the introducing commit's

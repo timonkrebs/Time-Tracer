@@ -15,11 +15,11 @@ import {
   HunkOriginCandidate,
   HunkOriginScope,
   HunkOriginState,
-  LineTraceHit,
   LineTraceState,
   RenameCandidate,
   RenameState,
 } from '../../core/store/repo-store';
+import { LineTraceHit } from '../../core/store/trace-walk';
 import { RelatedFile } from '../../core/util/co-change';
 import { LineRange, formatRangeLabel } from '../../core/util/line-range';
 import { basename } from '../../core/util/path-label';
@@ -138,7 +138,7 @@ import { CopyButton } from './copy-button';
                   @ {{ abbrev(t.anchorSha) }}</span
                 >
               </span>
-              @if (t.commits.length > 0) {
+              @if (t.hits.length > 0) {
                 <app-copy-button
                   [value]="traceMarkdown(t)"
                   label="Copy"
@@ -192,11 +192,15 @@ import { CopyButton } from './copy-button';
                 <span class="font-mono">{{ abbrev(hit.commit.sha) }}</span>
                 <span class="truncate">{{ hit.commit.authorName }}</span>
                 <span class="shrink-0 text-indigo-300/80">{{ rangeLabel(hit.range) }}</span>
-                @if (hit.path !== path()) {
-                  <span class="truncate font-mono text-zinc-600">{{ hit.path }}</span>
-                }
                 <span class="ml-auto shrink-0">{{ when(hit.commit.authoredAt) }}</span>
               </span>
+              @if (hit.path !== path()) {
+                <span
+                  class="block truncate font-mono text-[11px] text-zinc-500"
+                  [title]="hit.path"
+                  >{{ hit.path }}</span
+                >
+              }
             </button>
           }
           @if (t.status === 'computing') {
@@ -212,9 +216,9 @@ import { CopyButton } from './copy-button';
                 class="mx-3 my-2 rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
                 (click)="traceOlder.emit()"
               >
-                Search older commits
+                {{ t.message ? 'Try again' : 'Search older commits' }}
               </button>
-            } @else if (t.commits.length > 0) {
+            } @else {
               <div class="border-t border-zinc-800/50 px-3 py-2">
                 <p class="text-[11px] leading-4 text-zinc-600">
                   The oldest commit above introduced these lines.
@@ -323,8 +327,6 @@ import { CopyButton } from './copy-button';
                   }
                 }
               </div>
-            } @else {
-              <p class="px-3 py-2 text-xs text-zinc-600">No commits changed these lines.</p>
             }
           }
         } @else {

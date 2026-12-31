@@ -35,13 +35,7 @@ import {
 import { FileMetric, computeFileMetric } from '../util/hotspots';
 import { AuthorIndex, resolveAuthors } from '../util/identity';
 import { isGeneratedFile } from '../util/ignore';
-import {
-  LineRange,
-  changeRegions,
-  followRange,
-  movedLinePairs,
-  regionTouchesRange,
-} from '../util/line-range';
+import { LineRange, movedLinePairs } from '../util/line-range';
 import { EMPTY_MAILMAP, Mailmap } from '../util/mailmap';
 import {
   FileBlame,
@@ -63,8 +57,18 @@ import {
   summarizeSurvival,
 } from '../util/survival';
 import { ancestorsOf, buildTree } from '../util/tree';
-import { EarlierVersion, FilePast, FileVersion } from './file-past';
+import {
+  EarlierVersion,
+  FilePast,
+  FileVersion,
+  NO_MAKER,
+  Way,
+  isOnWay,
+  newestOf,
+  versionKey,
+} from './file-past';
 import { HistoryLoader, PathHistory } from './history-loader';
+import { LineTraceHit, LineTraceOrigin, TraceWalk } from './trace-walk';
 import { RecentRepos } from './recent-repos';
 
 const HISTORY_PAGE_SIZE = 30;
@@ -140,7 +144,6 @@ const SURVIVAL_RENAME_PAIR_LIMIT = 200;
 const SURVIVAL_RENAME_SIMILARITY = 0.5;
 
 /** Why blame or a trace ends before the lines do. */
-const NO_MAKER = 'The host does not say which commit made an older version of this file.';
 
 /** Walk steps between yields to the renderer (see {@link yieldToBrowser}). */
 const WALK_YIELD_EVERY = 16;
@@ -255,7 +258,15 @@ export type DiffState =
  * commit further back than blame has gone) or null (not known, or not yet).
  */
 export type BlameOwner =
-  { readonly commit: CommitInfo; readonly path: string; readonly line: number } | 'older' | null;
+  | {
+      readonly commit: CommitInfo;
+      readonly path: string;
+      readonly line: number;
+      /** What the file was called before, if that commit has renamed it as well. */
+      readonly previousPath?: string;
+    }
+  | 'older'
+  | null;
 
 /** A possible predecessor of a file whose recorded history ended. */
 export interface RenameCandidate {
@@ -316,27 +327,6 @@ interface OpenVersion {
   readonly way: Way;
 }
 
-/** The versions by which a walk has come to one, that one first. */
-interface Way {
-  readonly key: string;
-  readonly before: Way | null;
-}
-
-/** One commit surfaced by an active line trace, with the range it changed. */
-export interface LineTraceHit {
-  readonly commit: CommitInfo;
-  readonly path: string;
-  /** New-side coordinates in {@link commit}'s version. */
-  readonly range: LineRange;
-}
-
-/** Where a trace ends. */
-export interface LineTraceOrigin {
-  readonly sha: string;
-  readonly path: string;
-  readonly range: LineRange;
-}
-
 /**
  * Async state of the per-hunk history filter: a line range anchored at one
  * version, followed backwards through the file's history (the moral
@@ -351,8 +341,6 @@ export interface LineTraceState {
   /** 1-based inclusive line range at the anchor version. */
   readonly range: LineRange;
   /** Commits that changed lines inside the tracked range, newest first. */
-  readonly commits: readonly CommitInfo[];
-  /** Commit/range pairs for navigation and line highlighting. */
   readonly hits: readonly LineTraceHit[];
   /** History steps examined so far — progress feedback while computing. */
   readonly scanned: number;
@@ -636,8 +624,8 @@ export class RepoStore {
   private readonly _lineTrace = signal<LineTraceState | null>(null);
   /** Bumped to cancel a superseded or cleared trace walk. */
   private traceRun = 0;
-  /** Where a truncated trace walk continues when the reader asks for it. */
-  private traceResume: { version: FileVersion; range: LineRange } | null = null;
+  /** The walk of the trace, once it has read the version that it starts from. */
+  private traceWalk: TraceWalk | null = null;
   /** Origin search of the active trace, if started. */
   private readonly _traceOrigins = signal<HunkOriginState | null>(null);
   /** Bumped to cancel a superseded or cleared origin search. */
@@ -1069,9 +1057,8 @@ export class RepoStore {
     const atRef = at ?? null;
     // The hunk filter belongs to one file's timeline, under whatever names; switching
     // to another file ends it.
-    const trace = this._lineTrace();
-    const isTraced = trace?.path === path || trace?.hits.some((hit) => hit.path === path);
-    if (!isTraced) this.clearLineTrace();
+    const names = this.traceWalk?.names ?? [this._lineTrace()?.path];
+    if (!names.includes(path)) this.clearLineTrace();
     this._selectedPath.set(path);
     this._viewAt.set(atRef);
     this.revealPath(path);
@@ -1374,23 +1361,21 @@ export class RepoStore {
         return { truncated: true, message };
       }
       if (step % WALK_YIELD_EVERY === 0) await yieldToBrowser();
-      // Newest first, so that a version several branches lead to is examined once,
-      // with the lines of all of them.
-      const next = [...waiting.values()].reduce((a, b) =>
-        Date.parse(b.version.maker.authoredAt) > Date.parse(a.version.maker.authoredAt) ? b : a,
-      );
+      const next = newestOf([...waiting.values()]);
       const { version: at, way } = next;
       waiting.delete(way.key);
       const text = splitLines(at.text);
       const open = new Map(next.lines);
       let handed: { earlier: EarlierVersion; lines: ReadonlyMap<number, number> }[] = [];
       let unknown: string | undefined;
+      let previousPath: string | undefined;
       for await (const earlier of this.past.before(at, live)) {
         read++;
         if ('unknown' in earlier) {
           unknown = earlier.unknown;
           continue;
         }
+        if (earlier.isFirst && earlier.path !== at.path) previousPath = earlier.path;
         if (earlier.text === at.text) {
           // Under another name on that side: like git, all of it comes from there.
           handed = [{ earlier, lines: next.lines }];
@@ -1412,7 +1397,7 @@ export class RepoStore {
       // No parent has these.
       for (const [j, position] of open) {
         if (unknown) message = unknown;
-        else owners[j] = { commit: at.maker, path: at.path, line: position + 1 };
+        else owners[j] = { commit: at.maker, path: at.path, line: position + 1, previousPath };
       }
       publish('computing');
 
@@ -1422,7 +1407,7 @@ export class RepoStore {
         const version = maker && { path: earlier.path, text: earlier.text, maker };
         const key = version && versionKey(version);
         if (!key || isOnWay(way, key)) {
-          message = NO_MAKER;
+          message = NO_MAKER.unknown;
           continue;
         }
         const known = waiting.get(key);
@@ -1953,56 +1938,71 @@ export class RepoStore {
       active.range.start === range.start &&
       active.range.end === range.end
     ) {
+      if (active.message) await this.extendLineTrace(); // it had paused at a failure
       return;
     }
 
-    const run = ++this.traceRun;
-    this.traceResume = null;
-    this.originRun++;
-    this._traceOrigins.set(null);
+    this.clearLineTrace();
     this._lineTrace.set({
       status: 'computing',
       path,
       anchorSha,
       range,
-      commits: [],
       hits: [],
       scanned: 0,
       truncated: false,
       origin: null,
     });
-    const live = this.traceIsLive(run);
-    try {
-      const file = await this.fileAt(path, anchorSha);
-      if (!live()) return;
-      if (!file) throw new RepoProviderError('The file does not exist at this commit.', 'unknown');
-      if (file.kind !== 'text') {
-        throw new RepoProviderError('Tracing is only available for text files.', 'unknown');
-      }
-      const maker = await this.makerOf(path, anchorSha, live);
-      if (live()) await this.walkTrace({ path, text: file.text, maker }, range, live);
-    } catch (error) {
-      if (live()) this.failTrace(error);
-    }
+    await this.runTrace();
   }
 
   /** Has a trace that has paused go on. */
   async extendLineTrace(): Promise<void> {
     const state = this._lineTrace();
-    const resume = this.traceResume;
-    if (!state || state.status !== 'ready' || !state.truncated || !resume) return;
+    if (state?.status !== 'ready' || !state.truncated) return;
+    this._lineTrace.set({ ...state, status: 'computing', truncated: false, message: undefined });
+    await this.runTrace();
+  }
 
+  /**
+   * Has the trace on screen begin, or go on, until it comes to where the lines begin, and
+   * publishes what it finds step by step. On a host it pauses after as many versions as blame
+   * may read, or as the panel lists commits. When something could not be read, it has paused
+   * as well: what has been found stays right, and the reader can try that again.
+   */
+  private async runTrace(): Promise<void> {
     const live = this.traceIsLive(++this.traceRun);
-    this._lineTrace.set({
-      ...state,
-      status: 'computing',
-      truncated: false,
-      message: undefined,
-    });
+    const publish = (patch: Partial<LineTraceState>): void =>
+      this._lineTrace.set({ ...this._lineTrace()!, ...patch });
+    const giveUp = (message: string): void => publish({ status: 'error', message });
+    const { path, anchorSha, range } = this._lineTrace()!;
     try {
-      await this.walkTrace(resume.version, resume.range, live);
+      if (!this.traceWalk) {
+        const file = await this.fileAt(path, anchorSha);
+        if (!live()) return;
+        if (!file) return giveUp('The file does not exist at this commit.');
+        if (file.kind !== 'text') return giveUp('Tracing is only available for text files.');
+        const maker = await this.makerOf(path, anchorSha, live);
+        if (!live()) return;
+        this.traceWalk = new TraceWalk(this.past, { path, text: file.text, maker }, range);
+      }
+      const walk = this.traceWalk;
+      const reach = Math.max(this.reachOf(path), this.histories.of(path).commits.length);
+      const limit = walk.read - 1 + reach; // it starts with one that is there
+      for (let step = 1; !walk.isDone; step++) {
+        if (walk.read >= limit) return publish({ status: 'ready', truncated: true });
+        if (step % WALK_YIELD_EVERY === 0) await yieldToBrowser();
+        const end = await walk.next(live);
+        if (!live()) return;
+        if (end) return giveUp(end.unknown);
+        publish({ hits: walk.hits, scanned: walk.scanned });
+      }
+      publish({ status: 'ready', origin: walk.origin });
     } catch (error) {
-      if (live()) this.failTrace(error);
+      if (!live()) return;
+      const { kind, message } = toRepoProviderError(error);
+      if (kind === 'not-found' && !this.traceWalk) return giveUp(message);
+      publish({ status: 'ready', truncated: true, message });
     }
   }
 
@@ -2012,22 +2012,10 @@ export class RepoStore {
     return () => seq === this.loadSeq && run === this.traceRun;
   }
 
-  /**
-   * What has been found stays right when the way further back is blocked. If that can be
-   * tried again from there, the trace has only paused.
-   */
-  private failTrace(error: unknown): void {
-    const { message } = toRepoProviderError(error);
-    const status = this.traceResume ? 'ready' : 'error';
-    this._lineTrace.update(
-      (state) => state && { ...state, status, truncated: this.traceResume !== null, message },
-    );
-  }
-
   /** Drops the per-hunk history filter and any walk still running. */
   clearLineTrace(): void {
     this.traceRun++;
-    this.traceResume = null;
+    this.traceWalk = null;
     this._lineTrace.set(null);
     this.originRun++;
     this._traceOrigins.set(null);
@@ -2976,78 +2964,6 @@ export class RepoStore {
   }
 
   /**
-   * The trace walk itself. Each version is compared with those it was made from. A
-   * commit is a hit when the range differs from every one of them; the walk follows one
-   * where the range is unchanged when there is one (that side carries the lines as they
-   * are), else the first the range maps into. It ends with the commit that introduced
-   * the lines, or pauses on a host once it has read as many versions as the panel lists
-   * commits, though at least a page. Publishes after every step, so matches appear as they
-   * are found, and rejects when something it takes could not be read.
-   */
-  private async walkTrace(
-    version: FileVersion,
-    range: LineRange,
-    live: () => boolean,
-  ): Promise<void> {
-    const { length: listed } = this.histories.of(this._lineTrace()!.path).commits;
-    const reach = this.hasLocalData() ? Infinity : Math.max(HISTORY_PAGE_SIZE, listed);
-    const publish = (patch: Partial<LineTraceState>): void =>
-      this._lineTrace.set({ ...this._lineTrace()!, ...patch });
-    const giveUp = (message: string): never => {
-      this.traceResume = null; // it would not help to try that again
-      throw new RepoProviderError(message, 'unknown');
-    };
-    let way: Way | null = null;
-    for (let read = 1, step = 1; ; step++) {
-      this.traceResume = { version, range };
-      if (read >= reach) return publish({ status: 'ready', truncated: true });
-      if (step % WALK_YIELD_EVERY === 0) await yieldToBrowser();
-      const key = versionKey(version);
-      if (isOnWay(way, key)) return giveUp(NO_MAKER);
-      way = { key, before: way };
-
-      const lines = splitLines(version.text);
-      let next: { earlier: EarlierVersion; range: LineRange } | null = null;
-      let isChanged = true;
-      let unknown: string | undefined;
-      for await (const earlier of this.past.before(version, live)) {
-        read++;
-        if ('unknown' in earlier) {
-          unknown = earlier.unknown;
-          continue;
-        }
-        const ops = diffLines(splitLines(earlier.text), lines);
-        const mapped = followRange(ops, range);
-        if (!mapped) continue;
-        isChanged = changeRegions(ops).some((region) => regionTouchesRange(region, range));
-        if (!next || !isChanged) next = { earlier, range: mapped };
-        if (!isChanged) break;
-      }
-      if (!live()) return;
-      if (isChanged && unknown) return giveUp(unknown); // it may have the lines as they are
-      const maker = await next?.earlier.maker();
-      if (!live()) return;
-      if (maker === null) return giveUp(NO_MAKER);
-
-      const { maker: commit, path } = version;
-      const { commits, hits, scanned } = this._lineTrace()!;
-      if (isChanged) {
-        publish({
-          commits: [...commits, commit],
-          hits: [...hits, { commit, path, range }],
-        });
-      }
-      publish({ scanned: scanned + 1 });
-      if (!next || !maker) {
-        this.traceResume = null;
-        return publish({ status: 'ready', origin: { sha: commit.sha, path, range } });
-      }
-      version = { path: next.earlier.path, text: next.earlier.text, maker };
-      range = next.range;
-    }
-  }
-
-  /**
    * Searches for where a finished trace's lines came from: the block the
    * introducing commit added is located inside other files *as they were
    * just before that commit* (its first parent), with a line-level local
@@ -3672,20 +3588,6 @@ function notInHistory(): RepoProviderError {
 
 function isMerge({ parentShas }: CommitInfo): boolean {
   return parentShas !== null && parentShas.length > 1;
-}
-
-/** Tells versions apart: a commit has made one of each path at most. */
-function versionKey({ path, maker }: FileVersion): string {
-  return fileKey(path, maker.sha);
-}
-
-/**
- * Whether a walk has been at that version before. It never is as long as a host names
- * the right commits, and would go round in circles otherwise.
- */
-function isOnWay(way: Way | null, key: string): boolean {
-  for (let at = way; at; at = at.before) if (at.key === key) return true;
-  return false;
 }
 
 /**

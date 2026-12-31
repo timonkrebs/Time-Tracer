@@ -100,6 +100,15 @@ describe('findRenames', () => {
     expect([...renames]).toEqual([['lib/index.ts', 'src/index.ts']]);
   });
 
+  it('does not prefer it where less than three quarters are the same', async () => {
+    const renames = await findRenames(
+      files({ 'src/index.ts': 'index' }),
+      files({ 'lib/index.ts': 'moved', 'lib/other.ts': 'other' }),
+      from({ index: text(20), moved: text(20, 6), other: text(20, 2) }),
+    );
+    expect([...renames]).toEqual([['lib/other.ts', 'src/index.ts']]);
+  });
+
   it('decides a draw by the file name', async () => {
     const renames = await findRenames(
       files({ 'docs/copied.md': 'before', 'docs/guide.md': 'before' }),
@@ -129,6 +138,16 @@ describe('findRenames', () => {
     expect(renames.size).toBe(300);
     expect(renames.get('lib/file7.ts')).toBe('src/file7.ts');
     expect(read).toHaveBeenCalledTimes(600);
+  });
+
+  it('also follows a large move of files that all have the same name', async () => {
+    const files = (dir: string, oid: string) =>
+      Array.from({ length: 60 }, (_, i) => ({ path: `${dir}/${i}/index.ts`, oid: `${oid}${i}` }));
+    const renames = await findRenames(files('src', 'old'), files('lib', 'new'), (oid) =>
+      Promise.resolve(`${oid.slice(0, 3)} import\n${text(10).replace(/^/gm, oid.slice(3))}`),
+    );
+    expect(renames.size).toBe(60);
+    expect(renames.get('lib/7/index.ts')).toBe('src/7/index.ts');
   });
 
   it('leaves unrelated mass changes alone instead of reading them all', async () => {

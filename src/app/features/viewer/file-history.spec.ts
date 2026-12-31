@@ -21,7 +21,6 @@ describe('FileHistory', () => {
     path: 'a.md',
     anchorSha: commit.sha,
     range,
-    commits: [commit],
     hits: [{ commit, range, path: 'a.md' }],
     scanned: 1,
     truncated: false,
@@ -65,6 +64,20 @@ describe('FileHistory', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent).toContain('limit reached');
     expect(fixture.nativeElement.textContent).toContain('Ada');
+  });
+
+  it.each([
+    ['Search older commits', undefined],
+    ['Try again', 'limit reached'],
+  ])('has a trace that has paused go on with "%s"', async (label, message) => {
+    const traceOlder = vi.fn();
+    fixture.componentInstance.traceOlder.subscribe(traceOlder);
+    fixture.componentRef.setInput('trace', { ...trace, truncated: true, origin: null, message });
+    await fixture.whenStable();
+
+    const buttons = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')];
+    buttons.find((button) => button.textContent?.trim() === label)!.click();
+    expect(traceOlder).toHaveBeenCalledOnce();
   });
 
   it('brings the viewed commit into view, moving nothing but the list', async () => {

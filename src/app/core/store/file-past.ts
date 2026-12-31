@@ -9,6 +9,7 @@ import {
   isFull,
 } from '../models';
 import { isRemoval, renamedFrom } from '../util/history-dataset';
+import { shortSha } from '../util/relative-time';
 import { findRenames, stemOf } from '../util/renames';
 import { HistoryLoader, PathHistory } from './history-loader';
 
@@ -24,6 +25,8 @@ export interface FileVersion {
 export interface EarlierVersion {
   readonly path: string;
   readonly text: string;
+  /** Whether the first parent has it, which the changes of a commit are compared with. */
+  readonly isFirst: boolean;
   /** Looks up who made it; null when nobody can say. */
   readonly maker: () => Promise<CommitInfo | null>;
 }
@@ -33,12 +36,11 @@ export interface UnknownVersion {
   readonly unknown: string;
 }
 
+export const NO_MAKER: UnknownVersion = {
+  unknown: 'The host does not say which commit made an older version of this file.',
+};
 const TOO_LARGE: UnknownVersion = {
   unknown: 'An older version of this file is too large to be read here.',
-};
-const NAME_NOT_LISTED: UnknownVersion = {
-  unknown:
-    'An older commit has changed so many files that the host does not say what this one was called before.',
 };
 
 /** Where the past of files is read from. Whatever cannot be had rejects. */
@@ -124,16 +126,23 @@ export class FilePast {
     if (!wanted()) return null;
     // Null: with this commit the path begins.
     const file = last === null ? null : await this.source.file(path, last?.sha ?? parent);
-    if (file) return earlierVersion(path, file, async () => last ?? this.maker(path, parent));
+    const isFirst = parent === commit.parentShas[0];
+    if (file) {
+      return earlierVersion(path, file, isFirst, async () => last ?? this.maker(path, parent));
+    }
     if (!wanted()) return null;
     const { slug, provider } = this.source.repo();
     const name = provider.previousPath
       ? await provider.previousPath(slug, path, commit.sha, parent)
       : await this.previousName(path, commit, parent, wanted);
-    if (name === undefined) return NAME_NOT_LISTED;
+    if (name === undefined) {
+      return {
+        unknown: `Commit ${shortSha(commit.sha)} has changed so many files that the host does not say what this one was called before.`,
+      };
+    }
     if (name === null || !wanted()) return null;
     const moved = await this.source.file(name, parent);
-    return moved && earlierVersion(name, moved, () => this.maker(name, parent));
+    return moved && earlierVersion(name, moved, isFirst, () => this.maker(name, parent));
   }
 
   /**
@@ -272,8 +281,35 @@ function likeness(a: string, b: string): number {
 function earlierVersion(
   path: string,
   file: RepoFile,
+  isFirst: boolean,
   maker: EarlierVersion['maker'],
 ): EarlierVersion | UnknownVersion | null {
-  if (file.kind === 'text') return { path, text: file.text, maker };
+  if (file.kind === 'text') return { path, text: file.text, isFirst, maker };
   return file.kind === 'too-large' ? TOO_LARGE : null;
+}
+
+/** The versions by which a walk has come to one, that one first. */
+export interface Way {
+  readonly key: string;
+  readonly before: Way | null;
+}
+
+/** Tells versions apart: a commit has made one of each path at most. */
+export function versionKey({ path, maker }: FileVersion): string {
+  return `${maker.sha} ${path}`;
+}
+
+/**
+ * Whether a walk has been at that version before. It never is as long as a host names
+ * the right commits, and would go round in circles otherwise.
+ */
+export function isOnWay(way: Way | null, key: string): boolean {
+  for (let at = way; at; at = at.before) if (at.key === key) return true;
+  return false;
+}
+
+/** The newest is examined first: then several ways lead to a version before its turn comes. */
+export function newestOf<T extends { readonly version: FileVersion }>(open: readonly T[]): T {
+  const dateOf = ({ version }: T): number => Date.parse(version.maker.authoredAt);
+  return open.reduce((a, b) => (dateOf(b) > dateOf(a) ? b : a));
 }

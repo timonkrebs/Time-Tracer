@@ -25,10 +25,10 @@ import {
   FOLDER_OWNERSHIP_CAP,
   FolderOwnershipState,
   HunkOriginCandidate,
-  LineTraceHit,
   RenameCandidate,
   RepoStore,
 } from '../../core/store/repo-store';
+import { LineTraceHit } from '../../core/store/trace-walk';
 import { LineRange, formatLineRange, parseLineRange } from '../../core/util/line-range';
 import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
@@ -890,6 +890,12 @@ export class ViewerPage {
       : 'hotspots';
   });
 
+  /**
+   * What the file on screen is called at the tip, if that is known. Blame, traces and steps
+   * lead to older names of it, which are not there any more; the way back leads to this one.
+   */
+  private presentPath: string | null = null;
+
   /** Last tab seen while the panel was open — restored on the next toggle. */
   private lastInsightsTab: InsightsTab = 'hotspots';
 
@@ -1081,9 +1087,10 @@ export class ViewerPage {
       const repo = this.repo();
       const host = this.host() || undefined;
       const ref = this.ref() || undefined;
-      untracked(
-        () => void this.store.loadRepo({ provider, owner, repo, ...(host ? { host } : {}) }, ref),
-      );
+      untracked(() => {
+        this.presentPath = null;
+        void this.store.loadRepo({ provider, owner, repo, ...(host ? { host } : {}) }, ref);
+      });
     });
 
     // Looks the commit of the link up when its id is shortened, and when the file is
@@ -1108,6 +1115,7 @@ export class ViewerPage {
       untracked(() => {
         if (!ready) return this.store.clearSelection(); // the file of another link
         if (path) {
+          if (this.store.files().some((file) => file.path === path)) this.presentPath = path;
           void this.store.openFile(path, at);
           if (at && !this.historyAutoOpened) {
             this.historyAutoOpened = true;
@@ -1387,6 +1395,7 @@ export class ViewerPage {
       // leave it untouched.
       const source = this.store.graphCommitRef(sha);
       const refSwitch = source !== null && source !== this.store.ref() ? { ref: source } : {};
+      this.presentPath = null; // that was another file
       void this.router.navigate([], {
         relativeTo: this.route,
         queryParams: {
@@ -1479,16 +1488,24 @@ export class ViewerPage {
    */
   protected goToCommit(
     sha: string | null,
-    options?: { path?: string; view?: 'file' | 'diff'; line?: number; blame?: '1' },
+    options?: {
+      path?: string;
+      view?: 'file' | 'diff';
+      line?: string;
+      blame?: '1';
+      /** What the file was called before, to compare with that. */
+      base?: string;
+    },
   ): void {
     const queryParams: Record<string, string | null> = {
       at: sha,
       view: sha ? (options?.view ?? this.viewPref()) : null,
-      line: options?.line ? String(options.line) : null,
+      line: options?.line ?? null,
       // A comparison base belongs to one commit's changes; stepping drops it.
-      base: null,
+      base: options?.base ?? null,
     };
-    if (options?.path) queryParams['path'] = options.path;
+    const path = options?.path ?? (sha === null ? this.presentPath : null);
+    if (path) queryParams['path'] = path;
     if (options?.blame) queryParams['blame'] = options.blame;
     void this.router.navigate([], {
       relativeTo: this.route,
@@ -1497,24 +1514,18 @@ export class ViewerPage {
     });
   }
 
-  /** A blame annotation was clicked: show that commit's diff at the line. */
-  protected onBlameSelect({ sha, path, line }: LineOrigin): void {
-    this.goToCommit(sha, { path, view: 'diff', line });
+  /**
+   * A blame annotation was clicked: show what that commit has changed at the line. When it
+   * has renamed the file as well, only a comparison with the old name can tell.
+   */
+  protected onBlameSelect({ sha, path, line, previousPath }: LineOrigin): void {
+    this.goToCommit(sha, { path, view: 'diff', line: String(line), base: previousPath });
   }
 
-  /** A filtered trace commit was clicked: open it at the matched range. */
-  protected onTraceSelect(hit: LineTraceHit): void {
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: {
-        path: hit.path,
-        at: hit.commit.sha,
-        view: 'diff',
-        line: formatLineRange(hit.range),
-        base: null,
-      },
-      queryParamsHandling: 'merge',
-    });
+  /** The same for a commit that a trace has found, and the range that it has changed. */
+  protected onTraceSelect({ commit, path, range, previousPath }: LineTraceHit): void {
+    const line = formatLineRange(range);
+    this.goToCommit(commit.sha, { path, view: 'diff', line, base: previousPath });
   }
 
   /**
@@ -1525,45 +1536,44 @@ export class ViewerPage {
    * back to this version annotated instead of navigating into a void.
    */
   protected onHunkBefore(target: { oldStart: number; newStart: number }): void {
-    const path = this.store.selectedPath();
     const at = this.store.viewAt();
-    if (!path || !at) return;
+    if (!at) return;
     const diff = this.store.selectedDiff();
     if (diff?.status !== 'ready' || !diff.baseSha || !diff.basePath) {
-      this.goToCommit(at, { view: 'file', blame: '1', line: Math.max(1, target.newStart) });
+      const line = String(Math.max(1, target.newStart));
+      this.goToCommit(at, { view: 'file', blame: '1', line });
       return;
     }
     const { baseSha, basePath } = diff;
     void this.step(
       () => this.store.lastTouch(basePath, baseSha),
       (anchor) => {
-        void this.router.navigate([], {
-          relativeTo: this.route,
-          queryParams: {
-            path: basePath,
-            at: anchor?.sha ?? baseSha,
-            view: 'file',
-            blame: basePath === path ? '1' : null,
-            line: String(Math.max(1, target.oldStart)),
-            base: null,
-          },
-          queryParamsHandling: 'merge',
-        });
+        const line = String(Math.max(1, target.oldStart));
+        const options = { path: basePath, view: 'file', blame: '1', line } as const;
+        this.goToCommit(anchor?.sha ?? baseSha, options);
       },
     );
   }
 
-  /** Trace a new-side line range, anchored at the viewed commit. */
+  /**
+   * Trace a new-side line range, anchored at the viewed commit. That side has another
+   * name than the one on screen when the commit has given it to the file.
+   */
   protected onHunkTrace(range: LineRange): void {
-    const path = this.store.selectedPath();
+    const diff = this.store.selectedDiff();
     const at = this.store.viewAt();
-    if (!path || !at) return;
+    if (!at || diff?.status !== 'ready' || !diff.headPath) return;
+    const { headPath, basePath } = diff;
     if (!this.historyOpen()) this.toggleHistory();
-    void this.store.startLineTrace(path, at, range);
+    void this.store.startLineTrace(headPath, at, range);
     // Deep-link the traced range so reloads and shared links keep it.
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { line: formatLineRange(range) },
+      queryParams: {
+        path: headPath,
+        line: formatLineRange(range),
+        base: basePath === headPath ? null : basePath,
+      },
       queryParamsHandling: 'merge',
     });
   }

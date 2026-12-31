@@ -607,7 +607,8 @@ describe('GithubProvider', () => {
         status: 'renamed',
         previous_filename: `lib/${i}.ts`,
       }));
-      fetchMock.mockResolvedValue(jsonResponse({ status: 'ahead', commits: [], files }));
+      const link = '<https://api.github.com/x?per_page=1&page=2>; rel="next"';
+      fetchMock.mockResolvedValue(jsonResponse({ commits: [], files }, { headers: { link } }));
 
       const changes = await provider.getCommitFiles(slug, 'abc', 'p2');
 

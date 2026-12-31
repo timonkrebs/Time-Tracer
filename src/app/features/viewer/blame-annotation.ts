@@ -16,6 +16,8 @@ export interface LineOrigin {
   readonly sha: string;
   readonly path: string;
   readonly line: number;
+  /** What the file was called before, if that commit has renamed it as well. */
+  readonly previousPath?: string;
 }
 
 /** One rendered blame gutter cell. */
@@ -119,10 +121,10 @@ export function buildAnnotationCells(
         labelClass: 'text-zinc-500',
       };
     }
-    const commit = owner.commit;
+    const { commit, ...place } = owner;
     const color = colorFor(Date.parse(commit.authoredAt) || 0);
     return {
-      origin: { sha: commit.sha, path: owner.path, line: owner.line },
+      origin: { sha: commit.sha, ...place },
       label: `${shortDate(commit.authoredAt)} ${commit.authorName}`,
       title: titleFor(commit),
       labelClass: blockStart ? color : `${color} opacity-60`,

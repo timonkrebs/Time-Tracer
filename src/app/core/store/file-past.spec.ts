@@ -248,6 +248,16 @@ describe('FilePast', () => {
       expect(requests).toEqual(['list a.ts from main', 'a.ts at b1', 'a.ts at b2']);
     });
 
+    it('is told from what the first parent has', async () => {
+      open(repository, 'm');
+      const maker = (await past.maker('a.ts', 'm'))!;
+      const sides = [];
+      for await (const at of past.before({ path: 'a.ts', text: '', maker }, always)) {
+        sides.push('unknown' in at ? at : at.isFirst);
+      }
+      expect(sides).toEqual([true, false]);
+    });
+
     it('is not asked of the next parent by whoever has found enough', async () => {
       open(repository, 'm');
       await histories.load('a.ts');

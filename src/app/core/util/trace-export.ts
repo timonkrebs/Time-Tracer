@@ -1,3 +1,4 @@
+import { CommitInfo } from '../models';
 import { formatRangeLabel } from './line-range';
 import { shortDate, shortSha } from './relative-time';
 
@@ -8,14 +9,13 @@ import { shortDate, shortSha } from './relative-time';
 export interface TraceForExport {
   readonly path: string;
   readonly range: { readonly start: number; readonly end: number };
-  /** True when the walk paused at the end of the loaded history pages. */
-  readonly truncated: boolean;
-  readonly commits: readonly {
-    readonly sha: string;
-    readonly summary: string;
-    readonly authorName: string;
-    readonly authoredAt: string;
-    readonly htmlUrl: string;
+  /** Where the lines begin; null as long as nobody has searched that far. */
+  readonly origin: object | null;
+  /** At least one, newest first. */
+  readonly hits: readonly {
+    /** The path of the file in that commit. */
+    readonly path: string;
+    readonly commit: Pick<CommitInfo, 'sha' | 'summary' | 'authorName' | 'authoredAt' | 'htmlUrl'>;
   }[];
 }
 
@@ -23,18 +23,14 @@ export interface TraceForExport {
 export function traceToMarkdown(trace: TraceForExport): string {
   const range = formatRangeLabel(trace.range);
   const header = `### Trace of \`${trace.path}\` ${range}`;
-
-  if (trace.commits.length === 0) {
-    return `${header}\n\n_No commits changed these lines in the loaded history._`;
-  }
-
-  const count = trace.commits.length;
+  const count = trace.hits.length;
   const intro = `${count} commit${count === 1 ? '' : 's'} changed these lines${
-    trace.truncated ? ' (within the loaded history)' : ''
+    trace.origin ? '' : ' (older ones were not searched)'
   }:`;
-  const rows = trace.commits.map((c) => {
+  const rows = trace.hits.map(({ commit: c, path }) => {
     const link = c.htmlUrl ? `[\`${shortSha(c.sha)}\`](${c.htmlUrl})` : `\`${shortSha(c.sha)}\``;
-    return `- ${link} ${c.summary} — ${c.authorName}, ${shortDate(c.authoredAt)}`;
+    const name = path === trace.path ? '' : `, in \`${path}\``;
+    return `- ${link} ${c.summary} — ${c.authorName}, ${shortDate(c.authoredAt)}${name}`;
   });
 
   return `${header}\n\n${intro}\n${rows.join('\n')}`;

@@ -2390,6 +2390,14 @@ describe('RepoStore', () => {
         },
       );
 
+      it('tells what the file was called before the commit that has changed a line', async () => {
+        renamed.serve(provider, 'c2');
+        await store.openFile('README.md', 'r');
+        await store.loadBlame('README.md', 'r');
+        const names = store.selectedBlame()!.lines.map((o) => o && o !== 'older' && o.previousPath);
+        expect(names).toEqual([undefined, undefined, 'notes.md', undefined]);
+      });
+
       it('takes three more requests on a host, one of them for what r has changed', async () => {
         renamed.serve(provider, 'c2');
         await store.openFile('README.md');
@@ -2682,8 +2690,10 @@ describe('RepoStore', () => {
       return Promise.resolve({ kind: 'text', path, sha, size: content.length, text: content });
     }
 
+    const line1 = { start: 1, end: 1 };
+
     function traceShas(): string[] {
-      return (store.lineTrace()?.commits ?? []).map((c) => c.sha);
+      return (store.lineTrace()?.hits ?? []).map(({ commit }) => commit.sha);
     }
 
     function traceHits(): { sha: string; range: { start: number; end: number } }[] {
@@ -2712,6 +2722,10 @@ describe('RepoStore', () => {
       // c2 only appended a line below the range — filtered out; c1 (the
       // oldest known commit) introduced the file and with it the range.
       expect(traceShas()).toEqual(['c3', 'c1']);
+
+      // Other lines are another trace.
+      await store.startLineTrace('README.md', 'c3', { start: 4, end: 4 });
+      expect(traceShas()).toEqual(['c2']);
     });
 
     it('follows same-file moved lines back to their previous position', async () => {
@@ -2934,6 +2948,54 @@ describe('RepoStore', () => {
       expect(traceShas()).toEqual(['c30']);
     });
 
+    it.each([
+      ['with "Search older commits"', () => store.extendLineTrace()],
+      ['when it is asked for again', () => store.startLineTrace('README.md', 'c2', line1)],
+    ])('begins again after it could not read the version at hand: %s', async (_, again) => {
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
+      provider.fileAtRefResult = () =>
+        Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+      await store.startLineTrace('README.md', 'c2', line1);
+      expect(store.lineTrace()).toMatchObject({
+        status: 'ready',
+        truncated: true,
+        message: 'limit reached',
+        origin: null,
+      });
+
+      provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
+      await again();
+      expect(store.lineTrace()).toMatchObject({ status: 'ready', truncated: false });
+      expect(store.lineTrace()?.message).toBeUndefined();
+      expect(traceShas()).toEqual(['c1']);
+    });
+
+    it('cannot begin at a version that is not there', async () => {
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
+      provider.fileAtRefResult = () =>
+        Promise.reject(new RepoProviderError('no such file', 'not-found'));
+      await store.startLineTrace('README.md', 'c2', line1);
+
+      expect(store.lineTrace()).toMatchObject({ status: 'error', truncated: false });
+    });
+
+    it('goes as far as blame has been asked to go', async () => {
+      const all = inLine(...Array.from({ length: 50 }, (_, i) => `c${i}`));
+      const nameAt = (i: number): string => (i < 5 ? 'README.md' : 'notes.md'); // a short list
+      new FakePast(
+        all.map((commit, i) => [commit, { [nameAt(i)]: 'A\n' + 'more\n'.repeat(50 - i) }]),
+      ).serve(provider, 'c0');
+      await store.openFile('README.md');
+      await store.loadHistory('README.md');
+      await store.loadBlame('README.md');
+      expect(store.selectedBlame()?.truncated).toBe(true);
+      await store.loadAllHistory(true);
+      await store.startLineTrace('README.md', 'c0', line1);
+
+      expect(store.lineTrace()).toMatchObject({ status: 'ready', truncated: false });
+      expect(traceShas()).toEqual(['c49']);
+    });
+
     it('goes on with a page that is already on its way', async () => {
       onHost(provider);
       const older = deferred<CommitInfo[]>();
@@ -2969,7 +3031,7 @@ describe('RepoStore', () => {
       let state = store.lineTrace();
       expect(state?.status).toBe('ready');
       expect(state?.truncated).toBe(true);
-      expect(state?.commits).toEqual([]);
+      expect(state?.hits).toEqual([]);
 
       // The next page ends the history; the walk resumes and finds that
       // c30 created the file (and so introduced line 1). c29's step only
@@ -3069,7 +3131,7 @@ describe('RepoStore', () => {
         origin: null,
         message: expect.stringContaining('too large'),
       });
-      expect(trace?.commits.map(({ sha }) => sha)).toEqual(['c5']);
+      expect(traceShas()).toEqual(['c5']);
     });
 
     it.each(['host', 'azure', 'gitlab', 'local'] as const)(
@@ -3092,7 +3154,7 @@ describe('RepoStore', () => {
         expect(store.lineTrace()).toMatchObject({
           status: 'ready',
           hits: [
-            { commit: { sha: 'r' }, path: 'README.md', range: line2 },
+            { commit: { sha: 'r' }, path: 'README.md', range: line2, previousPath: 'notes.md' },
             { commit: { sha: 'c1' }, path: 'notes.md', range: line2 },
           ],
           origin: { sha: 'c1', path: 'notes.md', range: line2 },
@@ -3106,6 +3168,23 @@ describe('RepoStore', () => {
         expect(store.lineTrace()).toBeNull();
       },
     );
+
+    it('stays with the file under a name with which nothing was found', async () => {
+      const [c2, r2, r1, c0] = inLine('c2', 'r2', 'r1', 'c0');
+      new FakePast([
+        [c2, { 'README.md': 'A2\nB\n' }],
+        [r2, { 'README.md': 'A\nB\n' }],
+        [r1, { 'middle.md': 'A\nB\n' }],
+        [c0, { 'notes.md': 'A\nB\n' }],
+      ]).serve(provider, 'c2');
+      await store.openFile('README.md', 'c2');
+      await store.startLineTrace('README.md', 'c2', line1);
+      const found = store.lineTrace();
+      expect(found?.hits.map(({ path }) => path)).toEqual(['README.md', 'notes.md']);
+
+      await store.openFile('middle.md', 'r1');
+      expect(store.lineTrace()).toBe(found);
+    });
 
     describe('with parallel branches', () => {
       beforeEach(() => new FakePast(merged).serve(provider, 'm2'));
@@ -3138,7 +3217,7 @@ describe('RepoStore', () => {
         ]).serve(provider, 'n1');
         await store.openFile('README.md', 'n1');
         await store.startLineTrace('README.md', 'n1', { start: 32, end: 32 }); // P1
-        expect(store.lineTrace()).toMatchObject({ truncated: true, commits: [] });
+        expect(store.lineTrace()).toMatchObject({ truncated: true, hits: [] });
 
         await store.extendLineTrace();
         expect(traceShas()).toEqual(['b1']);
@@ -3196,7 +3275,7 @@ describe('RepoStore', () => {
 
       it.each([
         ['has it unchanged from the second parent', 'B2', ['b2', 'b0']],
-        ['has changed it since both parents', 'B3', ['m', 'b1', 'b0']],
+        ['has changed it since both parents', 'B3', ['m', 'b2', 'b1', 'b0']],
       ])('follows a line that all branches have when the merge %s', async (_, line, hits) => {
         new FakePast([
           [commit('m', ['b1', 'b2']), `A\n${line}\nC1\n`],
