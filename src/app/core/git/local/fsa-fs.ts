@@ -193,7 +193,10 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       return changed.length > 0;
     },
     promises: {
-      async readFile(path: string, options?: unknown): Promise<Uint8Array | string> {
+      async readFile(path?: string, options?: unknown): Promise<Uint8Array | string> {
+        // Only to see whether it gets a promise, the library asks for nothing ahead of every
+        // object. To throw an error each time took up to a quarter of all the work.
+        if (path === undefined) return '';
         const key = splitPath(path).join('/');
         const encoding =
           typeof options === 'string'
