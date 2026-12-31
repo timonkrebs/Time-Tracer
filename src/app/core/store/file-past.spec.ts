@@ -31,6 +31,8 @@ describe('FilePast', () => {
       change = (_path: string, _sha: string, file: RepoFile): RepoFile => file,
       /** What the host lists of the changes of a commit, compared with a parent. */
       list = (all: CommitFileChange[], _parent?: string): CommitFileChange[] => all,
+      /** Whether it leaves files out of its trees, and says so. */
+      isCut = false,
     } = {},
   ): void {
     const provider = {} as Parameters<FakePast['serve']>[0];
@@ -77,7 +79,7 @@ describe('FilePast', () => {
         const request = `changes of ${sha}${parent ? ` since ${parent}` : ''}`;
         return list(await note(request, provider.commitFilesResult(sha, parent)), parent);
       },
-      tree: async (sha) => note(`tree of ${sha}`, provider.filesAt!(sha)),
+      tree: async (sha) => note(`tree of ${sha}`, isCut ? null : provider.filesAt!(sha)),
     });
   }
 
@@ -283,6 +285,22 @@ describe('FilePast', () => {
       expect(requests.filter((request) => request.startsWith('list'))).toHaveLength(1);
     });
 
+    it('is in a local folder not the next in the listing, which can be another branch’s', async () => {
+      open(
+        new FakePast([
+          [commit('c', ['m']), { 'a.ts': 'A\nC\n' }],
+          [commit('m', ['b0', 's']), { 'a.ts': 'A\n' }], // without what s did
+          [commit('s', ['b0']), { 'a.ts': 'S\n' }],
+          [commit('b0'), { 'a.ts': 'A\n' }],
+        ]),
+        'c',
+        'local',
+      );
+      await histories.load('a.ts');
+      expect(histories.of('a.ts').commits.map(({ sha }) => sha)).toEqual(['c', 's', 'b0']);
+      expect(await before('a.ts', 'c')).toEqual([['a.ts', 'A\n', 'b0']]);
+    });
+
     it('is in a local folder the one that has the very same content', async () => {
       const files = { 'a.ts': 'P1\nA\nP2\n' };
       open(
@@ -313,6 +331,8 @@ describe('FilePast', () => {
       open(moved, 'c4', as);
       expect(await before('src/new.ts', 'c3')).toEqual([['old.ts', 'A\nB\n', 'c2']]);
       expect(await before('old.ts', 'c2')).toEqual([['old.ts', 'A\n', 'c1']]);
+      const isAsked = requests.some((request) => request.startsWith('changes of'));
+      expect(isAsked).toBe(as === 'host'); // a folder knows it by itself
     });
 
     it('asks a host only for what the commit has changed', async () => {
@@ -326,13 +346,16 @@ describe('FilePast', () => {
       ]);
     });
 
-    it('does not take a copy for a rename', async () => {
+    // Bitbucket Server calls a copy a modified file.
+    it.each(['added', 'modified'])('does not take a copy for a rename: %s', async (status) => {
       open(
         new FakePast([
           [commit('c2', ['c1']), { 'a.ts': 'A\n', 'b.ts': 'A\n' }],
           [commit('c1'), { 'a.ts': 'A\n' }],
         ]),
         'c2',
+        'host',
+        { list: () => [{ path: 'b.ts', status }] },
       );
       expect(await before('b.ts', 'c2')).toEqual([]);
     });
@@ -443,6 +466,30 @@ describe('FilePast', () => {
       open(repository, 'c2', 'host', { list: unpaired });
       expect(await before('src/a.ts', 'c2')).toEqual([]);
     });
+
+    it.each([
+      ['in the same folder', 'lib/%/index.ts', 'src/%/index.ts'],
+      ['one folder further up', 'packages/%/index.ts', 'packages/%/src/index.ts'],
+      ['in a folder with a longer name', 'lib/%/index.ts', 'src/my.%/index.ts'],
+      ['with another ending', 'lib/%/index.js', 'src/%/index.ts'],
+    ])('is found among many of that name, for it was %s', async (_, from, to) => {
+      const all = (place: string, end: string): Record<string, string> =>
+        Object.fromEntries(
+          ['a', 'b', 'c', 'd', 'e'].map((name) => [
+            place.replace('%', name),
+            `${name}1\n${name}2\n${end}`,
+          ]),
+        );
+      const repository = new FakePast([
+        [c2, all(to, 'new\n')],
+        [c1, all(from, '')],
+      ]);
+      open(repository, 'c2', 'host', { list: unpaired });
+      expect(await before(to.replace('%', 'e'), 'c2')).toEqual([
+        [from.replace('%', 'e'), 'e1\ne2\n', 'c1'],
+      ]);
+      expect(requests.filter((request) => request.endsWith(' at c1'))).toHaveLength(3);
+    });
   });
 
   describe('left out of the list of what a commit has changed', () => {
@@ -453,6 +500,7 @@ describe('FilePast', () => {
     ]);
     const without = (path: string) => (all: CommitFileChange[]) =>
       all.filter((entry) => entry.path !== path);
+    const others = { 'lib/1.ts': '1\n', 'lib/2.ts': '2\n', 'lib/3.ts': '3\n' };
 
     it('is looked for in the comparison with the parent', async () => {
       open(moved, 'c2', 'host', {
@@ -471,17 +519,32 @@ describe('FilePast', () => {
     it.each([
       ['with the same content', 'old.ts', 'A\nB\nC\n'],
       ['with the name in other letters', 'lib/A.ts', 'A\nB\nX\n'],
-    ])('is told by a file %s that is gone', async (_, path, text) => {
+      ['with another ending', 'lib/a.js', 'A\nB\nX\n'],
+    ])('is told by a file %s that is gone, among many', async (_, path, text) => {
       const repository = new FakePast([
         [c2, { 'src/a.ts': 'A\nB\nC\n' }],
-        [c1, { [path]: text }],
+        [c1, { ...others, [path]: text }],
       ]);
       open(repository, 'c2', 'host', { list: () => [] });
       expect(await before('src/a.ts', 'c2')).toEqual([[path, text, 'c1']]);
     });
 
+    it('is the one with the same content, however many of its name are gone', async () => {
+      const gone = ['b', 'c', 'd', 'e'].map((dir) => [`src/${dir}/a.ts`, 'A\nB\nX\n']);
+      const repository = new FakePast([
+        [c2, { 'src/a.ts': 'A\nB\nC\n' }],
+        [c1, { ...Object.fromEntries(gone), 'old.ts': 'A\nB\nC\n' }],
+      ]);
+      open(repository, 'c2', 'host', { list: () => [] });
+      expect(await before('src/a.ts', 'c2')).toEqual([['old.ts', 'A\nB\nC\n', 'c1']]);
+    });
+
+    it('is not told where the host does not list all files either', async () => {
+      open(moved, 'c2', 'host', { list: () => [], isCut: true });
+      expect(await before('src/a.ts', 'c2')).toEqual([expect.stringContaining('so many files')]);
+    });
+
     it('is not told where none is', async () => {
-      const others = { 'lib/1.ts': '1\n', 'lib/2.ts': '2\n', 'lib/3.ts': '3\n' };
       const repository = new FakePast([
         [c2, { 'src/a.ts': 'A\nB\nC\n' }],
         [c1, { 'lib/a.ts': 'X\nY\nZ\n', ...others }],
@@ -507,11 +570,12 @@ describe('FilePast', () => {
       [commit('b1', ['b0']), { a: '1\n' }],
       [commit('b0'), { a: '0\n' }],
     ]);
-    open(repository, 'm', 'host', {
-      change: (path, sha, file) =>
-        sha === 'b0' ? file : { kind: sha === 'b1' ? 'too-large' : 'binary', path, sha, size: 9e6 },
-    });
-    expect(await before('a', 'm')).toEqual([expect.stringContaining('too large')]);
+    const change = (path: string, sha: string, file: RepoFile): RepoFile =>
+      sha === 'b0' ? file : { kind: sha === 'b1' ? 'too-large' : 'binary', path, sha, size: 9e6 };
+    for (const as of ['host', 'local'] satisfies Served[]) {
+      open(repository, 'm', as, { change });
+      expect(await before('a', 'm')).toEqual([expect.stringContaining('too large')]);
+    }
   });
 
   it('asks for nothing more once nobody waits', async () => {

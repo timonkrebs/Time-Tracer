@@ -689,7 +689,7 @@ interface SizeScale {
                               path: file.path,
                               sha: commit.sha,
                               previousPath: file.previousPath,
-                              merge: (commit.parentShas?.length ?? 0) > 1,
+                              merge: commit.parentShas === null || commit.parentShas.length > 1,
                             })
                           "
                           [title]="'Open the diff of ' + file.path + ' at this commit'"
@@ -862,9 +862,9 @@ export class BranchExplorer {
   /**
    * A changed file was picked — open that commit's diff of it. For renames
    * and copies, `previousPath` names the old side so the diff shows the
-   * rename delta instead of a full-file add. `merge` flags a merge commit,
-   * whose sha lives outside the file's own history (`git log -- path`
-   * simplifies merges away) — the viewer re-anchors those.
+   * rename delta instead of a full-file add. `merge` flags what is or may be a
+   * merge commit: the file's own history passes over most of them (`git log -- path`),
+   * so the viewer looks for the commit that has changed the file.
    */
   readonly openFile = output<{
     path: string;
@@ -910,7 +910,10 @@ export class BranchExplorer {
   protected readonly loadingMore = computed(() => this.state()?.status === 'loading-more');
   protected readonly hasMore = computed(() => this.readyState()?.hasMore ?? false);
   protected readonly message = computed(() => this.readyState()?.message ?? null);
-  protected readonly parentsMissing = computed(() => this.readyState()?.parentsMissing === true);
+  /** Whether the host has not named the parents of every commit (Azure DevOps). */
+  protected readonly parentsMissing = computed(
+    () => this.readyState()?.commits.some(({ parentShas }) => parentShas === null) ?? false,
+  );
   protected readonly hasExpanded = computed(() => this.expanded().size > 0);
 
   protected readonly sizing = computed(() => this.sizes()?.status === 'sizing');
@@ -1156,7 +1159,7 @@ export class BranchExplorer {
     if (!from || !to || from === to || !state) return null;
     // Unresolved parent links (Azure DevOps before "Connect commits") would
     // make every dot look like a root and the counts meaningless.
-    if (state.parentsMissing) return null;
+    if (this.parentsMissing()) return null;
     // Both shas must live in the current graph — a sha left over from a
     // previous repository/ref must not produce a bogus empty comparison.
     const commits = this.commitsBySha();

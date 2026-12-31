@@ -979,9 +979,11 @@ export class LocalGitProvider implements GitProvider {
     fs: FsLike,
     changes: readonly TreeChange[],
   ): Promise<ReadonlyMap<string, string>> {
+    // In the order of git, which takes the first of those that are equally alike.
+    const inOrder = [...changes].sort((a, b) => (a.path < b.path ? -1 : 1));
     return findRenames(
-      changes.filter(({ status }) => status === 'removed'),
-      changes.filter(({ status }) => status === 'added'),
+      inOrder.filter(({ status }) => status === 'removed'),
+      inOrder.filter(({ status }) => status === 'added'),
       async (oid) => {
         const blob = await this.readBlob(fs, oid);
         const comparable = blob.length <= MAX_FILE_SIZE_BYTES && !isProbablyBinary(blob);

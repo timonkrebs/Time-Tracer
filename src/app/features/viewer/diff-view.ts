@@ -583,7 +583,7 @@ export class DiffView {
   /** "Trace" on a deleted block: the old-side range of the removed lines. */
   readonly traceDeletion = output<LineRange>();
   readonly blameToggle = output<void>();
-  /** A clicked annotation: the commit plus the line's position at it. */
+  /** A clicked annotation: the commit, and the path and the place that the line had there. */
   readonly blameSelect = output<LineOrigin>();
   /** A clicked mark of a line from further back: the path whose blame is to go on. */
   readonly blameOlder = output<string>();

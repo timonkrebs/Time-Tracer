@@ -13,6 +13,7 @@ import {
   RepoMetadata,
   RepoProviderError,
   RepoSlug,
+  RepoTree,
   TreeEntry,
   toRepoProviderError,
   isFull,
@@ -180,12 +181,6 @@ export type BranchGraphState =
       readonly heads: ReadonlyMap<string, string>;
       /** True when at least one loaded branch has older commits to page in. */
       readonly hasMore: boolean;
-      /**
-       * True when the provider's bulk listing did not report commit parents
-       * (Azure DevOps) — the graph shows dots without connections until
-       * {@link RepoStore.resolveGraphParents} fetches them one commit at a time.
-       */
-      readonly parentsMissing?: boolean;
       /** A partial failure (e.g. one branch failed); the graph stays usable. */
       readonly message?: string;
     }
@@ -301,6 +296,9 @@ export interface BlameState {
   /** Why no line has an owner, or not every line. */
   readonly message?: string;
 }
+
+/** What has come of asking for a file. */
+type SettledFile = Exclude<FileState, { status: 'loading' }>;
 
 /** Blame of one version, on its way for all who need it. */
 interface BlameRun {
@@ -522,7 +520,7 @@ export class RepoStore {
    */
   private lastLoadedRef: string | null = null;
   /** In-flight file fetches keyed like {@link fileKey}, to dedupe callers. */
-  private readonly inflight = new Map<string, Promise<FileState>>();
+  private readonly inflight = new Map<string, Promise<SettledFile>>();
 
   private readonly _phase = signal<RepoLoadPhase>('idle');
   private readonly _error = signal<RepoProviderError | null>(null);
@@ -596,10 +594,13 @@ export class RepoStore {
     known: (commit) => this._commitsBySha().get(commit.sha) ?? commit,
     file: (path, sha) => this.fileAt(path, sha === this.ref() ? null : sha),
     changes: (sha, parent) => this.changedFiles(this._slug()!, sha, parent),
-    tree: (sha) => this.treeAt(this._slug()!, sha),
+    tree: async (sha) => {
+      const { entries, truncated } = await this.treeAt(this._slug()!, sha);
+      return truncated ? null : entries;
+    },
   });
-  /** Full trees by commit sha, for rename-candidate searches. */
-  private readonly treeCache = new Map<string, Promise<readonly TreeEntry[]>>();
+  /** Trees by commit sha, see {@link treeAt}. */
+  private readonly treeCache = new Map<string, Promise<RepoTree>>();
   /** Rename-candidate search states keyed by path. */
   private readonly _renames = signal<ReadonlyMap<string, RenameState>>(new Map());
   /**
@@ -658,7 +659,7 @@ export class RepoStore {
    * who its authors are; see {@link renewPeople}.
    */
   private readonly renewWalk = new Map<'overview' | 'focus', () => void>();
-  /** Changed files (with line stats) per commit sha, shared by the co-change walks. */
+  /** What commits have changed, see {@link changedFiles}. */
   private readonly commitFilesCache = new Map<string, Promise<readonly CommitFileChange[]>>();
   /** What {@link resolveCommit} has asked for, also what turned out not to exist. */
   private readonly commitLookups = new Map<string, Promise<FullCommit>>();
@@ -1115,8 +1116,8 @@ export class RepoStore {
       // The base side defaults to this same path at the parent; `base`
       // overrides it to diff against a chosen predecessor candidate there.
       const baseFetchPath = base ?? path;
-      let currentState: FileState | null;
-      let baseState: FileState | null;
+      let currentState: SettledFile | null;
+      let baseState: SettledFile | null;
       [currentState, baseState] = await Promise.all([
         this.ensureFile(path, at),
         baseSha ? this.pastFile(baseFetchPath, baseSha) : Promise.resolve(null),
@@ -1139,14 +1140,8 @@ export class RepoStore {
 
       let currentText = '';
       if (currentState) {
-        if (currentState.status !== 'ready') {
-          this.setDiffState(key, {
-            status: 'error',
-            message:
-              currentState.status === 'error'
-                ? currentState.message
-                : 'The file content could not be loaded.',
-          });
+        if (currentState.status === 'error') {
+          this.setDiffState(key, { status: 'error', message: currentState.message });
           return;
         }
         if (currentState.file.kind !== 'text') {
@@ -1178,12 +1173,6 @@ export class RepoStore {
             return;
           }
           // Path absent at the parent: the commit added the file; diff vs empty.
-        } else if (baseState.status !== 'ready') {
-          this.setDiffState(key, {
-            status: 'error',
-            message: 'The previous version could not be loaded.',
-          });
-          return;
         } else if (baseState.file.kind !== 'text') {
           this.setDiffState(key, {
             status: 'unavailable',
@@ -1314,13 +1303,11 @@ export class RepoStore {
 
     const shown = await this.ensureFile(path, at);
     if (!live()) return;
-    if (shown.status !== 'ready') {
+    if (shown.status === 'error') {
       // A commit that has not got the file never will have it. Nor will the loaded tree.
       const listed = at === null && this.entriesByPath().get(path)?.kind === 'file';
-      const absent = shown.status === 'error' && shown.kind === 'not-found' && !listed;
-      const message =
-        shown.status === 'error' ? shown.message : 'The file content could not be loaded.';
-      return fail(absent ? 'unavailable' : 'error', message);
+      const absent = shown.kind === 'not-found' && !listed;
+      return fail(absent ? 'unavailable' : 'error', shown.message);
     }
     if (shown.file.kind !== 'text') {
       return fail('unavailable', 'Blame is only available for text files.');
@@ -1522,9 +1509,6 @@ export class RepoStore {
   private async fileAt(path: string, sha: string | null): Promise<RepoFile | null> {
     const state = await this.pastFile(path, sha);
     if (state.status === 'ready') return state.file;
-    if (state.status !== 'error') {
-      throw new RepoProviderError('A previous version could not be loaded.', 'unknown');
-    }
     if (state.kind === 'not-found') return null;
     throw new RepoProviderError(state.message, state.kind);
   }
@@ -1899,15 +1883,11 @@ export class RepoStore {
   }
 
   private publishGraph(status: 'ready' | 'loading-more', message?: string): void {
-    const commits = [...this.graphCommits.values()];
-    // "Connect commits" is offered until the parents of every commit are known.
-    const parentsMissing = commits.some(({ parentShas }) => parentShas === null);
     this._branchGraph.set({
       status,
-      commits,
+      commits: [...this.graphCommits.values()],
       heads: new Map(this.graphHeads),
       hasMore: [...this.graphPages.values()].some((paging) => paging.hasMore),
-      ...(parentsMissing ? { parentsMissing } : {}),
       ...(message ? { message } : {}),
     });
   }
@@ -3044,7 +3024,7 @@ export class RepoStore {
         if (!isChanged) break;
       }
       if (!live()) return;
-      if (!next && unknown) return giveUp(unknown);
+      if (isChanged && unknown) return giveUp(unknown); // it may have the lines as they are
       const maker = await next?.earlier.maker();
       if (!live()) return;
       if (maker === null) return giveUp(NO_MAKER);
@@ -3142,7 +3122,7 @@ export class RepoStore {
       let paths = [...touched].slice(0, ORIGIN_COMMIT_CAP);
       let capped = touched.size > ORIGIN_COMMIT_CAP;
       if (scope === 'snapshot') {
-        const entries = await this.treeAt(slug, parentSha);
+        const { entries } = await this.treeAt(slug, parentSha);
         if (!live()) return;
         const ext = extensionOf(origin.path);
         const others = entries
@@ -3248,7 +3228,7 @@ export class RepoStore {
       const v0Size = v0.status === 'ready' ? v0.file.size : null;
 
       // 3. Everything that existed just before the path appeared.
-      const parentEntries = await this.treeAt(slug, parentSha);
+      const { entries: parentEntries } = await this.treeAt(slug, parentSha);
       if (seq !== this.loadSeq) return;
       const files = parentEntries.filter((e) => e.kind === 'file' && e.path !== path);
 
@@ -3377,14 +3357,11 @@ export class RepoStore {
     }
   }
 
-  /** Full tree entries at a commit, cached per sha (shared across searches). */
-  private treeAt(slug: RepoSlug, sha: string): Promise<readonly TreeEntry[]> {
+  /** The tree at a commit, cached for all who need it. */
+  private treeAt(slug: RepoSlug, sha: string): Promise<RepoTree> {
     const cached = this.treeCache.get(sha);
     if (cached) return cached;
-    const promise = this.registry
-      .byId(slug.provider)
-      .getTree(slug, sha)
-      .then((tree) => tree.entries);
+    const promise = this.registry.byId(slug.provider).getTree(slug, sha);
     this.treeCache.set(sha, promise);
     promise.catch(() => this.treeCache.delete(sha));
     return promise;
@@ -3435,7 +3412,7 @@ export class RepoStore {
    * needed. Resolves with an error state instead of rejecting; concurrent
    * callers share one request.
    */
-  private ensureFile(path: string, at: string | null): Promise<FileState> {
+  private ensureFile(path: string, at: string | null): Promise<SettledFile> {
     const key = fileKey(path, at);
     const existing = this._files().get(key);
     if (existing && existing.status === 'ready') return Promise.resolve(existing);
@@ -3449,13 +3426,13 @@ export class RepoStore {
   }
 
   /** {@link ensureFile} for a walk through the past: what a commit has not got, it never will. */
-  private pastFile(path: string, sha: string | null): Promise<FileState> {
+  private pastFile(path: string, sha: string | null): Promise<SettledFile> {
     const known = this._files().get(fileKey(path, sha));
     const isAbsent = known?.status === 'error' && known.kind === 'not-found';
     return isAbsent ? Promise.resolve(known) : this.ensureFile(path, sha);
   }
 
-  private async fetchFile(path: string, at: string | null, key: string): Promise<FileState> {
+  private async fetchFile(path: string, at: string | null, key: string): Promise<SettledFile> {
     const slug = this._slug();
     if (!slug) {
       return { status: 'error', path, message: 'No repository is loaded.', kind: 'unknown' };
@@ -3470,7 +3447,7 @@ export class RepoStore {
       fetcher = () => provider.getFileAtRef(slug, path, ref);
     } else {
       if (!entry || entry.kind !== 'file') {
-        const state: FileState = {
+        const state: SettledFile = {
           status: 'error',
           path,
           message: 'This file does not exist at the current ref.',
@@ -3486,7 +3463,7 @@ export class RepoStore {
     this.setFileState(key, { status: 'loading', path });
     try {
       const file = await this.ask(slug, fetcher);
-      const state: FileState = { status: 'ready', path, file };
+      const state: SettledFile = { status: 'ready', path, file };
       if (seq === this.loadSeq) {
         this.setFileState(key, state);
         // The history knows this version by the commit that made it.
@@ -3495,7 +3472,7 @@ export class RepoStore {
       return state;
     } catch (error) {
       const err = toRepoProviderError(error);
-      const state: FileState = { status: 'error', path, message: err.message, kind: err.kind };
+      const state: SettledFile = { status: 'error', path, message: err.message, kind: err.kind };
       if (seq === this.loadSeq) this.setFileState(key, state);
       return state;
     }

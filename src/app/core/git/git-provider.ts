@@ -102,8 +102,8 @@ export interface GitProvider {
   readonly namesMaker?: boolean;
 
   /**
-   * Commits reachable from `ref`, optionally limited to those touching `path`.
-   * Primitive for the upcoming history/blame milestone.
+   * Commits reachable from `ref`, newest first, optionally limited to those that have changed
+   * `path`: a host simplifies that listing (see {@link lastChange}).
    */
   listCommits(
     slug: RepoSlug,

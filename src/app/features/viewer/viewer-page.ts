@@ -1353,9 +1353,9 @@ export class ViewerPage {
    * their old side as `base`, so the diff shows the rename delta instead of a
    * full-file add (the same mechanism rename-candidate diffs use).
    *
-   * A *merge* commit never appears in the file's own history (`git log --
-   * path` simplifies merges away), so anchoring `at` the merge would show a
-   * version the History panel cannot list and the steppers cannot reach.
+   * A *merge* commit is part of the file's own history only when the file
+   * differs from every parent (`git log -- path`). Anchoring `at` any other would
+   * show a version the History panel cannot list and the steppers cannot reach.
    * Instead anchor at the most recent commit that actually touched the file
    * at/before the merge — the same rule rename candidates and deletion
    * traces use — which shows the real change the merge brought in.
@@ -1367,17 +1367,8 @@ export class ViewerPage {
     merge: boolean;
   }): void {
     const { path, sha, previousPath } = target;
-    // While the graph's parent links are unresolved (Azure DevOps before
-    // "Connect commits"), every commit reports no parents — the merge flag
-    // is meaningless, so re-anchor unconditionally: for a non-merge commit
-    // lastTouch returns the commit itself, so this is only ever a correction.
-    const graph = this.store.branchGraph();
-    const parentsUnknown =
-      graph !== null && graph.status !== 'loading' && graph.status !== 'error'
-        ? graph.parentsMissing === true
-        : false;
     const lookUp = async (): Promise<{ at: string; base?: string }> => {
-      if (!target.merge && !parentsUnknown) return { at: sha, base: previousPath };
+      if (!target.merge) return { at: sha, base: previousPath };
       const at = (await this.store.lastTouch(path, sha))?.sha ?? sha;
       if (at === sha || !previousPath) return { at, base: previousPath };
       // A merge's file entry aggregates the whole merged branch, so its

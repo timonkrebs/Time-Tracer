@@ -147,6 +147,14 @@ describe('findRenames', () => {
     expect([...renames]).toEqual([['b.ts', 'a321.js']]);
   });
 
+  it('finds a file that has only got another ending, like very many at once', async () => {
+    const removed = Array.from({ length: 1500 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
+    const read = vi.fn(from({ old7: text(10), after: text(10, 2) }));
+    const renames = await findRenames(removed, files({ 'lib/a7.ts': 'after' }), read);
+    expect([...renames]).toEqual([['lib/a7.ts', 'a7.js']]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('does not even pair up the files of a mass change', async () => {
     let looks = 0;
     const counted = (prefix: string) =>

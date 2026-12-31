@@ -344,7 +344,7 @@ export class FileView {
   readonly retry = output<string>();
   readonly historyToggle = output<void>();
   readonly blameToggle = output<void>();
-  /** A clicked annotation: the commit plus the line's position at it. */
+  /** A clicked annotation: the commit, and the path and the place that the line had there. */
   readonly blameSelect = output<LineOrigin>();
   /** The mark of a line from further back, or the notice about it: the path to go on with. */
   readonly blameOlder = output<string>();

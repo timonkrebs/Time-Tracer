@@ -32,6 +32,10 @@ export function inLine(...shas: string[]): FullCommit[] {
   return shas.map((sha, i) => commit(sha, shas.slice(i + 1, i + 2)));
 }
 
+function daysAgo(days: number): string {
+  return new Date(Date.UTC(2026, 0, 1 - days)).toISOString();
+}
+
 /** All files at a commit, by path. A text alone is that of README.md. */
 type Files = string | Readonly<Record<string, string>>;
 
@@ -42,7 +46,7 @@ type Files = string | Readonly<Record<string, string>>;
 export type Served = 'host' | 'azure' | 'gitlab' | 'local';
 
 /** The provider that a {@link FakePast} answers for. */
-interface FakeProvider extends Pick<GitProvider, 'lastChange' | 'previousPath'> {
+interface FakeProvider extends Pick<GitProvider, 'lastChange' | 'previousPath' | 'primeHistories'> {
   id: string;
   namesMaker?: boolean;
   fileResult: (entry: TreeEntry) => Promise<RepoFile>;
@@ -71,7 +75,7 @@ export class FakePast {
   private readonly commits: readonly FullCommit[];
 
   constructor(past: readonly (readonly [commit: FullCommit, files: Files])[]) {
-    this.commits = past.map(([entry]) => entry);
+    this.commits = past.map(([entry], i) => ({ ...entry, authoredAt: daysAgo(i) }));
     this.files = new Map(
       past.map(([{ sha }, files]) => [
         sha,
@@ -146,6 +150,7 @@ export class FakePast {
   serve(provider: FakeProvider, tip: string, as: Served = 'host'): void {
     const shaOf = (ref?: string): string => (!ref || ref === 'main' ? tip : ref);
     provider.namesMaker = as === 'azure' || as === 'gitlab';
+    provider.primeHistories = as === 'local' ? async () => undefined : undefined;
     const file = async (path: string, ref: string): Promise<RepoFile> => {
       const text = this.files.get(shaOf(ref))![path];
       if (text === undefined) {

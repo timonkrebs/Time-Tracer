@@ -9,7 +9,7 @@ import {
   isFull,
 } from '../models';
 import { isRemoval, renamedFrom } from '../util/history-dataset';
-import { findRenames } from '../util/renames';
+import { findRenames, stemOf } from '../util/renames';
 import { HistoryLoader, PathHistory } from './history-loader';
 
 /** A file as a commit has made it. */
@@ -54,8 +54,8 @@ export interface PastSource {
   readonly file: (path: string, sha: string) => Promise<RepoFile | null>;
   /** What the commit has changed, compared with its first parent or the one that is given. */
   readonly changes: (sha: string, parent?: string) => Promise<readonly CommitFileChange[]>;
-  /** All files at a commit. */
-  readonly tree: (sha: string) => Promise<readonly TreeEntry[]>;
+  /** All files at a commit, null when the host leaves some of them out. */
+  readonly tree: (sha: string) => Promise<readonly TreeEntry[] | null>;
 }
 
 /** Files that are compared at most to find out which of them has moved. */
@@ -187,7 +187,7 @@ export class FilePast {
     parent: string,
     wanted: Wanted,
   ): Promise<string | null | undefined> {
-    const name = nameOf(path);
+    const name = stemOf(path);
     for (const from of parent === parentShas[0] ? [undefined, parent] : [parent]) {
       const changes = await this.source.changes(sha, from);
       if (!wanted()) return null;
@@ -198,24 +198,26 @@ export class FilePast {
       const source = renamedFrom(change);
       if (source !== null) return source;
       // Of a very large commit, a host may say so of each file that was edited as well.
-      const gone = changes.filter((entry) => isRemoval(entry) && nameOf(entry.path) === name);
+      const gone = changes.filter((entry) => isRemoval(entry) && stemOf(entry.path) === name);
       return (await this.likest(path, sha, gone, parent)) ?? null;
     }
     const [before, after] = await Promise.all([parent, sha].map(this.source.tree));
+    if (!before || !after) return undefined; // what is left out need not be gone
     const file = after.find((entry) => entry.path === path);
     const left = new Set(after.map((entry) => entry.path));
     const gone = before.filter((entry) => entry.kind === 'file' && !left.has(entry.path));
     // Hardly any, say, when all of the code came in at once: then that settles it.
     if (gone.length <= MAX_COMPARED) return (await this.likest(path, sha, gone, parent)) ?? null;
     // Where that many files have moved, most have kept their content or their names.
-    const likely = gone.filter((entry) => entry.sha === file?.sha || nameOf(entry.path) === name);
+    const same = gone.filter((entry) => entry.sha === file?.sha);
+    const likely = same.length > 0 ? same : gone.filter((entry) => stemOf(entry.path) === name);
     return this.likest(path, sha, likely, parent);
   }
 
   /**
    * Which of the files that are `gone` since `parent` the one at `path` was before `sha`,
-   * going by their content. Undefined when it is like none of them, or when there are too
-   * many to compare: each is a request.
+   * going by their content; undefined when it is like none of them. Each is a request, so
+   * of many it compares only those whose place was most like the new one.
    */
   private async likest(
     path: string,
@@ -223,8 +225,12 @@ export class FilePast {
     gone: readonly { readonly path: string }[],
     parent: string,
   ): Promise<string | undefined> {
-    if (gone.length === 0 || gone.length > MAX_COMPARED) return undefined;
-    const old = gone.map((entry) => ({ path: entry.path, oid: entry.path }));
+    const likely = [...gone]
+      .sort((a, b) => likeness(b.path, path) - likeness(a.path, path))
+      .slice(0, MAX_COMPARED);
+    const old = gone // in their own order: git takes the first of those that are equally alike
+      .filter((entry) => likely.includes(entry))
+      .map((entry) => ({ path: entry.path, oid: entry.path }));
     const read = async (id: string): Promise<string | null> => {
       const file = await this.source.file(id || path, id ? parent : sha);
       return file?.kind === 'text' ? file.text : null;
@@ -253,9 +259,13 @@ export class FilePast {
   }
 }
 
-/** The name of a file without its folders, and without a difference between A and a. */
-function nameOf(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+/** How much two paths are alike: by the names they share, then by the length of the same end. */
+function likeness(a: string, b: string): number {
+  const names = new Set(a.split('/'));
+  const shared = b.split('/').filter((name) => names.has(name)).length;
+  let end = 0;
+  while (end < a.length && a.at(-1 - end) === b.at(-1 - end)) end++;
+  return shared + end / a.length;
 }
 
 /** Null for a binary version: none of the lines of a text can come from there. */

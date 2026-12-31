@@ -719,6 +719,23 @@ describe('LocalGitProvider', () => {
       expect(await provider.previousPath(slug, 'new.ts', merge, side)).toBe('old.ts');
     });
 
+    it('takes the first of two that are equally alike, as git does', async () => {
+      const copies = { LICENSE: lines.join(''), 'app/COPYING': lines.join('') };
+      const before = await commit({ ...copies, 'app/main.ts': 'x\n' });
+      const after = await commit({ 'legal.txt': lines.slice(1).join(''), 'app/main.ts': 'x\n' });
+
+      expect(await provider.previousPath(slug, 'legal.txt', after, before)).toBe('LICENSE');
+    });
+
+    it('names the same one for both files that it was split into', async () => {
+      const before = await commit({ 'old.ts': lines.join('') });
+      const halves = { 'a.ts': lines.slice(0, 12).join(''), 'b.ts': lines.slice(8).join('') };
+      const after = await commit(halves);
+
+      expect(await provider.previousPath(slug, 'a.ts', after, before)).toBe('old.ts');
+      expect(await provider.previousPath(slug, 'b.ts', after, before)).toBe('old.ts');
+    });
+
     it('compares an edited file with all that are gone, however many', async () => {
       const gone = Object.fromEntries(
         Array.from({ length: 120 }, (_, i) => [`gone/${i}.js`, `${i}\n`.repeat(20)]),

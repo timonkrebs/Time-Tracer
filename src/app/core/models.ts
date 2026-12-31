@@ -2,9 +2,7 @@
  * Domain models for Time Tracer.
  *
  * Everything is keyed by {@link RepoSlug} (which repository) plus a git ref
- * (which point in time). File contents are addressed by blob sha, so the same
- * blob seen at two different commits hits the same cache entry — this is the
- * foundation the upcoming history/blame features build on.
+ * (which point in time).
  */
 
 /** Identifies a repository on a specific git hosting provider. */

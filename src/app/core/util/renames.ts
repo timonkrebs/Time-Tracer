@@ -102,7 +102,17 @@ export async function findRenames(
   await pairSimilar(() => '', MIN_SIMILARITY, added.length > 1 ? MAX_FILES : MAX_FILES_FEW_PAIRS);
   // Where that was too much, the files of a name are at least compared with each other.
   await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
+  await pairSimilar(({ path }) => stemOf(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
   return renames;
+}
+
+/**
+ * The name of a file without folders and ending, and without a difference between A and a.
+ * That is what stays when, say, all of the .js in a project become .ts.
+ */
+export function stemOf(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  return name.replace(/(.)\.[^.]*$/, '$1');
 }
 
 /**
