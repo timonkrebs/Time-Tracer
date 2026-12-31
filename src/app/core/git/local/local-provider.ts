@@ -227,9 +227,10 @@ export class LocalGitProvider implements GitProvider {
    * isomorphic-git's own object cache, per fs. Without it every `readBlob`/
    * `readCommit`/`readTree`/`log` call re-reads and re-parses the packfile
    * index from scratch — and blame, trace and the Age walk issue one such call
-   * per commit. The library never evicts from this cache, but everything it
-   * holds is content-addressed and immutable, and the WeakMap lets the whole
-   * cache die with the fs when the folder is re-picked or disconnected.
+   * per commit. The library never evicts anything from it, but objects never
+   * change, and it lists the object files anew before it calls one missing. The
+   * WeakMap lets the whole cache die with the fs when the folder is re-picked or
+   * disconnected.
    */
   private readonly gitCaches = new WeakMap<FsLike, object>();
 
@@ -289,17 +290,13 @@ export class LocalGitProvider implements GitProvider {
     const git = await loadGit();
     await this.giveTurn(fs);
     for (let repeated = false; ; repeated = true) {
-      const cache = this.gitCache(fs);
       try {
-        return await call(git, { fs, dir: '/', cache });
+        return await call(git, { fs, dir: '/', cache: this.gitCache(fs) });
       } catch (error) {
         await this.checkFolder(fs);
         const { name } = error as Error;
         if (repeated || name === 'ObjectTypeError') throw gitError(error, await notFound?.());
         fs.refresh?.();
-        // A pack index that could not be read stays in the cache as a failure. A sound
-        // cache is kept, or else every pack would have to be loaded again.
-        if (name !== 'NotFoundError' && this.gitCache(fs) === cache) this.gitCaches.delete(fs);
       }
     }
   }

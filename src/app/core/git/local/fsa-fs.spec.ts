@@ -124,6 +124,18 @@ describe('createFsaFs', () => {
     expect([root.dirLookups, root.fileLookups]).toEqual(lookups);
   });
 
+  it('looks for a pack once, although the library asks ahead of every object in it', async () => {
+    const index = '/.git/objects/pack/pack-1.idx';
+    const first = await fs.promises.stat(index);
+    expect([first.isFile(), first.size]).toEqual([true, 9]);
+    expect(await fs.promises.stat(index)).toBe(first);
+    expect(dir('.git/objects/pack').fileLookups).toBe(1);
+
+    dir('.git/objects/pack').children.delete('pack-1.idx'); // `git gc` made another one
+    fs.refresh!();
+    await expect(fs.promises.stat(index)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('sees when a file has taken the place of a directory', async () => {
     const heads = makeTree({ feature: { login: 'c1' } }); // a branch called feature/login
     dir('.git').children.set('heads', heads);

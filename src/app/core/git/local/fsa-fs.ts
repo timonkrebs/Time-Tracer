@@ -97,13 +97,16 @@ function isNotFound(error: unknown): boolean {
 /** Wraps a directory handle as the read-only fs isomorphic-git reads from. */
 export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
   const dirCache = new Map<string, FileSystemDirectoryHandle>([['', root]]);
-  /** Object-store paths known to be absent — isomorphic-git probes the loose
-   * path of every object before touching a packfile, so on packed repos this
-   * saves one failed FS round trip per object read. */
+  // Ahead of every object it reads, isomorphic-git asks the disk something else in each
+  // of its versions: for the loose file of an object in a pack, for the list of packs, or
+  // whether the pack is still there. With the 100,000 objects of a long history, that took
+  // longer than all the rest, so nothing in the object store is asked twice until a refresh.
+  /** Object-store paths known to be absent. */
   const missingObjectPaths = new Set<string>();
-  /** Object-store directory listings — isomorphic-git re-lists `objects/pack`
-   * on every packed-object read. */
+  /** Object-store directory listings. */
   const objectListings = new Map<string, string[]>();
+  /** The state of the files in `objects/pack`. */
+  const packStats = new Map<string, FsStats>();
   /** Loose object bytes, LRU by re-insertion, capped by {@link LOOSE_CACHE_BUDGET}.
    * Callers never mutate read buffers (isomorphic-git inflates into new arrays),
    * so handing out the same instance is safe. */
@@ -169,6 +172,7 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
     refresh(): void {
       missingObjectPaths.clear();
       objectListings.clear();
+      packStats.clear();
     },
     promises: {
       async readFile(path: string, options?: unknown): Promise<Uint8Array | string> {
@@ -202,12 +206,17 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       },
       async stat(path: string): Promise<FsStats> {
         const segments = splitPath(path);
+        const key = segments.join('/');
         // The library looks for `.git` ahead of every single object it reads. Other
         // directories may give way to a file: a branch `a/b` to one that is called `a`.
-        if (segments.join('/') === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
+        if (key === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
+        const pack = packStats.get(key);
+        if (pack) return pack;
         try {
           const file = await fileOf(path);
-          return makeStats('file', file.size, file.lastModified);
+          const stats = makeStats('file', file.size, file.lastModified);
+          if (key.startsWith(PACK_DIR_PREFIX)) packStats.set(key, stats);
+          return stats;
         } catch {
           await dirHandle(segments); // throws ENOENT when absent
           return makeStats('dir', 0, 0);

@@ -930,6 +930,26 @@ describe('LocalGitProvider', () => {
       expect((await provider.getCommit(slug, c2.slice(0, 7))).sha).toBe(c2);
     });
 
+    // A long history has a hundred thousand objects, and each trip to the disk takes time.
+    // What the library asks for ahead of every object has changed before.
+    it('does not go to the disk again for what it has read', async () => {
+      await pack();
+      TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(fs)));
+      const read = async (): Promise<void> => {
+        await provider.getFileAtRef(slug, 'hello.txt', c1);
+        await provider.getCommitFiles(slug, c3);
+      };
+      for (let round = 0; round < 3; round++) await read();
+
+      const disk = [
+        vi.spyOn(fs.promises, 'readFile'),
+        vi.spyOn(fs.promises, 'readdir'),
+        vi.spyOn(fs.promises, 'stat'),
+      ];
+      await read();
+      expect(disk.flatMap(({ mock }) => mock.calls.map(([path]) => path))).toEqual([]);
+    });
+
     // Three commits and their trees are read, then the trees compared.
     it.each([
       ['after each step of 20 ms', 20, 10, 12],
@@ -969,6 +989,22 @@ describe('LocalGitProvider', () => {
       const folder = openPacked(0);
       for (let i = 0; i < 3; i++) {
         await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toThrow('partial clone');
+      }
+      expect(folder.indexReads()).toBe(1);
+    });
+
+    it('does not load a damaged pack again for every object in it', async () => {
+      await pack();
+      const [name] = (await fs.promises.readdir('/.git/objects/pack')).filter((file) =>
+        file.endsWith('.pack'),
+      );
+      const bytes = (await fs.promises.readFile(`/.git/objects/pack/${name}`)) as Uint8Array;
+      bytes[bytes.length >> 1] ^= 1;
+      const folder = openPacked(0);
+      for (const version of [c1, c2]) {
+        await expect(provider.getFileAtRef(slug, 'hello.txt', version)).rejects.toThrow(
+          'This repository could not be read: Packfile payload corrupted',
+        );
       }
       expect(folder.indexReads()).toBe(1);
     });
