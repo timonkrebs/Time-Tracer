@@ -172,6 +172,8 @@ export function movedLinePairs(ops: readonly DiffOp[]): ReadonlyMap<number, numb
 
   const pairs = new Map<number, number>();
   for (const { newLine, texts } of addedRuns(ops)) {
+    // Blank lines and brackets are everywhere: they do not tell where they have come from.
+    if (!texts.some((text) => /[\p{L}\p{N}]/u.test(text))) continue;
     // To start from the rarest line leaves few places to look at. Blank lines are at many.
     const found = texts.map((text) => places.get(text) ?? []);
     const rarest = found.reduce(
@@ -182,6 +184,7 @@ export function movedLinePairs(ops: readonly DiffOp[]): ReadonlyMap<number, numb
       texts.every((text, i) => removed[line - rarest + i] === text),
     );
     if (place === undefined) continue;
+    found[rarest].splice(found[rarest].indexOf(place), 1); // Or every later search passes it, too.
     texts.forEach((_, i) => {
       const oldLine = place - rarest + i;
       removed[oldLine] = undefined;

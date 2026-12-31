@@ -47,6 +47,9 @@ export interface FileDiff {
  */
 const MAX_STEPS = 2000;
 
+/** Up to that many lines, those of both texts taken together, there is no such limit. */
+const SHORT = 10_000;
+
 /**
  * Splits file text into lines for diffing: one trailing newline is not a
  * line of its own, and an empty file has zero lines.
@@ -238,7 +241,7 @@ interface MiddleSnake {
 /**
  * Finds a middle snake of an optimal edit path (Myers 1986, section 4b):
  * simultaneous forward and backward D-band searches that meet in the middle,
- * using O(n+m) memory. Null if they have not met after {@link MAX_STEPS}.
+ * using O(n+m) memory. Null if they have not met after {@link MAX_STEPS} in long texts.
  */
 function findMiddleSnake(
   a: readonly string[],
@@ -252,7 +255,7 @@ function findMiddleSnake(
   const m = bHi - bLo;
   const delta = n - m;
   const odd = (delta & 1) === 1;
-  const max = Math.min(Math.ceil((n + m) / 2), MAX_STEPS);
+  const max = n + m > SHORT ? MAX_STEPS : Math.ceil((n + m) / 2);
   // vf/vb are indexed by diagonal k + max; they store the furthest x reached.
   const vf = new Int32Array(2 * max + 2);
   const vb = new Int32Array(2 * max + 2);
@@ -357,15 +360,19 @@ export function buildHunks(ops: readonly DiffOp[], context: number): DiffHunk[] 
 }
 
 /**
- * Fraction of lines two texts share (0..1), based on the minimal diff.
- * Used to rank rename candidates by content similarity.
+ * Fraction of lines two texts share (0..1), based on the line diff.
+ * Used to rank rename candidates by content similarity. It may be 0 instead of a value
+ * below `minimum`: that takes no diff where too few of the lines are known at all.
  */
-export function lineSimilarity(oldText: string, newText: string): number {
+export function lineSimilarity(oldText: string, newText: string, minimum = 0): number {
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
   if (oldLines.length === 0 && newLines.length === 0) return 1;
+  const longer = Math.max(oldLines.length, newLines.length);
+  const known = new Set(oldLines);
+  if (newLines.filter((line) => known.has(line)).length < longer * minimum) return 0;
   const ops = diffLines(oldLines, newLines);
   let equal = 0;
   for (const op of ops) if (op.kind === 'equal') equal++;
-  return equal / Math.max(oldLines.length, newLines.length);
+  return equal / longer;
 }

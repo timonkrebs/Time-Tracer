@@ -2814,7 +2814,7 @@ export class RepoStore {
               const shorter = Math.min(source.oldLines.length, newCount);
               const longer = Math.max(source.oldLines.length, newCount);
               if (shorter < longer * SURVIVAL_RENAME_SIMILARITY) continue;
-              const score = lineSimilarity(sourceTexts[i], newText);
+              const score = lineSimilarity(sourceTexts[i], newText, SURVIVAL_RENAME_SIMILARITY);
               if (score >= SURVIVAL_RENAME_SIMILARITY) candidates.push({ added, source, score });
             }
           }

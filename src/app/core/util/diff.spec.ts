@@ -169,8 +169,20 @@ describe('diffLines', () => {
       ]);
     });
 
+    it('finds a minimal script for up to 4,000 changed lines, though none of them is unique', () => {
+      const a = long(20_000).map((_, i) => `${i % 7}`);
+      const b = a.map((line, i) => (i % 10 === 0 ? 'new' : line));
+      expect(editCost(diffLines(a, b))).toBe(4000);
+    });
+
+    it('finds one for any number of them in a text of up to 5,000 lines', () => {
+      const a = long(5000).map((line, i) => (i % 5 === 0 ? '}' : line));
+      const b = a.map((line) => (line === '}' ? line : `new ${line}`));
+      expect(editCost(diffLines(a, b))).toBe(8000);
+    });
+
     it('finds every line that is left of a text that was largely rewritten', () => {
-      const a = long(12_000);
+      const a = long(12_000).map((line, i) => (i % 4 === 2 ? '}' : line));
       const b = rewritten(a);
       const ops = diffLines(a, b);
       expect(reconstruct(ops)).toEqual({ olds: a, news: b });
@@ -192,6 +204,7 @@ describe('diffLines', () => {
       const ops = diffLines(a, b);
       expect(reconstruct(ops)).toEqual({ olds: a, news: b });
       expect(editCost(ops)).toBe(40_000);
+      expect(ops[0].kind).toBe('remove');
     });
   });
 });
@@ -279,5 +292,14 @@ describe('lineSimilarity', () => {
 
   it('reflects the shared fraction of lines', () => {
     expect(lineSimilarity('a\nb\n', 'a\nb\nc\n')).toBeCloseTo(2 / 3);
+  });
+
+  it('may be 0 where it cannot reach what is wanted', () => {
+    expect(lineSimilarity('a\nb\n\n\n', 'c\na\n\n', 0.5)).toBe(0.5);
+    expect(lineSimilarity('a\nb\n', 'c\na\n', 0.6)).toBe(0);
+    // Without a diff: a hundred of such texts would take half a minute.
+    const text = (name: string) => Array.from({ length: 5000 }, (_, i) => name + i).join('\n');
+    const [older, newer] = [text('old'), text('new')];
+    for (let i = 0; i < 100; i++) expect(lineSimilarity(older, newer, 0.5)).toBe(0);
   });
 });
