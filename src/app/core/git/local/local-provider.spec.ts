@@ -50,6 +50,16 @@ describe('LocalGitProvider', () => {
     vi.restoreAllMocks();
   });
 
+  /** Writes a folder in which each file is like greeting.txt, whatever its name. */
+  async function writeFolder(names: readonly string[], to = fs): Promise<string> {
+    const { oid } = await git.hashBlob({ object: 'one\ntwo\n' });
+    const id = oid.match(/../g)!.map((hex) => parseInt(hex, 16));
+    const text = new TextEncoder();
+    const entries = names.flatMap((name) => [...text.encode(`100644 ${name}\0`), ...id]);
+    const object = Uint8Array.from(entries);
+    return git.writeObject({ fs: to, dir: '/', type: 'tree', format: 'content', object });
+  }
+
   it('reads metadata from HEAD', async () => {
     const metadata = await provider.getMetadata(slug);
     expect(metadata).toMatchObject({ name: 'demo', defaultBranch: 'main' });
@@ -316,15 +326,15 @@ describe('LocalGitProvider', () => {
   });
 
   it('reads no directory twice, not even when the folder is opened again', async () => {
+    const readObject = vi.spyOn(git, 'readObject');
     await provider.listCommits(slug, { path: 'hello.txt' });
-    const readTree = vi.spyOn(git, 'readTree');
+    expect(readObject).toHaveBeenCalledTimes(3); // the root of each commit
 
     TestBed.inject(LocalRepos).register('demo', { promises: fs.promises });
     const commits = await provider.listCommits(slug, { path: 'hello.txt' });
 
     expect(commits.map((c) => c.sha)).toEqual([c3, c2, c1]);
-    expect(readTree).not.toHaveBeenCalled();
-    readTree.mockRestore();
+    expect(readObject).toHaveBeenCalledTimes(3);
   });
 
   it('extends an unfiltered walk by at least doubling (paging stays linear)', async () => {
@@ -592,24 +602,30 @@ describe('LocalGitProvider', () => {
     });
   });
 
-  it('takes a shortened id for the commit, though a file can have such an id, too', async () => {
+  it('takes a shortened id for the commit, though a folder can have such an id, too', async () => {
     const short = c2.slice(0, 2);
-    const alike = async (id: (text: string) => Promise<string>): Promise<string> => {
-      for (let i = 0; ; i++) if ((await id(`${i}`)).startsWith(short)) return `${i}`;
+    const elsewhere = createMemFs();
+    /** Writes the first of these objects whose id begins like that of `c2`. */
+    const writeAlike = async (write: (n: number, to: FsLike) => Promise<string>) => {
+      let n = 0;
+      while (!(await write(n, elsewhere)).startsWith(short)) n++;
+      return write(n, fs);
     };
-    const text = await alike(async (object) => (await git.hashBlob({ object })).oid);
-    const file = await git.writeBlob({ fs, dir: '/', blob: new TextEncoder().encode(text) });
+    const folder = await writeAlike((n, to) => writeFolder([`...:${n}`], to));
     expect((await provider.getCommit(slug, short)).sha).toBe(c2);
-    for (const id of [file, file.slice(0, 7)]) {
+    for (const id of [folder, folder.slice(0, 7)]) {
       await expect(provider.getCommit(slug, id)).rejects.toMatchObject({
         kind: 'invalid-ref',
-        message: `Commit ${file.slice(0, 7)} was not found in this repository.`,
+        message: `Commit ${folder.slice(0, 7)} was not found in this repository.`,
       });
     }
 
-    const commit = (message: string, dryRun = true): Promise<string> =>
-      git.commit({ fs, dir: '/', message, author, noUpdateBranch: true, dryRun });
-    await commit(await alike(commit), false);
+    const first = await git.readObject({ fs, dir: '/', oid: c1, format: 'content' });
+    await writeAlike((n, to) => {
+      const message = new TextEncoder().encode(`${n}`);
+      const object = Uint8Array.from([...(first.object as Uint8Array), ...message]);
+      return git.writeObject({ fs: to, dir: '/', type: 'commit', format: 'content', object });
+    });
     await expect(provider.getCommit(slug, short)).rejects.toMatchObject({
       kind: 'invalid-ref',
       message: `More than one object in this repository has an id that begins with ${short}.`,
@@ -858,6 +874,19 @@ describe('LocalGitProvider', () => {
     }
   });
 
+  it('reads a history with a file name that the library refuses', async () => {
+    const { commit } = await git.readCommit({ fs, dir: '/', oid: c3 });
+    const odd = await writeFolder(['...', 'greeting.txt']);
+    const c4 = await git.commit({ fs, dir: '/', message: 'c4: by accident', author, tree: odd });
+    const c5 = await git.commit({ fs, dir: '/', message: 'c5: undo', author, tree: commit.tree });
+
+    const { entries } = await provider.getTree(slug, c4);
+    expect(entries.map(({ path }) => path)).toEqual(['...', 'greeting.txt']);
+    expect(await provider.getCommitFiles(slug, c5)).toEqual([{ path: '...', status: 'removed' }]);
+    const commits = await provider.listCommits(slug, { path: 'greeting.txt' });
+    expect(commits.map(({ sha }) => sha)).toEqual([c3]);
+  });
+
   it('keeps to the commit that was opened when its branch moves on', async () => {
     await provider.getTree(slug, 'main');
 
@@ -903,19 +932,33 @@ describe('LocalGitProvider', () => {
       const { filename } = await git.packObjects({ fs, dir: '/', oids: packed, write: true });
       await git.indexPack({ fs, dir: '/', filepath: `.git/objects/pack/${filename}` });
       for (const oid of oids) await fs.promises.unlink(looseFile(oid));
+      for (const dir of new Set(oids.map((oid) => oid.slice(0, 2)))) {
+        await fs.promises.rmdir(`/.git/objects/${dir}`);
+      }
     }
 
-    /** Opens the folder, with the first `failures` reads of a pack index failing. */
-    function openPacked(failures: number): { indexReads(): number } {
+    /** Where the only file of this type in `objects/pack` is. */
+    async function packFile(type: string): Promise<string> {
+      const names = await fs.promises.readdir('/.git/objects/pack');
+      return `/.git/objects/pack/${names.find((name) => name.endsWith(type))}`;
+    }
+
+    /**
+     * Opens the folder. The first `failures` reads of a pack index fail, and it takes `ms` to
+     * find a file.
+     */
+    function openPacked({ failures = 0, ms = 0 } = {}): { indexReads(): number } {
       let reads = 0;
       const readFile: FsLike['promises']['readFile'] = async (path, options) => {
         if (path.endsWith('.idx') && ++reads <= failures) throw fsError('ENOENT', path);
         return fs.promises.readFile(path, options);
       };
-      const lstat = (path: string) => fs.promises.stat(path);
-      TestBed.inject(LocalRepos).register('demo', {
-        promises: { ...fs.promises, lstat, readFile },
-      });
+      const stat: FsLike['promises']['stat'] = async (path) => {
+        if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+        return fs.promises.stat(path);
+      };
+      const disk = { promises: { ...fs.promises, readFile, stat } };
+      TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(disk)));
       return { indexReads: () => reads };
     }
 
@@ -923,6 +966,7 @@ describe('LocalGitProvider', () => {
       TestBed.inject(LocalRepos).register('demo', createFsaFs(handleOf(fs)));
       // Looks through the packs, of which there are none yet.
       await expect(provider.getCommit(slug, 'deadbeef'.repeat(5))).rejects.toThrow();
+      await provider.getCommit(slug, c2.slice(0, 7)); // in a directory that is deleted now
       await pack();
 
       const version = await provider.getFileAtRef(slug, 'hello.txt', c1);
@@ -958,7 +1002,7 @@ describe('LocalGitProvider', () => {
       let clock = 0;
       vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));
       await pack();
-      openPacked(0);
+      openPacked();
 
       let running = true;
       const walk = provider.primeHistories(slug, 'main').finally(() => (running = false));
@@ -977,7 +1021,7 @@ describe('LocalGitProvider', () => {
 
     it('goes on after an index that could not be read once', async () => {
       await pack();
-      openPacked(1);
+      openPacked({ failures: 1 });
       await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).resolves.toMatchObject({
         text: 'one\n',
       });
@@ -986,21 +1030,38 @@ describe('LocalGitProvider', () => {
     it('does not load the packs again for every object that is missing', async () => {
       const { oid } = await git.hashBlob({ object: 'one\n' });
       await pack(oid);
-      const folder = openPacked(0);
+      const folder = openPacked();
       for (let i = 0; i < 3; i++) {
         await expect(provider.getFileAtRef(slug, 'hello.txt', c1)).rejects.toThrow('partial clone');
       }
       expect(folder.indexReads()).toBe(1);
     });
 
+    // Unlike git, a program that copies or syncs a folder may write a file in place.
+    it.each([
+      ['.pack', 0.5],
+      ['.idx', 0],
+    ])('reads a %s that was still being written once it is complete', async (type, share) => {
+      await pack();
+      const path = await packFile(type);
+      const whole = (await fs.promises.readFile(path)) as Uint8Array;
+      await fs.promises.writeFile(path, whole.slice(0, whole.length * share));
+      const folder = openPacked({ ms: 1 });
+      const read = (ref: string) => provider.getFileAtRef(slug, 'hello.txt', ref);
+      await expect(read(c1)).rejects.toThrow('This repository could not be read');
+
+      await fs.promises.writeFile(path, whole);
+      const reads = folder.indexReads();
+      const versions = await Promise.all([read(c1), read(c2)]); // that fail at the same time
+      expect(versions).toMatchObject([{ text: 'one\n' }, { text: 'one\ntwo\n' }]);
+      expect(folder.indexReads()).toBe(reads + 1);
+    });
+
     it('does not load a damaged pack again for every object in it', async () => {
       await pack();
-      const [name] = (await fs.promises.readdir('/.git/objects/pack')).filter((file) =>
-        file.endsWith('.pack'),
-      );
-      const bytes = (await fs.promises.readFile(`/.git/objects/pack/${name}`)) as Uint8Array;
+      const bytes = (await fs.promises.readFile(await packFile('.pack'))) as Uint8Array;
       bytes[bytes.length >> 1] ^= 1;
-      const folder = openPacked(0);
+      const folder = openPacked();
       for (const version of [c1, c2]) {
         await expect(provider.getFileAtRef(slug, 'hello.txt', version)).rejects.toThrow(
           'This repository could not be read: Packfile payload corrupted',
@@ -1071,10 +1132,19 @@ function handleOf(fs: FsLike, path = ''): FileSystemDirectoryHandle {
     getDirectoryHandle: async (name: string) => handleOf(fs, await child(name, 'dir')),
     getFileHandle: async (name: string) => {
       const file = await child(name, 'file');
-      return { getFile: async () => new Blob([(await fs.promises.readFile(file)) as BlobPart]) };
+      const getFile = async () => {
+        const { size, mtimeMs: lastModified } = await fs.promises.stat(file);
+        const arrayBuffer = async () =>
+          new Uint8Array((await fs.promises.readFile(file)) as Uint8Array).buffer;
+        return { size, lastModified, arrayBuffer };
+      };
+      return { getFile };
     },
     async *keys() {
-      yield* await fs.promises.readdir(path || '/');
+      const names = await fs.promises.readdir(path || '/').catch(() => null);
+      // The errors of the browser have a number for a code.
+      if (!names) throw Object.assign(new Error(path), { name: 'NotFoundError', code: 8 });
+      yield* names;
     },
   };
   return handle as unknown as FileSystemDirectoryHandle;
