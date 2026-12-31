@@ -16,9 +16,8 @@ import {
   toRepoProviderError,
 } from '../models';
 import { AggregateResult, aggregateInsights } from '../util/analysis';
-import { CoChangeResult, RelatedFile, relatedFiles } from '../util/co-change';
+import { RelatedFile, relatedFiles } from '../util/co-change';
 import { FileDiff, computeFileDiff, diffLines, lineSimilarity, splitLines } from '../util/diff';
-import { Forecast } from '../util/forecast';
 import {
   EMPTY_HISTORY,
   HistoryContext,
@@ -30,10 +29,9 @@ import {
   missingFiles,
   renamedFrom,
 } from '../util/history-dataset';
-import { FileMetric, Hotspot, computeFileMetric } from '../util/hotspots';
+import { FileMetric, computeFileMetric } from '../util/hotspots';
 import { AuthorIndex, resolveAuthors } from '../util/identity';
 import { isGeneratedFile } from '../util/ignore';
-import { KnowledgeModel } from '../util/knowledge';
 import {
   LineRange,
   changeRegions,
@@ -61,7 +59,6 @@ import {
   cohortStackFor,
   summarizeSurvival,
 } from '../util/survival';
-import { TeamGraph } from '../util/team-graph';
 import { ancestorsOf, buildTree } from '../util/tree';
 import { HistoryLoader, PathHistory } from './history-loader';
 import { RecentRepos } from './recent-repos';

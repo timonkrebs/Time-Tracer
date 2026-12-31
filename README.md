@@ -318,6 +318,7 @@ npm install
 npm start          # dev server on http://localhost:4200
 npm test           # vitest unit + integration tests
 npm run build      # production build into dist/
+npm run format     # format everything with Prettier; CI rejects what is not formatted
 ```
 
 ## Roadmap
