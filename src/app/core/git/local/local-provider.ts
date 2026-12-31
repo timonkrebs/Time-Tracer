@@ -18,6 +18,7 @@ import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { FileContent, findRenames } from '../../util/renames';
 import { GitProvider, RepoWebLinks } from '../git-provider';
 import { FsLike } from './fsa-fs';
+import { TreeChild, parseTree } from './git-tree';
 import { LocalRepos } from './local-repos';
 
 /** Files above this size are not decoded into the viewer. */
@@ -58,9 +59,9 @@ class Semaphore {
 export type GitApi = typeof import('isomorphic-git').default;
 
 /**
- * isomorphic-git's hashing stack (sha.js/safe-buffer) expects Node's
- * `Buffer` global, which browsers lack — install the polyfill before the
- * library loads. No-ops in Node (tests) where Buffer already exists.
+ * isomorphic-git expects Node's `Buffer` global, which browsers lack — install
+ * the polyfill before the library loads. No-ops in Node (tests) where Buffer
+ * already exists.
  */
 async function ensureBuffer(): Promise<void> {
   const g = globalThis as { Buffer?: unknown };
@@ -108,13 +109,6 @@ interface ReadCommitResult {
     author: { name: string; email: string; timestamp: number; timezoneOffset?: number };
     committer: { timestamp: number };
   };
-}
-
-/** One entry of a git tree, as returned by isomorphic-git's `readTree`. */
-interface TreeChild {
-  path: string;
-  oid: string;
-  type: 'blob' | 'tree' | 'commit';
 }
 
 /** A file that differs between two trees, with the oid it has (or last had). */
@@ -225,16 +219,20 @@ export class LocalGitProvider implements GitProvider {
 
   /**
    * isomorphic-git's own object cache, per fs. Without it every `readBlob`/
-   * `readCommit`/`readTree`/`log` call re-reads and re-parses the packfile
-   * index from scratch — and blame, trace and the Age walk issue one such call
-   * per commit. The library never evicts from this cache, but everything it
-   * holds is content-addressed and immutable, and the WeakMap lets the whole
-   * cache die with the fs when the folder is re-picked or disconnected.
+   * `readCommit`/`readObject` call re-reads and re-parses the packfile index
+   * from scratch — and blame, trace and the Age walk issue one such call per
+   * commit. The library never evicts anything from it, but objects never
+   * change, and it lists the object files anew before it calls one missing. The
+   * WeakMap lets the whole cache die with the fs when the folder is re-picked or
+   * disconnected.
    */
   private readonly gitCaches = new WeakMap<FsLike, object>();
 
   /** See {@link leftOut}, per fs. */
   private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
+
+  /** Those of them that were looked for and are not there, per fs. */
+  private readonly absentParents = new WeakMap<FsLike, Set<string>>();
 
   /** The name of the folder that was opened last, and when it was last read. */
   private opened: string | null = null;
@@ -272,11 +270,11 @@ export class LocalGitProvider implements GitProvider {
   }
 
   /**
-   * The one way into isomorphic-git. The library passes off as missing whatever it
-   * could not read: a withdrawn permission, an unplugged drive and a pack that `git
-   * gc` has just replaced all look like an object that does not exist. So a failed
-   * call is repeated once with nothing remembered about the object files, and its
-   * error only stands while the folder itself can be read.
+   * The one way into isomorphic-git. What cannot be opened counts as missing: a
+   * withdrawn permission, an unplugged drive and a pack that `git gc` has just
+   * replaced all look like an object that does not exist. So a failed call is
+   * repeated once with nothing remembered about the object files, and its error
+   * only stands while the folder itself can be read.
    *
    * `notFound` tells what to say when the caller has asked for something by name that
    * does not exist. Any other missing object is a hole in the clone.
@@ -289,17 +287,15 @@ export class LocalGitProvider implements GitProvider {
     const git = await loadGit();
     await this.giveTurn(fs);
     for (let repeated = false; ; repeated = true) {
-      const cache = this.gitCache(fs);
       try {
-        return await call(git, { fs, dir: '/', cache });
+        return await call(git, { fs, dir: '/', cache: this.gitCache(fs) });
       } catch (error) {
         await this.checkFolder(fs);
         const { name } = error as Error;
         if (repeated || name === 'ObjectTypeError') throw gitError(error, await notFound?.());
-        fs.refresh?.();
-        // A pack index that could not be read stays in the cache as a failure. A sound
-        // cache is kept, or else every pack would have to be loaded again.
-        if (name !== 'NotFoundError' && this.gitCache(fs) === cache) this.gitCaches.delete(fs);
+        const hasPackChanged = await fs.refresh?.();
+        // Also when this call began with an earlier cache, for no other call is told.
+        if (hasPackChanged) this.gitCaches.delete(fs);
       }
     }
   }
@@ -365,7 +361,7 @@ export class LocalGitProvider implements GitProvider {
         } catch (error) {
           const matches = (error as { data?: { matches?: string[] } }).data?.matches;
           if (!matches) throw error;
-          const objects = matches.map((oid) => git.readObject({ ...repo, oid }));
+          const objects = matches.map((oid) => git.readObject({ ...repo, oid, format: 'content' }));
           const isCommit = (await Promise.all(objects)).map(({ type }) => type === 'commit');
           return matches.filter((_, i) => isCommit[i]);
         }
@@ -385,14 +381,22 @@ export class LocalGitProvider implements GitProvider {
       : `${commit} is not part of this shallow clone. To get the whole history, run "git fetch --unshallow" and reload the folder.`;
   }
 
-  /** {@link commitAt}, or null for a commit that a shallow clone was made without. */
+  /**
+   * {@link commitAt}, or null for a commit that a shallow clone was made without. The history
+   * of every file ends at one of those, and looking for it means going through all the packs.
+   * So that is done only once.
+   */
   private async commitIfCloned(fs: FsLike, ref: string): Promise<ReadCommitResult | null> {
+    let absent = this.absentParents.get(fs);
+    if (!absent) this.absentParents.set(fs, (absent = new Set()));
+    if (absent.has(ref)) return null;
     try {
       return await this.commitAt(fs, ref);
     } catch (error) {
       const missing = (error as RepoProviderError).kind === 'invalid-ref';
-      if (missing && (await this.leftOut(fs)).has(ref)) return null;
-      throw error;
+      if (!missing || !(await this.leftOut(fs)).has(ref)) throw error;
+      absent.add(ref);
+      return null;
     }
   }
 
@@ -860,8 +864,10 @@ export class LocalGitProvider implements GitProvider {
   private async readTreeCached(fs: FsLike, oid: string): Promise<readonly TreeChild[]> {
     let entries = this.treeCache.get(oid);
     if (!entries) {
-      const { tree } = await this.read(fs, (git, repo) => git.readTree({ ...repo, oid }));
-      entries = tree as TreeChild[];
+      entries = await this.read(fs, async (git, repo) => {
+        const { object } = await git.readObject({ ...repo, oid, format: 'content' });
+        return parseTree(object as Uint8Array);
+      });
       this.treeCache.set(oid, entries);
     }
     return entries;

@@ -66,8 +66,8 @@ describe('LocalRepos', () => {
       return repos.pick();
     };
 
-    /** The part of IndexedDB in use here, answering from `stored`. */
-    function stubDatabase(stored: Map<string, unknown>): void {
+    /** The part of IndexedDB in use here, answering from `stored`. A full disk aborts. */
+    function stubDatabase(stored: Map<string, unknown>, isFull = false): void {
       const answer = (result: unknown): object => {
         const request: { result: unknown; onsuccess?: () => void } = { result };
         setTimeout(() => request.onsuccess?.());
@@ -78,8 +78,10 @@ describe('LocalRepos', () => {
         put: (handle: unknown, name: string) => stored.set(name, handle),
       });
       const transaction = (): object => {
-        const tx: { objectStore: object; oncomplete?: () => void } = { objectStore };
-        setTimeout(() => tx.oncomplete?.());
+        const tx: { objectStore: object; oncomplete?: () => void; onabort?: () => void } = {
+          objectStore,
+        };
+        setTimeout(() => (isFull ? tx.onabort : tx.oncomplete)?.());
         return tx;
       };
       vi.stubGlobal('indexedDB', { open: () => answer({ transaction, close: () => {} }) });
@@ -91,6 +93,19 @@ describe('LocalRepos', () => {
     });
 
     it('goes by the name of the folder', async () => {
+      await expect(pick(new FakeFolder('app'))).resolves.toBe('app');
+      expect(repos.isConnected('app')).toBe(true);
+    });
+
+    it('stores a folder before it opens it, so that its address works after a reload', async () => {
+      const stored = new Map<string, unknown>();
+      stubDatabase(stored);
+      await pick(new FakeFolder('app'));
+      expect([...stored.keys()]).toEqual(['app']);
+    });
+
+    it('opens a folder that it cannot store for lack of space', async () => {
+      stubDatabase(new Map(), true);
       await expect(pick(new FakeFolder('app'))).resolves.toBe('app');
       expect(repos.isConnected('app')).toBe(true);
     });

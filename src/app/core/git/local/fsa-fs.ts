@@ -4,13 +4,9 @@
  * Write operations reject with EROFS — Time Tracer never mutates a repo.
  *
  * `.git/objects/` is content-addressed: an object never changes, it can only
- * move to another file (see {@link FsLike.refresh}). That unlocks the caching
- * isomorphic-git itself never does: every object read it performs first probes
- * the loose-object path and then re-lists `objects/pack` — two File System
- * Access round trips per object, per read — and loose objects are re-fetched
- * and re-inflated on every access because the library has no oid-level object
- * cache. The listing cache, the negative lookup cache and the bounded
- * loose-object byte cache below remove exactly those round trips.
+ * move to another file. So what is known of the files in there stays true until
+ * the next {@link FsLike.refresh}: which there are, which are missing, and the
+ * bytes of the loose objects, which isomorphic-git reads anew on every access.
  */
 
 export interface FsLike {
@@ -27,8 +23,13 @@ export interface FsLike {
     rename(oldPath: string, newPath: string): Promise<void>;
     symlink(target: string, path: string): Promise<void>;
   };
-  /** Forgets which object files there are, as `git gc` moves the objects into other files. */
-  refresh?(): void;
+  /**
+   * Forgets what is known of the object files: `git gc` moves the objects into others, and a
+   * program that copies or syncs the folder may still have been writing one that was read.
+   * Resolves to whether a pack has changed since then, because isomorphic-git keeps those.
+   * That is only told once, also when several calls ask at the same time.
+   */
+  refresh?(): Promise<boolean>;
 }
 
 export interface FsStats {
@@ -97,13 +98,21 @@ function isNotFound(error: unknown): boolean {
 /** Wraps a directory handle as the read-only fs isomorphic-git reads from. */
 export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
   const dirCache = new Map<string, FileSystemDirectoryHandle>([['', root]]);
-  /** Object-store paths known to be absent — isomorphic-git probes the loose
-   * path of every object before touching a packfile, so on packed repos this
-   * saves one failed FS round trip per object read. */
+  // Ahead of every object it reads, isomorphic-git asks the disk something else in each
+  // of its versions: for the loose file of an object in a pack, for the list of packs, or
+  // whether the pack is still there. With the 100,000 objects of a long history, that took
+  // longer than all the rest, so nothing in the object store is asked twice until a refresh.
+  /** Object-store paths known to be absent. */
   const missingObjectPaths = new Set<string>();
-  /** Object-store directory listings — isomorphic-git re-lists `objects/pack`
-   * on every packed-object read. */
+  /** Object-store directory listings. */
   const objectListings = new Map<string, string[]>();
+  /** The state of the files in `objects/pack`. */
+  const packStats = new Map<string, FsStats>();
+  /**
+   * The files in `objects/pack` that were read, as they were at the first look: what is in use
+   * is never older than that.
+   */
+  const packsRead = new Map<string, File>();
   /** Loose object bytes, LRU by re-insertion, capped by {@link LOOSE_CACHE_BUDGET}.
    * Callers never mutate read buffers (isomorphic-git inflates into new arrays),
    * so handing out the same instance is safe. */
@@ -147,13 +156,11 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
     }
   }
 
-  /** Caches loose-object payloads. The pack directory is excluded — its
-   * files are cached by isomorphic-git itself — as is anything above the
-   * per-file cap. */
+  /** Caches the payload of a loose object, unless it is above the per-file cap. */
   function cacheLoose(key: string, bytes: Uint8Array): void {
-    if (key.startsWith(PACK_DIR_PREFIX) || bytes.length > LOOSE_CACHE_MAX_FILE) return;
+    if (bytes.length > LOOSE_CACHE_MAX_FILE) return;
+    looseBytesTotal += bytes.length - (looseBytes.get(key)?.length ?? 0); // two can ask at once
     looseBytes.set(key, bytes);
-    looseBytesTotal += bytes.length;
     while (looseBytesTotal > LOOSE_CACHE_BUDGET) {
       const oldest: string = looseBytes.keys().next().value!;
       looseBytesTotal -= looseBytes.get(oldest)!.length;
@@ -166,9 +173,24 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
   };
 
   return {
-    refresh(): void {
+    async refresh(): Promise<boolean> {
       missingObjectPaths.clear();
       objectListings.clear();
+      packStats.clear();
+      looseBytes.clear();
+      looseBytesTotal = 0;
+
+      // The date counts as well, for some programs reserve the whole size first. Git may also
+      // set it, but then a pack is only loaded once more for nothing. What is gone was complete.
+      const read = [...packsRead];
+      const now = await Promise.all(read.map(([key, then]) => fileOf(key).catch(() => then)));
+      const changed = read.filter(
+        ([key, then], i) =>
+          packsRead.get(key) === then &&
+          (now[i].size !== then.size || now[i].lastModified !== then.lastModified),
+      );
+      for (const [key] of changed) packsRead.delete(key);
+      return changed.length > 0;
     },
     promises: {
       async readFile(path: string, options?: unknown): Promise<Uint8Array | string> {
@@ -184,8 +206,15 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
           looseBytes.set(key, bytes);
         } else {
           const file = await fileOf(path);
-          bytes = new Uint8Array(await file.arrayBuffer());
-          if (inObjectStore(key)) cacheLoose(key, bytes);
+          const isPack = key.startsWith(PACK_DIR_PREFIX);
+          if (isPack && !packsRead.has(key)) packsRead.set(key, file);
+          const buffer = await file.arrayBuffer().catch((error) => {
+            // The browser speaks of permissions, also when a pack is too large for it. The
+            // library mentions the size when it does not get a pack.
+            throw key.endsWith('.pack') || isNotFound(error) ? fsError('ENOENT', path) : error;
+          });
+          bytes = new Uint8Array(buffer);
+          if (!isPack && inObjectStore(key)) cacheLoose(key, bytes);
         }
         return encoding === 'utf8' ? new TextDecoder().decode(bytes) : bytes;
       },
@@ -195,19 +224,29 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
         if (!names) {
           const dir = await dirHandle(splitPath(path));
           names = [];
-          for await (const name of dir.keys()) names.push(name);
+          try {
+            for await (const name of dir.keys()) names.push(name);
+          } catch (error) {
+            // `git gc` deletes the directories it has emptied, and their handles stay.
+            throw isNotFound(error) ? fsError('ENOENT', path) : error;
+          }
           if (inObjectStore(key)) objectListings.set(key, names);
         }
         return [...names];
       },
       async stat(path: string): Promise<FsStats> {
         const segments = splitPath(path);
+        const key = segments.join('/');
         // The library looks for `.git` ahead of every single object it reads. Other
         // directories may give way to a file: a branch `a/b` to one that is called `a`.
-        if (segments.join('/') === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
+        if (key === '.git' && dirCache.has('.git')) return makeStats('dir', 0, 0);
+        const pack = packStats.get(key);
+        if (pack) return pack;
         try {
           const file = await fileOf(path);
-          return makeStats('file', file.size, file.lastModified);
+          const stats = makeStats('file', file.size, file.lastModified);
+          if (key.startsWith(PACK_DIR_PREFIX)) packStats.set(key, stats);
+          return stats;
         } catch {
           await dirHandle(segments); // throws ENOENT when absent
           return makeStats('dir', 0, 0);

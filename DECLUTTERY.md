@@ -17,12 +17,12 @@ The complexity sits in three files, and they keep growing:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,199 lines |
-| `insights-view.ts` | 4,040 lines | 4,202 lines | 4,215 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,125 lines |
+| `insights-view.ts` | 4,040 lines | 4,202 lines | 4,209 lines |
 | `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,029 lines |
 
-Together they hold 36 % of the production code, and about 70 % of all commits to `src` change at least
-one of them. Most findings below come from five causes:
+Together they hold 37 % of the production code, and two thirds of all commits to `src` change at least
+one of them. Most findings below come from four causes:
 
 1. **One value with two meanings.** An empty parent list also means "unknown", and "no answer" also
    used to mean "the request failed". This is where wrong results come from (M22).
@@ -30,8 +30,7 @@ one of them. Most findings below come from five causes:
    wanted (C2).
 3. **The view state has no model.** 23 navigation calls each decide on their own which URL parameters
    to clear (M1).
-4. **Code that outlived its reason.** Half of the Age analysis can no longer be reached (M16).
-5. **One idea, several implementations.** Three bus factors, four ways to detect a rename (M23).
+4. **One idea, several implementations.** Three bus factors, four ways to detect a rename (M23).
 
 ---
 
@@ -54,8 +53,8 @@ one of them. Most findings below come from five causes:
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 209 members, 11 cancellation counters and 31 signals.
-  `loadRepo` resets 37 things by hand; `computeSurvival` alone is 439 lines.
+- **Where:** `repo-store.ts`: one class with 208 members, 11 cancellation counters and 31 signals.
+  `loadRepo` resets 37 things by hand; `computeSurvival` alone is 410 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
 - **Do, in this order:** ~~one history loader~~ (done) → a `RepoSession` object per loaded repository
@@ -68,7 +67,7 @@ one of them. Most findings below come from five causes:
 - [ ] open
 - **Where:** `insights-view.ts`: seven tabs, 178 members and about 2,000 lines of template in one
   component. A tab is registered in about ten places.
-- **Why:** each new tab touches all of them, and `tabDataset` (3914) writes every export column three
+- **Why:** each new tab touches all of them, and `tabDataset` (3908) writes every export column three
   times: header, row and JSON.
 - **Do:** one component per tab and one registry entry each (`id`, `label`, component, export columns).
   Start with Age, which already has its own state.
@@ -77,7 +76,7 @@ one of them. Most findings below come from five causes:
 
 - [ ] open · together with M5
 - **Where:** the request and error handling in all five network providers; `toRepoProviderError` in
-  `models.ts:199`.
+  `models.ts:191`.
 - **Why:** copies drift: the wrong blame after a refused login came from five different readings of the
   same status. GitHub's secondary limit (403 or 429 with `Retry-After`) reads "request failed with status
   403". No request can be cancelled. Every `TypeError`, including a bug in our own code, is shown as
@@ -104,26 +103,38 @@ one of them. Most findings below come from five causes:
 
 - [ ] **M32 — Wrong authors on Azure DevOps where branches were merged** ⚠️ Azure lists commits without
       their parents (checked on a public project). Blame and traces therefore take the next commit in the list
-      for the version before (`needsParentWalk`, `repo-store.ts:4130`). If two branches have changed a file,
+      for the version before (`needsParentWalk`, `repo-store.ts:4056`). If two branches have changed a file,
       that can be the other branch's: in 34 of 90 random histories some lines went to the wrong commit,
       without a hint. Not new, and not checked on the real Azure, where no public project with merges was at
       hand. **Do:** ask for the parents of the listed commits, one request each, and name no commit where
       they are unknown. Goes well with M22.
+- [ ] **M33 — Blame ends where a file was renamed** ⚠️ Every older line is credited to the commit, and the
+      person, that renamed or moved the file, while `git blame` goes on in the old file (reproduced in a local
+      folder and on a simulated GitHub: lines of three people all went to a fourth, who had only moved the
+      file). The README says that `git blame` stopped there, too, and calls following renames a later milestone
+      of the history, without a word on blame. **Do:** ask for the files of the oldest commit, one request on a
+      host, and go on in the old file if it was renamed, as the Age analysis does. Correct the README.
+- [ ] **M35 — Two distant changes count as a rewrite of everything between them** ✅ If a commit changes two
+      places of a file that are more than 5,000 lines apart, the changes view shows all lines from the first
+      to the second as removed and added, and blame and the Age analysis credit them to its author
+      (reproduced: 5,989 lines of a file with 6,000, where git counts two). The diff gives up there without
+      saying so (`SIZE_GUARD`, `diff.ts:43`), while the README calls it minimal. **Do:** search 1,000 steps
+      before giving up (tried: right, and at most 20 ms per diff).
+- [ ] **M36 — Large renames get lost in Insights** ✅ If a commit gives more than 50 files a new name and edits
+      them, as when a project moves from `.js` to `.ts`, Hotspots lists names that no longer exist, and the Age
+      analysis credits all of their lines to whoever renamed them. Its own search for renamed files finds
+      mostly unrelated ones, and can freeze the page for 20 seconds (all reproduced). **Do:** compare up to 200
+      files instead of 100 (`renames.ts:22`), and drop the second search (tried).
 
 ### Complexity
 
-- [ ] **M16 — Remove the unreachable half of the Age analysis** ✅ unless you plan the tab for hosted
-      repositories. `util/patch.ts`, `CommitFileChange.patch` and `resolveNewLines` (`repo-store.ts:3159`)
-      rebuild files from GitHub's inline diffs, but the tab has been limited to local folders since the day
-      that code was written (2026-06-16). A trial deletion removed 241 lines and broke only the test of that
-      path.
 - [ ] **M1 — Give the viewer a URL model** ⚠️ `viewer-page.ts` has 23 navigation calls that each choose
       which of 10 parameters to clear, and 13 effects that react to them. The Branch Explorer's selection is
       not part of the URL at all, so it is gone after "Back" (reproduced; `branch-explorer.ts:887`). **Do:**
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
 - [ ] **M22 — Say "unknown" explicitly in the models** ⚠️ `parentShas: []` means both "first commit" and
       "Azure did not say", which led to several workarounds including a "more than half" guess
-      (`repo-store.ts:2082`). `CommitFileChange.status` is free text matched by patterns: five providers
+      (`repo-store.ts:2074`). `CommitFileChange.status` is free text matched by patterns: five providers
       use the same four words, GitHub's own are passed on unchecked. "Is it local?" is asked in three
       different ways. **Do:** `parentShas: … | null`, a union type for the status, and a `capabilities`
       object per provider.
@@ -138,8 +149,8 @@ one of them. Most findings below come from five causes:
       repository from a host that is opened meanwhile takes about a second longer (reproduced).
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
-- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1288`) and
-      `walkLineTrace` (`:3244`) follow lines through versions separately, each in two variants. Comes with C2.
+- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1280`) and
+      `walkLineTrace` (`:3170`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done: `notice-bar.ts` shows every notice above a file. Left:
       the template of the blame cell exists three times, `formatBytes` twice with different output (1536
       bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
@@ -152,21 +163,19 @@ one of them. Most findings below come from five causes:
 
 ### Upkeep
 
-- [ ] **M20 — Update dependencies** ✅ `npm audit` lists 54 advisories, 6 of them in production packages.
-      `npm update` within the current ranges leaves none in production packages and 18 in the build tools,
-      which need Angular 22; tried it, all tests and the build pass. The affected parts (server rendering,
-      translations, checkout) are not used here, so this is hygiene, not an emergency.
-- [ ] **M10 — Check formatting in CI** ✅ `prettier --check` passes for `src` today, so the check can be added
-      in one line; four files outside of it need formatting once. The compiler option `noUnusedLocals` is off,
-      too; it finds five unused imports in `repo-store.ts`.
+- [ ] **M37 — Folders made with Git 3 will not open** ⚠️ Git 3 is to give new repositories SHA-256 ids and to
+      keep their branches in the `reftable` format ([announcement](https://git-scm.com/docs/BreakingChanges),
+      still without a date). `isomorphic-git` reads neither. Such a folder ends in "Ref "main" was not found"
+      and a button "Reconnect folder" that cannot help (reproduced, the second format imitated). **Do:** first
+      say what is wrong, and that `git refs migrate --ref-format=files` brings the branches back. Then read
+      `reftable` in the app, for clones will have it, too (from memory). SHA-256 needs the library.
+- [ ] **M34 — Update to Angular 22** ⚠️ `npm audit` names 24 packages with 48 advisories, all of them in
+      Angular's build tools and none in what is shipped. They are only fixed for Angular 22, which also needs
+      TypeScript 6. They concern the inlining of CSS during the build and what `ng add` and `ng update`
+      download, so this is hygiene, not an emergency.
 - [ ] **M25 — Keep open work in one place** ❓ It is spread over the README roadmap, two July reviews, this
       file and GitHub issues, and they contradict each other. Suggestion: this file for cleanup, issues for
       features, and a note on the July reviews that they are history.
-- [ ] **M27 — A few tests in a real browser** ✅ The test environment has no web workers, so the code path
-      every visitor uses for Insights is never tested; that is how M14 went wrong. `analysis-runner.ts` has
-      no tests of its own. **Do:** a small Playwright suite in CI. It
-      needs neither network nor API budget when it opens a prepared repository as a local folder from the
-      browser's private storage, as this review did.
 - [ ] **M13 — Keep the keyboard focus inside the file finder** ✅ Tab leaves the open dialog, and closing it
       does not return the focus.
 - [ ] **M12 — Read dates in one way** ✅ Three variants (`new Date`, `Date.parse`, `Date.parse … || 0`);
@@ -191,7 +200,10 @@ one of them. Most findings below come from five causes:
       planned symbol history?
 - [ ] **N2 — Copy button** ✅ Announces neither success nor failure.
 - [ ] **N3 — Heat explanation** ✅ Opens only by hovering, not by keyboard or touch.
-- [ ] **N5 — Project data** ✅ Package name and version, `.nvmrc`; `@vitest/browser-playwright` is unused.
+- [ ] **N5 — Project data** ✅ Package name and version, `.nvmrc`.
+- [ ] **N29 — Let new package versions wait a week** ✅ npm 11 can do that by itself (`min-release-age` in
+      `.npmrc`), npm 10 ignores it. Versions that turn out to be broken or tampered with are mostly found within
+      days. In December, this kept out a version of `isomorphic-git` that was ten hours old.
 - [ ] **N7 — Provider details** ✅ Outdated comment in `git-provider.ts:27`. Whether Bitbucket Server knows
       shortened commit ids, as they occur in links, is not checked; Azure does not, and the app says so.
 - [ ] **N9 — Consistency** ✅ Button order in file and diff view, and the row height `24` as a literal.
@@ -199,7 +211,8 @@ one of them. Most findings below come from five causes:
 - [ ] **N15 — Branch names with a slash in pasted links** ✅ Resolved correctly for GitHub only (read).
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
-      Taken over from the July reviews, not measured again.
+      Taken over from the July reviews, not measured again. An open local folder also keeps the packs that
+      `git gc` has replaced in memory until "Reload folder" (reproduced), which hardly matters.
 - [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
       so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`. An open
       repository must keep its token until it is loaded again or the host refuses one: otherwise a token that is
@@ -209,12 +222,11 @@ one of them. Most findings below come from five causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3728`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3654`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
-      Repositories with SHA-256 ids or the `reftable` format only get "Ref not found". In a shallow clone,
-      older lines are credited to its oldest commit as in `git blame`, but not marked as there. In a clone
-      without large files (`--filter=blob:limit`), the ownership of a folder stops at the first version that
-      is missing.
+      In a shallow clone, older lines are credited to its oldest commit as in `git blame`, but not marked as
+      there. In a clone without large files (`--filter=blob:limit`), the ownership of a folder stops at the
+      first version that is missing.
 - [ ] **N23 — Branches that Chromium does not let the app read** ✅ It refuses file names such as `aux`,
       `x.url` or `a|b`, so a branch `feature/aux` is missing or shown as of the last `git gc` (reproduced).
       The same happens to a folder that is opened in the very moment `git gc` packs its branches. **Do:**
@@ -243,6 +255,17 @@ one of them. Most findings below come from five causes:
       Going further back at one version makes blame go as far at every other version of the file. In a local
       folder, "Newer" can lead to an edit that a merge has discarded, which "Older" passes over (all
       reproduced).
+- [ ] **N30 — Two rare gaps in the Age analysis** ✅ In a shallow clone of several branches, a branch that starts
+      at the tip of another one only counts what it has changed (112 of 312 lines). If a commit moves a file
+      and adds an identical copy in an ignored folder such as `dist/`, the lines of the moved file count as new
+      (both reproduced). **Do:** both take a few lines (tried).
+- [ ] **N31 — Local folders without a network** ❓ They only open once one has been opened with a connection,
+      because the code that reads them is loaded then. Loading it ahead costs every first visitor about 79 kB
+      in the background (tried, one line). Worth it?
+- [ ] **N32 — File sizes after a short failure of the drive** ✅ If a local folder cannot be read for a moment
+      while it opens, some files stay without a size, and Hotspots takes them for empty until the folder is
+      loaded again (reproduced, `withSizes` in `local-provider.ts`). **Do:** when a file is not found, look
+      whether the folder still is, once for all that are missing at the same time (tried).
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
       shared since December.
 
@@ -313,6 +336,22 @@ No need to look at these again:
   read on for a file nobody looked at, or read versions twice behind a merge. On a host, blame now goes back 30
   commits, and "Look further back" 30 more per click.
 
+**Upkeep of December 2026**
+
+- **M16** The Age analysis no longer contains the half that only served hosts, about 530 lines with their tests.
+- **M20** No known advisories in the packages that are shipped; six of them had 19. There are 26 instead of 62.
+  The new `isomorphic-git` asks the disk ahead of every object it reads from a pack: the first blame in a folder
+  with 2,500 commits no longer finished within 40 seconds instead of 17. The app now answers that from memory.
+- **M10** CI checks the formatting, and an unused import, variable or private member fails the build.
+- **M27** Nine tests in a real browser, also in CI: the web worker behind the Insights and the ways around it,
+  the start without a network, blame and steps in a local folder and on a simulated GitHub.
+- Found by the review of these: since the update, a file called `...` in any old commit kept a local folder from
+  opening, and `git gc` or a copy that was still running left one that could not be read. The app now takes the
+  directories of git apart itself. The unit tests failed with Node 25 and newer, and the format check in a clone
+  with the usual settings of Git for Windows.
+- Also faster on the way: in a shallow clone with 45 packs, "Scan all" takes 8 seconds instead of 18 for 400
+  files, because a commit that the clone was made without is looked for only once.
+
 **Before**
 
 - **M2** storage helper · **M3** URL helpers · **M14** Azure size check and failing analyses · **N4** CLI
@@ -320,7 +359,7 @@ No need to look at these again:
 
 ## Suggested order
 
-1. Upkeep: M10, M20, M16, M27
-2. Wrong authors on Azure DevOps: M32
+1. Wrong authors: M33 after a rename, M35 after two distant changes, M32 on Azure DevOps
+2. The message of M37, before Git 3 is out
 3. Your decision on C7
 4. Structure: C2 step by step, then C3, M1 and C1

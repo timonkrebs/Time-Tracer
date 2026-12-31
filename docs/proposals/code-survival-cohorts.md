@@ -128,7 +128,7 @@ A few cases the loop above gets right (and that a naïve version does not):
   line's age instead of resetting it (remove+add of the same content is one surviving line, not a
   death plus a birth).
 - **Deleted files** never fetch — `newLines = []`, so the diff is all-removes and every remaining
-  tag in that file dies. A not-found blob at the commit is treated the same way.
+  tag in that file dies.
 - **Merges / branches**: the walk follows the **first-parent chain** (a clean linear sequence of
   tree states), so side-branch commits fold into the merge that brings them to the mainline instead
   of being applied to one mutable tree out of order. Because each step diffs against the file's
@@ -187,9 +187,9 @@ The two-tier "cheap snapshot + opt-in deep walk" split in the original sketch wa
 snapshot tier can't bucket pre-window live code (see Observation window above), and the cohort
 time-series and survival curve both need the full lifetime table anyway. So there is **one**
 analysis — `RepoStore.computeSurvival()` — triggered by an explicit **"Analyze code age &
-survival"** button. It walks the whole mainline, **streams** a recomputed report every
-`SURVIVAL_RECOMPUTE_EVERY` commits, and is **cancelled by navigation** through the same
-load-sequence guards every other walk uses. All three charts are derived from its lifetime table.
+survival"** button. It walks the whole mainline, **streams** a recomputed report as it goes, and is
+**cancelled by navigation** through the same load-sequence guards every other walk uses. All three
+charts are derived from its lifetime table.
 
 ## Where it lives in the code (as built)
 
@@ -199,8 +199,8 @@ Following the established `hotspots.ts` / `co-change.ts` / `CoChangeState` patte
   - `kaplanMeier(lifetimes, now)` → `{ points: { ageDays, survival, atRisk, deaths }[], totalLines, deaths, censored, halfLifeDays }`
   - `survivalAt(curve, ageDays)` → `S(t)` read off the step function
   - `cohortSeries(lifetimes, { now, samples, maxBands })` → stacked per-band series (oldest folded into a `≤YYYY` band)
-  - `authorShares(lifetimes, { limit })` → share of the **alive** lines by author (tail folded into "Others")
-  - `summarizeSurvival(lifetimes, { now, … })` → the `SurvivalReport` the store publishes
+  - `authorShares(lifetimes, authors)` → share of the **alive** lines by author (`foldTail` folds the tail into "Others")
+  - `summarizeSurvival(lifetimes, authors, { now, … })` → the `SurvivalReport` the store publishes
   - `CODE_HALF_LIFE_BENCHMARK = { halfLifeYears: 6, survivalAtTenYears: 0.4, points: […] }`
 - **`core/store/repo-store.ts`**: a `_survival` signal + `SurvivalState`
   (`status: 'reading' | 'computing' | 'ready' | 'error'`, `scanned`, `total`, `report`, `message`),
@@ -219,12 +219,6 @@ Following the established `hotspots.ts` / `co-change.ts` / `CoChangeState` patte
   repositories** (the isomorphic-git provider, whole object DB on disk → no per-commit network
   requests). The tab is gated on `RepoStore.hasLocalData()`; hosted repos don't show it. This keeps
   the feature firmly within budget — there is no per-commit API spend to reason about.
-- **Patch fast-path (kept for fidelity/speed).** Where a provider ships each changed file's
-  unified-diff `patch` inline with the commit's file list, the walk **reconstructs new content from
-  the patch** rather than reading the blob — `core/util/patch.ts` (`parsePatch` + `applyPatch`,
-  verifying every context/removed line against the running snapshot and the totals against the
-  provider stats, returning `null` to fall back to the blob on any mismatch). This still helps the
-  local reader avoid redundant blob reads on the common path.
 - **Pipelined + throttled.** Per-commit file lists are prefetched with bounded concurrency
   (`SURVIVAL_PREFETCH`) so reads overlap instead of running one-at-a-time, and the O(lines) report
   roll-up is recomputed on a time budget (`SURVIVAL_PUBLISH_MS`), not every commit, so it can't
@@ -232,8 +226,8 @@ Following the established `hotspots.ts` / `co-change.ts` / `CoChangeState` patte
 - Roadmap item 21 (move blame/Trace walks to a **Web Worker**) applies directly and is the natural
   next step so very long histories stay smooth.
 - Honest framing: the curve tracks "lines through this repo's recorded mainline". Cross-file
-  renames are carried when the provider reports `previousPath`; a later enhancement could lean on
-  the existing rename-candidate machinery to chase the rest.
+  renames are carried when the reader reports `previousPath`; the walk itself looks for the rest,
+  within limits (see the notes below).
 
 ## Testing (as built)
 
@@ -252,45 +246,32 @@ Points raised in two rounds of automated review, and how the shipped walk handle
 | Concern                                  | Resolution                                                                                                                                                                                                                                                           |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Capped Tier-1 snapshot truncation        | Dropped the capped tier — **one full-history walk** drives every chart, so no pre-window line is mis-bucketed.                                                                                                                                                       |
-| Merge/branch ordering                    | Walk the **first-parent chain**; parents are **resolved on demand** (`resolveCommit`) when a provider omits them (Azure DevOps).                                                                                                                                     |
+| Merge/branch ordering                    | Walk the **first-parent chain**.                                                                                                                                                                                                                                     |
 | Removed line left in the live array      | Tags are **rebuilt** from the diff ops, so a removed line is recorded dead **and** absent from the next snapshot.                                                                                                                                                    |
 | In-place moves reset age                 | Reuse `movedLinePairs` (as blame does): a moved block carries its tag — no death, no rebirth.                                                                                                                                                                        |
-| Deleted files                            | No fetch for a removal (and a not-found blob is treated as empty), so the all-removes diff kills every remaining tag.                                                                                                                                                |
+| Deleted files                            | Nothing is read for a removal: the all-removes diff kills every remaining tag.                                                                                                                                                                                       |
 | Half-life when median not observed       | `halfLifeDays` is **nullable**; the UI renders "not reached".                                                                                                                                                                                                        |
 | Censoring date                           | Survivors are censored at the **tip commit's time**, not wall-clock now.                                                                                                                                                                                             |
-| Blob fetch error ≠ deletion              | Only an expected `not-found` maps to empty; rate-limit/network errors **re-throw** so the walk fails loudly, not corruptly.                                                                                                                                          |
+| Blob fetch error ≠ deletion              | Any version that cannot be found or read ends the walk with an error (and the partial report), so no line counts as deleted by mistake.                                                                                                                              |
 | `getCommitFiles` failure swallowed       | No longer caught — a provider failure mid-walk **surfaces as an error** (with the partial report) instead of a stale "ready".                                                                                                                                        |
-| Copied files inherit age                 | A `copied` change is **new births** at the copy commit; only a rename carries the source's tags (and removes the source).                                                                                                                                            |
 | 10-year survival extrapolated            | `maxObservedAgeDays` gates it — a history shorter than 10 yr shows **"unobserved"** rather than a flattering extrapolated number.                                                                                                                                    |
 | Non-monotonic commit dates               | Commit times are **clamped monotonically** along the chain, so a rebased/backdated commit can't record `diedAt < bornAt`.                                                                                                                                            |
 | Same-commit rename + recreate            | Each commit is computed against a **pre-commit snapshot** with staged writes (deletes before sets), so `a→b` plus a new `a` stay distinct.                                                                                                                           |
 | Size-guarded blobs counted as deaths     | A `too-large`/binary blob stops tracking the file **without** recording deaths (no false mass-deaths for big vendored files).                                                                                                                                        |
-| Truncated/malformed patch trusted        | `applyPatch` checks each hunk consumed/produced exactly its header's `oldCount`/`newCount`, returning `null` (→ blob fallback) on any mismatch.                                                                                                                      |
 | Undated commit skipped                   | An unparseable date no longer skips the commit (which drifted the snapshot); it borrows the monotonic clock and still applies.                                                                                                                                       |
-| Rename without a provider hint           | A removed + added pair of identical content (e.g. a local `git mv`, which has no `previousPath`) is detected as a rename, carrying age/author.                                                                                                                       |
-| Patch truncated between hunks            | The reconstructed diff is trusted only when its added/removed totals match the provider's `additions`/`deletions` (`patchStatsMatch`), else it fetches the blob.                                                                                                     |
+| Rename without a provider hint           | A removed + added pair of identical content is detected as a rename, carrying age/author. The local reader has since learned to find renames itself (`core/util/renames.ts`), so a `git mv` arrives with its `previousPath`.                                         |
 | Unreadable file dropped, not censored    | When a tracked file turns binary/oversized its lines are **right-censored** at that commit (`censoredAt`) — counted and in the risk set, but not dead and not live — instead of vanishing.                                                                           |
 | Edited rename without a provider hint    | Beyond exact content, an unflagged remove+add is paired by **content similarity** (≥ 50%, bounded), so a `git mv` that also edits a line keeps the unchanged lines' age/author.                                                                                      |
 | Generated/vendored files skew the charts | The walk now applies `isGeneratedFile` (lockfiles, `dist/`, minified bundles …), holding them out of the lifetimes exactly as the rest of Insights does.                                                                                                             |
-| Pure copies recorded as empty            | A `copied` change with no content change fetches the copied blob instead of returning the empty target snapshot, so its lines count as new births.                                                                                                                   |
 | Mass-move of identical files             | Rename sources are matched through a **per-content queue**, so moving many byte-identical files in one commit pairs each with its own target instead of dropping all but the last.                                                                                   |
 | Rename that overwrites a file            | A `git mv -f old existing` (removed source + modified target with the source's content) carries the source's age/author into the target and retires the target's original lines.                                                                                     |
-| Rename into an ignored path              | A tracked file moved into a generated/ignored path (`git mv src/app.ts dist/app.js`, or a provider rename whose new path is ignored) **censors** the source's lines and vacates the old path — never false deaths, never left alive on a path that no longer exists. |
+| Rename into an ignored path              | A tracked file moved into a generated/ignored path (`git mv src/app.ts dist/app.js`) **censors** the source's lines and vacates the old path: no false deaths, none left alive there. But if it was also edited, in a commit with many files, they count as removed. |
 | No-op "modified" overwrite               | An overwrite-rename target must show a real content change, so a mode-only `modified` duplicate can't be paired with a deleted twin and swap its age/author.                                                                                                         |
 
 ## Open questions / future work
 
-- **Cohort bucket** is calendar **year**; quarter-bucketing for very young repos is a possible
-  refinement.
 - **Authorship over time** — shipped as the current-snapshot 100%-stacked bar; a time-series stack
   could be added if it earns the screen space.
-- **`getCommitFiles` pagination/limits** — a commit's changed-file list can be truncated by the
-  provider: GitHub caps the `files` array at 300 and paginates beyond it, and GitLab's
-  `/commits/:sha/diff` paginates and imposes diff limits — in both cases the provider reads only the
-  first page. A commit touching that many files (mass imports/vendoring) is rare, but for full
-  fidelity `getCommitFiles` should exhaust pagination or signal truncation. This is a
-  **pre-existing, cross-cutting** provider concern (co-change and rename detection share it), so it
-  is tracked as a follow-up rather than folded in here.
 - **Merge-commit authorship** — a consequence of the first-parent walk: lines merged into the
   mainline through a true merge commit are credited to that merge's author/date, not the original
   side-branch commit, which can skew the "% by author" chart and birth years for merge-commit-heavy
@@ -299,8 +280,8 @@ Points raised in two rounds of automated review, and how the shipped walk handle
   the opposite direction from the first-parent choice that keeps the lifetime structure correct.
 - **Renames** — carried via the provider's `previousPath`, via same-commit exact-content matching,
   and via **bounded content-similarity** pairing (≥ 50%, like git's `-M`) so a rename that also
-  edits the file keeps the unchanged lines' age/author. Provider-level rename detection (which would
-  also help blame and rename candidates) remains the cleaner long-term home.
+  edits the file keeps the unchanged lines' age/author. The cleaner long-term home, detection by the
+  provider, exists by now (`core/util/renames.ts`). It leaves little for the walk to find.
 - **Web Worker** offload (roadmap item 21) remains the natural follow-up for very long histories.
 
 ## Roadmap note
