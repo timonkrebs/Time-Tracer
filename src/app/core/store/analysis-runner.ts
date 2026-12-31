@@ -21,9 +21,6 @@ export class AnalysisRunner {
     }
   >();
 
-  /** True when aggregation actually runs off the main thread. */
-  readonly offThread = this.worker !== null;
-
   constructor() {
     const worker = this.worker;
     if (!worker) return;
