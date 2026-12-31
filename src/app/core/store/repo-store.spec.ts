@@ -635,6 +635,15 @@ describe('RepoStore', () => {
     expect(store.selectedPath()).toBe('src/deep/main.ts');
   });
 
+  it('expands the folders of a file that was called something else', async () => {
+    await store.loadRepo(slug);
+
+    await store.openFile('lib/main.ts', 'c1', 'src/deep/main.ts');
+
+    expect([...store.expandedDirs()]).toEqual(['src', 'src/deep']);
+    expect(store.selectedPath()).toBe('lib/main.ts');
+  });
+
   it('marks unknown paths as errors without calling the provider', async () => {
     await store.loadRepo(slug);
 
@@ -3161,7 +3170,7 @@ describe('RepoStore', () => {
         });
 
         // It stays while the reader goes through what it has found, under either name.
-        await store.openFile('notes.md', 'c1');
+        await store.openFile('notes.md', 'c1', 'README.md');
         await store.openFile('README.md', 'r');
         expect(store.lineTrace()?.status).toBe('ready');
         await store.openFile('src/deep/main.ts');
@@ -3169,21 +3178,22 @@ describe('RepoStore', () => {
       },
     );
 
-    it('stays with the file under a name with which nothing was found', async () => {
-      const [c2, r2, r1, c0] = inLine('c2', 'r2', 'r1', 'c0');
+    it('stays with the file under every name, also one that it has not come to', async () => {
+      const [c2, r, c0] = inLine('c2', 'r', 'c0');
       new FakePast([
-        [c2, { 'README.md': 'A2\nB\n' }],
-        [r2, { 'README.md': 'A\nB\n' }],
-        [r1, { 'middle.md': 'A\nB\n' }],
-        [c0, { 'notes.md': 'A\nB\n' }],
+        [c2, { 'README.md': 'A\nB\n' }],
+        [r, { 'README.md': 'A\n' }],
+        [c0, { 'notes.md': 'A\n' }],
       ]).serve(provider, 'c2');
-      await store.openFile('README.md', 'c2');
-      await store.startLineTrace('README.md', 'c2', line1);
+      await store.openFile('README.md');
+      await store.startLineTrace('README.md', 'c2', { start: 2, end: 2 });
       const found = store.lineTrace();
-      expect(found?.hits.map(({ path }) => path)).toEqual(['README.md', 'notes.md']);
+      expect(traceShas()).toEqual(['c2']);
 
-      await store.openFile('middle.md', 'r1');
+      await store.openFile('notes.md', 'c0', 'README.md');
       expect(store.lineTrace()).toBe(found);
+      await store.openFile('notes.md', 'c0'); // now for itself
+      expect(store.lineTrace()).toBeNull();
     });
 
     describe('with parallel branches', () => {

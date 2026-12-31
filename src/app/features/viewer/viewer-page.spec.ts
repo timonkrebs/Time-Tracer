@@ -11,10 +11,13 @@ import { FsLike } from '../../core/git/local/fsa-fs';
 import { LocalGitProvider } from '../../core/git/local/local-provider';
 import { LocalRepos } from '../../core/git/local/local-repos';
 import { createMemFs } from '../../core/git/local/mem-fs';
-import { RepoStore } from '../../core/store/repo-store';
+import { HunkOriginCandidate, RepoStore } from '../../core/store/repo-store';
 import { routes as appRoutes } from '../../app.routes';
 import { BranchExplorer } from './branch-explorer';
+import { BranchPicker } from './branch-picker';
 import { DiffView } from './diff-view';
+import { FileHistory } from './file-history';
+import { FileTree } from './file-tree';
 import { FileView } from './file-view';
 import { ViewerPage } from './viewer-page';
 
@@ -477,6 +480,11 @@ describe('ViewerPage (integration)', () => {
     document.dispatchEvent(
       new KeyboardEvent('keydown', { key, metaKey: opts.meta, bubbles: true, cancelable: true }),
     );
+  }
+
+  /** The part of the page that is such a component. */
+  function child<T>(type: new () => T): T {
+    return harness.fixture.debugElement.query(By.directive(type)).componentInstance as T;
   }
 
   /** Holds back the requests that match, until the returned function is called. */
@@ -1476,8 +1484,7 @@ describe('ViewerPage (integration)', () => {
     it('is no matter of a trace, which has its own "Search older commits"', async () => {
       await harness.navigateByUrl(`${tip}&blame=0`);
       await shown('Load older commits');
-      const view = harness.fixture.debugElement.query(By.directive(FileView));
-      (view.componentInstance as FileView).trace.emit({ start: 1, end: 1 });
+      child(FileView).trace.emit({ start: 1, end: 1 });
       await shown('Search older commits');
       expect(await textOnScreen()).not.toContain('paged commit 30');
       clickButton('Search older commits');
@@ -1762,9 +1769,6 @@ describe('ViewerPage (integration)', () => {
       await harness.navigateByUrl(`/r/acme/rocket?${query}`);
       await shown(text);
     };
-    const child = <T>(type: new () => T): T =>
-      harness.fixture.debugElement.query(By.directive(type)).componentInstance as T;
-
     /** The step, the request that it needs, and how to get there and take it. */
     const steps: [string, (url: URL) => boolean, () => Promise<void>][] = [
       [
@@ -2130,27 +2134,79 @@ describe('ViewerPage (integration)', () => {
     });
   });
 
-  it('leads to the name that a file had before it was renamed', async () => {
-    const isAtOldName = () => {
-      expect(router.url).toContain('path=src%2Fthruster.ts');
-      expect(router.url).toContain(`at=${OLD_SHA}`);
-    };
-    const link = '/r/acme/rocket?path=src%2Fengine.ts';
-    await harness.navigateByUrl(link);
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('01.01.2026 Grace'));
-    clickButton('01.01.2026 Grace'); // the annotation of line 2
-    await vi.waitFor(isAtOldName);
+  describe('under a name that a file had before it was renamed', () => {
+    const tip = '/r/acme/rocket?path=src%2Fengine.ts';
+    const old = `${tip}&as=src%2Fthruster.ts&at=${OLD_SHA}&view=diff`;
+    const shown = (text: string) =>
+      vi.waitFor(async () => expect(await textOnScreen()).toContain(text));
+    const isAt = (link: Record<string, string>) =>
+      vi.waitFor(() => expect(router.parseUrl(router.url).queryParams).toEqual(link));
+    const there = { path: 'src/engine.ts', as: 'src/thruster.ts', at: OLD_SHA, view: 'diff' };
 
-    // Which is not there any more: the way back is that to the present name.
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Back to main'));
-    clickButton('Back to main');
-    await vi.waitFor(() => expect(router.url).toBe(link));
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('export const unit'));
-    const view = harness.fixture.debugElement.query(By.directive(FileView));
-    (view.componentInstance as FileView).trace.emit({ start: 2, end: 2 });
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('src/thruster.ts'));
-    clickButton('src/thruster.ts'); // what the trace has found
-    await vi.waitFor(isAtOldName);
+    it('leads there from an annotation, a trace and an origin, and back', async () => {
+      await harness.navigateByUrl(tip);
+      await shown('01.01.2026 Grace');
+      clickButton('01.01.2026 Grace'); // the annotation of line 2
+      await isAt({ ...there, line: '2' });
+      await shown('Back to main');
+      clickButton('Back to main');
+      await isAt({ path: 'src/engine.ts' });
+
+      await shown('export const unit');
+      child(FileView).trace.emit({ start: 2, end: 2 });
+      await shown('src/thruster.ts');
+      clickButton('src/thruster.ts'); // what the trace has found
+      await isAt({ ...there, line: '2' });
+      await harness.navigateByUrl(router.url.replace('view=diff', 'view=file'));
+      child(FileView).retry.emit('src/thruster.ts');
+      await shown('Tracing line 2'); // still: it is the same file
+
+      clickButton('Back to main');
+      await isAt({ path: 'src/engine.ts' });
+      child(FileHistory).originDiff.emit({ path: 'NOTES.md' } as HunkOriginCandidate);
+      await isAt({ ...there, line: '2', base: 'NOTES.md' });
+    });
+
+    it.each([
+      ['back to the tip', () => clickButton('Back to main'), { path: 'src/engine.ts' }],
+      [
+        'to another branch',
+        () => child(BranchPicker).refSelect.emit('next'),
+        { path: 'src/engine.ts', ref: 'next' },
+      ],
+      [
+        'to the origin of lines',
+        () =>
+          child(FileHistory).originSelect.emit({
+            ...{ path: 'NOTES.md', line: 2, parentSha: OLD_SHA },
+            ...{ score: 1, fileSimilarity: 1, deleted: true },
+          }),
+        { path: 'NOTES.md', at: OLD_SHA, view: 'file', line: '2' },
+      ],
+    ])('is left behind by a step %s', async (_, leave, target) => {
+      await harness.navigateByUrl(old);
+      await shown('export const thrust = 0;');
+      expect(child(FileTree).selectedPath()).toBe('src/engine.ts');
+      if (!child(FileHistory)) clickButton('History');
+      leave();
+      await isAt(target);
+    });
+
+    it('is left behind by a file from the Branch Explorer, also by one that is gone', async () => {
+      await harness.navigateByUrl(`${old}&graph=1`);
+      await shown('docs: update readme');
+      child(BranchExplorer).openFile.emit({ path: 'NOTES.md', sha: NEW_SHA, merge: false });
+      await isAt({ path: 'NOTES.md', at: NEW_SHA, view: 'diff' });
+      await shown('Back to main');
+      clickButton('Back to main');
+      await isAt({ path: 'NOTES.md' });
+    });
+
+    it('does not count without the commit at which the file had it', async () => {
+      await harness.navigateByUrl(`${tip}&as=src%2Fthruster.ts&at=nonsense&view=file`);
+      await shown("isn't a valid commit id");
+      await shown('export const unit = 1;');
+    });
   });
 
   it('compares with the old name where a commit has changed the lines and the name', async () => {
@@ -2167,18 +2223,19 @@ describe('ViewerPage (integration)', () => {
     // From there on under the old name…
     clickButton('◂ Before');
     await vi.waitFor(async () => {
-      const link = `path=src%2Fthruster.ts&at=${OLD_SHA}&view=file&line=1&blame=1`;
-      expect(router.url).toBe(`/r/acme/rocket?${link}`);
+      const link = `at=${OLD_SHA}&view=file&line=1&as=src%2Fthruster.ts&blame=1`;
+      expect(router.url).toBe(`/r/acme/rocket?path=src%2Fengine.ts&${link}`);
       expect(await textOnScreen()).toContain('01.01.2026 Grace');
     });
 
     // …whose changes at that commit are the same, and can be traced as well.
-    const link = `/r/acme/rocket?path=src%2Fthruster.ts&at=${RENAME_SHA}&view=diff&blame=0`;
+    const there = `as=src%2Fthruster.ts&at=${RENAME_SHA}&view=diff&blame=0`;
+    const link = `/r/acme/rocket?path=src%2Fengine.ts&${there}`;
     await harness.navigateByUrl(link);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('export const unit = 1;'));
     clickButton('Trace');
     await vi.waitFor(async () => {
-      expect(router.url).toBe(`/r/acme/rocket?${comparison}&blame=0&line=1&${base}`);
+      expect(router.url).toBe(`${link}&line=1`);
       const text = await textOnScreen();
       expect(text).toContain('Tracing line 1');
       expect(text).toContain('refactor: rename thruster to engine');
@@ -2190,20 +2247,6 @@ describe('ViewerPage (integration)', () => {
     clickButton('refactor: rename thruster to engine');
     await vi.waitFor(() => expect(router.url).toContain(`at=${RENAME_SHA}&view=diff`));
     expect(router.url).toContain(base);
-  });
-
-  it('does not lead back from a removed file to the one that was open before', async () => {
-    await harness.navigateByUrl('/r/acme/rocket?path=src%2Fengine.ts&graph=1');
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('docs: update readme'));
-    const explorer = harness.fixture.debugElement.query(By.directive(BranchExplorer));
-    (explorer.componentInstance as BranchExplorer).openFile.emit({
-      path: 'NOTES.md',
-      sha: NEW_SHA,
-      merge: false,
-    });
-    await vi.waitFor(async () => expect(await textOnScreen()).toContain('Back to main'));
-    clickButton('Back to main');
-    await vi.waitFor(() => expect(router.url).toBe('/r/acme/rocket?path=NOTES.md'));
   });
 
   it('annotates the before side when the parent is absent from the file history', async () => {
@@ -2677,7 +2720,7 @@ describe('ViewerPage (integration)', () => {
     clickButton('src/thruster.ts');
 
     await vi.waitFor(async () => {
-      expect(router.url).toContain('path=src%2Fthruster.ts');
+      expect(router.url).toContain('path=src%2Fengine.ts&as=src%2Fthruster.ts');
       expect(router.url).toContain(`at=${OLD_SHA}`);
       expect(router.url).not.toContain('blame=0');
       // The predecessor's own timeline: a root commit, everything new.
@@ -2705,7 +2748,7 @@ describe('ViewerPage (integration)', () => {
     clickButton('src/thruster.ts');
 
     await vi.waitFor(() => {
-      expect(router.url).toContain('path=src%2Fthruster.ts');
+      expect(router.url).toContain('path=src%2Fengine.ts&as=src%2Fthruster.ts');
       expect(router.url).toContain(`at=${OLD_SHA}`);
     });
 
@@ -2714,7 +2757,7 @@ describe('ViewerPage (integration)', () => {
     clickButton(renamed);
 
     await vi.waitFor(async () => {
-      expect(router.url).toContain('path=src%2Fthruster.ts');
+      expect(router.url).toContain('path=src%2Fengine.ts&as=src%2Fthruster.ts');
       expect(router.url).toContain(`at=${RENAME_SHA}`);
       const text = await textOnScreen();
       expect(text).toContain('src/engine.ts');

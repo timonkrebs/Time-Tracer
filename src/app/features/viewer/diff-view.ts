@@ -250,7 +250,7 @@ function traceFields(run: ChangeRun | undefined): {
         <div class="flex flex-1 items-center justify-center px-6 text-center">
           <p class="text-sm text-zinc-500">
             @if (s.basePath && s.headPath && s.basePath !== s.headPath) {
-              This commit has moved {{ s.basePath }} to {{ s.headPath }} without changing a line.
+              {{ s.headPath }} has the same lines as {{ s.basePath }} had before this commit.
             } @else {
               No line changes in this commit — likely a metadata-only change.
             }

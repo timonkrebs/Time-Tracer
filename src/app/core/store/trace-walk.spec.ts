@@ -123,7 +123,7 @@ describe('TraceWalk', () => {
     expect(examined).toEqual(['m', 'a', 'base', 'b']);
   });
 
-  it('notes the names of the file, and the one before where a commit has changed both', async () => {
+  it('notes the name before where a commit has changed both', async () => {
     versions = {
       c4: [4, 'new.md', '1\n2\nthree\n', 'c3'],
       c3: [3, 'new.md', '1\ntwo\nthree\n', 'c2'],
@@ -133,7 +133,6 @@ describe('TraceWalk', () => {
 
     const walk = await finish(start('c4', range(3)));
 
-    expect(walk.names).toEqual(['new.md', 'mid.md', 'old.md']);
     expect(walk.hits).toEqual([
       { commit: makerOf('c2'), path: 'mid.md', range: range(3), previousPath: 'old.md' },
       { commit: makerOf('c1'), path: 'old.md', range: range(3), previousPath: undefined },
@@ -150,7 +149,7 @@ describe('TraceWalk', () => {
     const walk = await finish(start('m', range(1)));
 
     expect(walk.hits[0]).toMatchObject({ commit: { sha: 'm' }, previousPath: undefined });
-    expect(walk.names).toEqual(['new.md', 'old.md']);
+    expect(walk.origin).toMatchObject({ sha: 'b', path: 'old.md' });
   });
 
   it('goes on from where it was when something could not be read', async () => {

@@ -65,12 +65,16 @@ interface OpenStep {
   readonly again: () => void;
 }
 
+/** What a link says of a version of its file, taken back: the current one. */
+const AT_THE_TIP = { at: null, as: null, view: null, line: null, base: null };
+
 /**
  * `/r/:owner/:repo?ref=…&path=…&at=…&view=…&blame=…` — the split-pane
  * repository viewer.
  *
  * The route is the source of truth: owner/repo/ref drive `RepoStore.loadRepo`,
- * `path` drives file selection, `at` views that file at a historical commit,
+ * `path` drives file selection, `at` views that file at a historical commit
+ * (under the name in `as`, if it had another one there),
  * `view` picks file vs. changes mode and `blame=0` disables line annotations —
  * so deep links, refreshes and browser back/forward all behave like real
  * navigation, including steps through time.
@@ -433,7 +437,7 @@ interface OpenStep {
                   [selectedPath]="
                     insightsMode()
                       ? (store.coupleFocus()?.history?.scope?.focus ?? null)
-                      : store.selectedPath()
+                      : (path() ?? null)
                   "
                   [expanded]="store.expandedDirs()"
                   [metrics]="store.fileMetrics()"
@@ -777,6 +781,8 @@ export class ViewerPage {
   readonly path = input<string | undefined>();
   /** Commit sha the selected file is viewed at (time travel). */
   readonly at = input<string | undefined>();
+  /** What the file was called at that commit, if not `path`, which is its name at the tip. */
+  readonly as = input<string | undefined>();
   /** `diff` or `file`; absent falls back to the remembered preference. */
   readonly view = input<string | undefined>();
   /** `0` disables blame annotations; absent/default keeps them on. */
@@ -833,6 +839,9 @@ export class ViewerPage {
     return /^[0-9a-f]{7,64}$/i.test(at) && !/^0+$/.test(at) ? at.toLowerCase() : null;
   });
 
+  /** The path of the file at the version in the link. */
+  private readonly pathThere = computed(() => (this.atParam() && this.as()) || this.path() || null);
+
   /** Why the id in the link stands for no commit, once this is known. */
   private readonly atUnknown = linkedSignal<string | null>(() => {
     this.at();
@@ -859,7 +868,7 @@ export class ViewerPage {
 
   /** The file in the link, while the commit to view it at is looked up. */
   protected readonly awaitedFile = computed<FileState | null>(() => {
-    const path = this.path();
+    const path = this.pathThere();
     return path && this.atShortened() && !this.openStep()?.error
       ? { status: 'loading', path }
       : null;
@@ -889,12 +898,6 @@ export class ViewerPage {
       ? (raw as InsightsTab)
       : 'hotspots';
   });
-
-  /**
-   * What the file on screen is called at the tip, if that is known. Blame, traces and steps
-   * lead to older names of it, which are not there any more; the way back leads to this one.
-   */
-  private presentPath: string | null = null;
 
   /** Last tab seen while the panel was open — restored on the next toggle. */
   private lastInsightsTab: InsightsTab = 'hotspots';
@@ -1088,7 +1091,6 @@ export class ViewerPage {
       const host = this.host() || undefined;
       const ref = this.ref() || undefined;
       untracked(() => {
-        this.presentPath = null;
         void this.store.loadRepo({ provider, owner, repo, ...(host ? { host } : {}) }, ref);
       });
     });
@@ -1110,13 +1112,13 @@ export class ViewerPage {
 
     effect(() => {
       const ready = this.ready();
-      const path = this.path() || null;
+      const path = this.pathThere();
+      const file = this.path();
       const at = this.atParam();
       untracked(() => {
         if (!ready) return this.store.clearSelection(); // the file of another link
         if (path) {
-          if (this.store.files().some((file) => file.path === path)) this.presentPath = path;
-          void this.store.openFile(path, at);
+          void this.store.openFile(path, at, file);
           if (at && !this.historyAutoOpened) {
             this.historyAutoOpened = true;
             this.historyOpen.set(true);
@@ -1140,7 +1142,7 @@ export class ViewerPage {
     effect(() => {
       const ready = this.ready();
       const diff = this.diffMode();
-      const path = this.path() || null;
+      const path = this.pathThere();
       const at = this.atParam();
       const base = this.base() || null;
       untracked(() => {
@@ -1349,7 +1351,7 @@ export class ViewerPage {
   protected onGraphBrowse(sha: string): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { ref: sha, graph: null, at: null, view: null, line: null, base: null },
+      queryParams: { ref: sha, graph: null, ...AT_THE_TIP },
       queryParamsHandling: 'merge',
     });
   }
@@ -1395,12 +1397,12 @@ export class ViewerPage {
       // leave it untouched.
       const source = this.store.graphCommitRef(sha);
       const refSwitch = source !== null && source !== this.store.ref() ? { ref: source } : {};
-      this.presentPath = null; // that was another file
       void this.router.navigate([], {
         relativeTo: this.route,
         queryParams: {
           ...refSwitch,
           path,
+          as: null,
           at,
           view: 'diff',
           graph: null,
@@ -1416,7 +1418,7 @@ export class ViewerPage {
   protected onInsightsOpenFile(path: string): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { path, insights: null, at: null, view: null, line: null, base: null },
+      queryParams: { path, insights: null, ...AT_THE_TIP },
       queryParamsHandling: 'merge',
     });
   }
@@ -1439,7 +1441,7 @@ export class ViewerPage {
     const target = ref === (this.store.metadata()?.defaultBranch ?? null) ? null : ref;
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { ref: target, at: null, view: null, line: null, base: null },
+      queryParams: { ref: target, ...AT_THE_TIP },
       queryParamsHandling: 'merge',
     });
   }
@@ -1468,15 +1470,7 @@ export class ViewerPage {
     // Opening a file also leaves the Insights and Branch Explorer views.
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: {
-        path,
-        at: null,
-        view: null,
-        line: null,
-        base: null,
-        insights: null,
-        graph: null,
-      },
+      queryParams: { path, insights: null, graph: null, ...AT_THE_TIP },
       queryParamsHandling: 'merge',
     });
   }
@@ -1499,19 +1493,23 @@ export class ViewerPage {
   ): void {
     const queryParams: Record<string, string | null> = {
       at: sha,
+      as: sha && this.nameThere(options?.path ?? this.store.selectedPath()),
       view: sha ? (options?.view ?? this.viewPref()) : null,
       line: options?.line ?? null,
       // A comparison base belongs to one commit's changes; stepping drops it.
       base: options?.base ?? null,
     };
-    const path = options?.path ?? (sha === null ? this.presentPath : null);
-    if (path) queryParams['path'] = path;
     if (options?.blame) queryParams['blame'] = options.blame;
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams,
       queryParamsHandling: 'merge',
     });
+  }
+
+  /** The `as` of a link to a version at which the open file has been called `path`. */
+  private nameThere(path: string | null): string | null {
+    return path === this.path() ? null : path;
   }
 
   /**
@@ -1561,19 +1559,13 @@ export class ViewerPage {
    */
   protected onHunkTrace(range: LineRange): void {
     const diff = this.store.selectedDiff();
-    const at = this.store.viewAt();
-    if (!at || diff?.status !== 'ready' || !diff.headPath) return;
-    const { headPath, basePath } = diff;
+    if (diff?.status !== 'ready' || !diff.headPath) return;
     if (!this.historyOpen()) this.toggleHistory();
-    void this.store.startLineTrace(headPath, at, range);
+    void this.store.startLineTrace(diff.headPath, diff.commit.sha, range);
     // Deep-link the traced range so reloads and shared links keep it.
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: {
-        path: headPath,
-        line: formatLineRange(range),
-        base: basePath === headPath ? null : basePath,
-      },
+      queryParams: { line: formatLineRange(range) },
       queryParamsHandling: 'merge',
     });
   }
@@ -1599,7 +1591,7 @@ export class ViewerPage {
         void this.router.navigate([], {
           relativeTo: this.route,
           queryParams: {
-            path: basePath,
+            as: this.nameThere(basePath),
             at: anchorSha,
             view: 'file',
             line: formatLineRange(range),
@@ -1659,7 +1651,7 @@ export class ViewerPage {
         void this.router.navigate([], {
           relativeTo: this.route,
           queryParams: {
-            path: candidate.path,
+            as: this.nameThere(candidate.path),
             at: anchor?.sha ?? parentSha,
             view: this.viewPref(),
             blame: null,
@@ -1721,6 +1713,7 @@ export class ViewerPage {
           relativeTo: this.route,
           queryParams: {
             path: candidate.path,
+            as: null,
             at: anchor?.sha ?? candidate.parentSha,
             view: 'file',
             line: formatLineRange(range),
@@ -1748,7 +1741,7 @@ export class ViewerPage {
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
-        path: trace.origin.path,
+        as: this.nameThere(trace.origin.path),
         at: trace.origin.sha,
         view: 'diff',
         base: candidate.path,
@@ -1938,7 +1931,7 @@ export class ViewerPage {
   /** Loads whatever of a file has failed: its content, its history, its blame. */
   protected onFileRetry(path: string): void {
     const at = this.store.viewAt();
-    void this.store.openFile(path, at);
+    void this.store.openFile(path, at, this.path());
     void this.store.loadHistory(path, at);
     this.loadBlames();
   }

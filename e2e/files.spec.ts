@@ -31,6 +31,11 @@ test('credits the lines of a renamed file like git blame, and leads to its old n
   await expect(page.getByText('Viewing at')).toContainText('Bake bread');
   await expect(page.locator('app-diff-view')).toContainText('notes/oven.md');
   await expect(page.locator('app-diff-view')).toContainText('It takes ten minutes to heat up.');
+
+  // The link still knows the present name.
+  await page.reload();
+  await page.getByRole('button', { name: 'Back to main' }).click();
+  await expectBlameOf(page, repository, 'notes/kitchen.md');
 });
 
 test('steps back and forth through the versions of a file', async ({ page, repository }) => {

@@ -624,6 +624,8 @@ export class RepoStore {
   private readonly _lineTrace = signal<LineTraceState | null>(null);
   /** Bumped to cancel a superseded or cleared trace walk. */
   private traceRun = 0;
+  /** The file that was opened last, by its name at the tip. */
+  private openedFile: string | null = null;
   /** The walk of the trace, once it has read the version that it starts from. */
   private traceWalk: TraceWalk | null = null;
   /** Origin search of the active trace, if started. */
@@ -1051,17 +1053,18 @@ export class RepoStore {
   /**
    * Selects a file (optionally at a historical commit sha), reveals it in the
    * tree and fetches its content. Content is cached per path+ref for the
-   * lifetime of the loaded snapshot.
+   * lifetime of the loaded snapshot. `file` is its name at the tip, and so in the
+   * tree, if it was called something else at that commit.
    */
-  async openFile(path: string, at?: string | null): Promise<void> {
+  async openFile(path: string, at?: string | null, file = path): Promise<void> {
     const atRef = at ?? null;
     // The hunk filter belongs to one file's timeline, under whatever names; switching
     // to another file ends it.
-    const names = this.traceWalk?.names ?? [this._lineTrace()?.path];
-    if (!names.includes(path)) this.clearLineTrace();
+    if (file !== this.openedFile) this.clearLineTrace();
+    this.openedFile = file;
     this._selectedPath.set(path);
     this._viewAt.set(atRef);
-    this.revealPath(path);
+    this.revealPath(file);
     await this.ensureFile(path, atRef);
   }
 
@@ -1932,13 +1935,12 @@ export class RepoStore {
     const active = this._lineTrace();
     if (
       active &&
-      active.status !== 'error' &&
+      !active.message && // else it may get further this time
       active.path === path &&
       active.anchorSha === anchorSha &&
       active.range.start === range.start &&
       active.range.end === range.end
     ) {
-      if (active.message) await this.extendLineTrace(); // it had paused at a failure
       return;
     }
 

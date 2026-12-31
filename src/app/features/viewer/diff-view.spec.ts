@@ -203,6 +203,21 @@ describe('DiffView split scrolling', () => {
     expect(alert()).toBeNull();
   });
 
+  it('says which file had the same lines before, if a commit has changed none', async () => {
+    const state = readyState();
+    if (state.status !== 'ready') throw new Error('The fixture is a ready diff.');
+    const diff = { ...state.diff, added: 0, removed: 0, identical: true, hunks: [] };
+    const text = () => (fixture.nativeElement as HTMLElement).textContent;
+
+    fixture.componentRef.setInput('state', { ...state, diff });
+    await fixture.whenStable();
+    expect(text()).toContain('No line changes in this commit');
+
+    fixture.componentRef.setInput('state', { ...state, diff, basePath: 'old.ts' });
+    await fixture.whenStable();
+    expect(text()).toContain('f.ts has the same lines as old.ts had before this commit.');
+  });
+
   it('keeps Trace on the After side, never the Before side', () => {
     // The default fixture is a replace run (remove paired with add).
     const [before, after] = panes(fixture);

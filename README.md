@@ -241,7 +241,8 @@ renames — see the feature list and roadmap below for what's done and what's ne
   `/r/:owner/:repo?ref=<ref>&path=<file>&at=<sha>&view=diff&line=42` — refresh, share, and use
   browser back/forward to step through previously viewed files, historical versions, diffs and
   annotations. Blame annotations are on by default; add `blame=0` to share a unified diff or plain
-  file view. `base=<path>` diffs the file against a chosen predecessor instead of the commit's own
+  file view. `as=<path>` says what the file was called at that commit, if `path`, its present name,
+  is another one. `base=<path>` diffs the file against a predecessor instead of the commit's own
   changes (what the candidate **Diff** action sets).
 - **Export a Trace**: when a hunk _Trace_ is active, **Copy** in its banner puts the traced
   commits on the clipboard as a Markdown list (sha-linked, with authors and dates) — a shareable

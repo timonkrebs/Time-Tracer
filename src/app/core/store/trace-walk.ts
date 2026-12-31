@@ -45,8 +45,6 @@ interface TracedVersion {
 export class TraceWalk {
   /** The commits that have changed the lines, newest first. */
   hits: readonly LineTraceHit[] = [];
-  /** What the file has been called on the way. */
-  names: readonly string[];
   /** Where the lines begin; with several beginnings, the last one it has come to. */
   origin: LineTraceOrigin | null = null;
   /** How many versions it has examined, and how many it has read for that. */
@@ -63,7 +61,6 @@ export class TraceWalk {
     range: LineRange,
   ) {
     const key = versionKey(version);
-    this.names = [version.path];
     this.open = new Map([[key, { version, range, way: { key, before: null } }]]);
   }
 
@@ -119,7 +116,6 @@ export class TraceWalk {
 
     this.open = open;
     this.examined.set(way.key, range);
-    this.names = [...new Set([...this.names, ...sides.map(({ earlier }) => earlier.path)])];
     this.scanned++;
     this.read += read;
     if (sides.length === 0) this.origin = { sha: commit.sha, path, range };
