@@ -1,0 +1,25 @@
+import { defineConfig } from '@playwright/test';
+
+const PORT = 4280;
+const inCi = !!process.env['CI'];
+
+export default defineConfig({
+  testDir: 'e2e',
+  fullyParallel: true,
+  forbidOnly: inCi,
+  expect: { timeout: 10_000 },
+  reporter: inCi ? [['list'], ['html', { open: 'never' }]] : 'list',
+  use: {
+    baseURL: `http://localhost:${PORT}`,
+    trace: 'retain-on-failure',
+    // Only `offline.spec.ts` is about it, and it would answer requests ahead of `page.route`.
+    serviceWorkers: 'block',
+    // A browser that is there already, in place of the one Playwright installs.
+    launchOptions: { executablePath: process.env['CHROMIUM_PATH'] },
+  },
+  webServer: {
+    // In CI the build is a step of its own.
+    command: `${inCi ? '' : 'npm run build && '}node e2e/server.mjs dist/time-trace-repo-viewer/browser ${PORT}`,
+    url: `http://localhost:${PORT}`,
+  },
+});

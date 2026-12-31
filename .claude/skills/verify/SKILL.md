@@ -5,8 +5,9 @@ description: Build, launch and drive Time Tracer in a headless browser to verify
 
 # Verifying Time Tracer changes at runtime
 
-Angular SPA; the only surface is the browser. Unit/integration tests run in CI
-(`npm test`) — verification means driving the served app.
+Angular SPA; the only surface is the browser. Unit/integration tests (`npm test`)
+and a few browser tests (`npm run e2e`) run in CI — verification means driving the
+served app.
 
 ## Launch
 
@@ -16,12 +17,12 @@ npx ng serve --port 4300 --no-live-reload   # background; ready when :4300 answe
 
 ## Drive (headless Chromium + Playwright)
 
-Playwright is a devDependency; the browser is preinstalled at
+Playwright comes with `@playwright/test`; the browser is preinstalled at
 `/opt/pw-browsers/chromium` (do NOT `playwright install`). From a script,
 import it via the repo's node_modules:
 
 ```js
-import { chromium } from '<repo>/node_modules/playwright/index.mjs';
+import { chromium } from '<repo>/node_modules/@playwright/test/index.mjs';
 const browser = await chromium.launch({
   executablePath: '/opt/pw-browsers/chromium',
   proxy: { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' },
@@ -32,6 +33,11 @@ Open `http://localhost:4300/r/<owner>/<repo>` (GitHub), `gl/…`, `bb/…` etc.,
 wait for a tree entry to appear, then click through the flow under test.
 `timonkrebs/Time-Tracer` itself is a good live fixture (anonymous rate limit:
 60 requests/hour — budget them).
+
+Without a network: `e2e/repository.ts` makes a repository, `e2e/test.ts` opens it as
+a local folder, and `e2e/github.ts` serves it as if it were on GitHub. The browser
+tests that use them run with
+`CHROMIUM_PATH=/opt/pw-browsers/chromium npm run e2e -- --trace off`.
 
 ## Remote-session gotchas (Claude Code on the web)
 

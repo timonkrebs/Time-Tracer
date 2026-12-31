@@ -318,8 +318,12 @@ npm install
 npm start          # dev server on http://localhost:4200
 npm test           # vitest unit + integration tests
 npm run build      # production build into dist/
+npm run e2e        # a few tests in a real browser, against a new production build
 npm run format     # format everything with Prettier; CI rejects what is not formatted
 ```
+
+The browser tests need git, and once `npx playwright install chromium`. They use no network: git makes
+a small repository, the app opens it, and `git blame` says what the app should show.
 
 ## Roadmap
 
