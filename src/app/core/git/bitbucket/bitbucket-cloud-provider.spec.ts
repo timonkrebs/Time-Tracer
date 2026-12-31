@@ -254,6 +254,20 @@ describe('BitbucketCloudProvider', () => {
     expect(file).toMatchObject({ kind: 'text', text: 'hello world\n', sha: 'c1' });
   });
 
+  it('tells the list of a folder from a JSON file', async () => {
+    const sha = 'c1'.padEnd(40, '0');
+    const answer = (type: string): Response =>
+      new Response('{"values": []}', { headers: { 'content-type': type } });
+    fetchMock.mockResolvedValueOnce(answer('application/json; charset=utf-8'));
+    await expect(provider.getFileAtRef(slug, 'docs', sha)).rejects.toMatchObject({
+      kind: 'not-found',
+    });
+    fetchMock.mockResolvedValueOnce(answer('application/json'));
+    expect(await provider.getFileAtRef(slug, 'values.json', sha)).toMatchObject({
+      text: '{"values": []}',
+    });
+  });
+
   it('uses the filehistory endpoint when a path is given', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

@@ -286,13 +286,16 @@ export class BitbucketCloudProvider implements GitProvider {
 
   private async fetchSource(slug: RepoSlug, path: string, commit: string): Promise<RepoFile> {
     const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+    const notFound = `"${path}" does not exist at ${commit.slice(0, 7)} — it may have been added later or deleted by this commit.`;
     const response = await this.fetchChecked(
       slug,
       `${repoApi(slug)}/src/${encodeURIComponent(commit)}/${encodedPath}`,
-      {
-        notFound: `"${path}" does not exist at ${commit.slice(0, 7)} — it may have been added later or deleted by this commit.`,
-      },
+      { notFound },
     );
+    // Of a folder it is the list of what is in there. For a file, Bitbucket never names an encoding.
+    if (response.headers.get('content-type')?.startsWith('application/json;')) {
+      throw new RepoProviderError(notFound, 'not-found');
+    }
     const declared = Number(response.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > MAX_FILE_SIZE_BYTES) {
       return { kind: 'too-large', path, sha: commit, size: declared };
