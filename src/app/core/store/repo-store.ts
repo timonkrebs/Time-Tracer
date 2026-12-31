@@ -449,7 +449,7 @@ export interface CoChangeState extends AggregateResult {
  * running snapshot so each line's birth and death is recorded, and the cohort
  * stack / authorship share / Kaplan–Meier curve folded from those lifetimes.
  * Because a snapshot of survivors alone can't reveal deaths, this needs the
- * full walk — request-heavy on hosted providers, cheap on local repositories.
+ * full walk, so only local folders offer it.
  */
 export interface SurvivalState {
   readonly status: 'reading' | 'computing' | 'ready' | 'error';
@@ -2872,9 +2872,9 @@ export class RepoStore {
             // A tracked file renamed straight into an ignored path: censor its
             // lines and vacate the old path rather than record false deaths.
             // Normally this is one rename (previousPath set); where the reader
-            // did not spot it, it is this ignored add plus a separate removal we
-            // reconcile by content below. Plain generated adds/edits never enter
-            // the lifetimes at all.
+            // gives up on files that changed, it is this ignored add plus a separate
+            // removal we reconcile by content below. Plain generated adds/edits never
+            // enter the lifetimes at all.
             const src = renamedFrom(change);
             const tracked = src ? files.get(src) : undefined;
             if (tracked) censorIntoIgnored(tracked.tags, src!);
@@ -2895,10 +2895,11 @@ export class RepoStore {
           resolved.push({ change, movedFrom, oldLines, oldTags, newLines, skip: false });
         }
 
-        // Detect renames the reader didn't flag with a `previousPath`: a file
-        // moved over an existing one, or a commit that moves too many files to
-        // compare them all. Pairing carries the lines' age/author across the move
-        // instead of recording deaths and rebirths.
+        // Detect renames the reader didn't flag with a `previousPath`: a file moved
+        // over an existing one, or one that was edited, too, in a commit with more
+        // files than the reader compares. The search here has a limit as well; beyond
+        // SURVIVAL_RENAME_PAIR_LIMIT, the lines count as new. Pairing carries their
+        // age/author across the move instead of recording deaths and rebirths.
         type Resolved = (typeof resolved)[number];
         const isRemovedSource = (r: Resolved): boolean =>
           isRemoval(r.change) && r.oldLines.length > 0;

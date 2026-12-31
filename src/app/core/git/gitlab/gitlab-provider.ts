@@ -245,7 +245,7 @@ export class GitlabProvider implements GitProvider {
     // The diff endpoint is paginated (default page size 20) — without paging,
     // any commit touching more than one page of files is silently truncated,
     // quietly skewing every analysis built on changed-file lists (co-change,
-    // hotspots, the survival walk).
+    // hotspots).
     const changes: CommitFileChange[] = [];
     for (let page = 1; ; page++) {
       const data = await this.request<GitlabDiffItem[]>(

@@ -252,9 +252,10 @@ renames — see the feature list and roadmap below for what's done and what's ne
   browser's localStorage and go only to the matching instance's API; rate-limit and access errors
   say when adding — or fixing — a token would help.
 - **Installable PWA / offline app-shell**: a web app manifest and icon make Time Tracer installable
-  to the home screen / desktop, and a service worker caches the app shell so it launches and runs
-  offline (after the first visit). The worker only ever caches the app's own static assets —
-  cross-origin provider API calls and repository content are never intercepted or cached.
+  to the home screen / desktop, and a service worker caches the app shell so it launches offline
+  after the first visit. Local folders can then be read as well, once one has been opened with a
+  connection. The worker only ever caches the app's own static assets — cross-origin provider API
+  calls and repository content are never intercepted or cached.
 - **Recent repositories** remembered locally (localStorage), self-hosted instances included.
 
 > GitHub's unauthenticated API allows **60 requests/hour per IP** (5,000/hour with a personal
