@@ -115,7 +115,6 @@ interface GithubCommitResponse {
     previous_filename?: string;
     additions?: number;
     deletions?: number;
-    patch?: string;
   }[];
 }
 
@@ -344,7 +343,6 @@ export class GithubProvider implements GitProvider {
           ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
           ...(file.additions !== undefined ? { additions: file.additions } : {}),
           ...(file.deletions !== undefined ? { deletions: file.deletions } : {}),
-          ...(file.patch !== undefined ? { patch: file.patch } : {}),
         })),
       );
       if (batch.length < COMMIT_FILES_PAGE_SIZE) break;

@@ -5311,113 +5311,17 @@ describe('RepoStore', () => {
       expect(store.survival()?.message).toContain('rate limited');
     });
 
-    it('fails the walk on a non-not-found blob error rather than recording false deaths', async () => {
+    it('fails the walk when a version cannot be found rather than recording false deaths', async () => {
       scriptSurvivalHistory();
       provider.fileAtRefResult = (path, ref) =>
         ref === 'c2'
-          ? Promise.reject(new RepoProviderError('network down', 'network'))
+          ? Promise.reject(new RepoProviderError('not there', 'not-found'))
           : Promise.resolve({ kind: 'text', path, sha: ref, size: 6, text: 'L1\nL2\nL3\n' });
       await store.loadRepo(slug);
 
       await store.computeSurvival();
 
       expect(store.survival()?.status).toBe('error');
-    });
-
-    it('counts a copied file as new births, leaving the source intact', async () => {
-      const mk = (sha: string, authorName: string, authoredAt: string): CommitInfo => ({
-        sha,
-        message: sha,
-        summary: sha,
-        authorName,
-        authorEmail: null,
-        authoredAt,
-        htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-        parentShas: sha === 'c1' ? [] : ['c1'],
-      });
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mk('c2', 'Bob', '2024-06-01T00:00:00Z'),
-          mk('c1', 'Ada', '2024-01-01T00:00:00Z'),
-        ]);
-      // c1 Ada adds a.txt; c2 Bob copies it to b.txt (a.txt untouched).
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [{ path: 'a.txt', status: 'added' }]
-            : [{ path: 'b.txt', status: 'copied', previousPath: 'a.txt' }],
-        );
-      provider.fileAtRefResult = (path) =>
-        Promise.resolve({ kind: 'text', path, sha: `blob-${path}`, size: 6, text: 'L1\nL2\n' });
-      await store.loadRepo(slug);
-
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      expect(report.curve.deaths).toBe(0); // a copy kills nothing
-      expect(report.aliveLines).toBe(4); // a.txt (Ada) + b.txt (Bob), 2 lines each
-      // The copy's lines are Bob's new births, not inherited from Ada.
-      expect(report.authors).toEqual([
-        { id: 'ada', name: 'Ada', lines: 2, share: 0.5 },
-        { id: 'bob', name: 'Bob', lines: 2, share: 0.5 },
-      ]);
-    });
-
-    it('resolves omitted parents to build the first-parent chain (Azure-style lists)', async () => {
-      const mk = (
-        sha: string,
-        authorName: string,
-        authoredAt: string,
-        parents: string[],
-      ): CommitInfo => ({
-        sha,
-        message: sha,
-        summary: sha,
-        authorName,
-        authorEmail: null,
-        authoredAt,
-        htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-        parentShas: parents,
-      });
-      // The list omits parents (like Azure DevOps); getCommit fills them in.
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mk('c3', 'Ada', '2025-01-01T00:00:00Z', []),
-          mk('c2', 'Bob', '2024-06-01T00:00:00Z', []),
-          mk('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      provider.commitResult = (sha) =>
-        Promise.resolve(
-          sha === 'c3'
-            ? mk('c3', 'Ada', '2025-01-01T00:00:00Z', ['c2'])
-            : sha === 'c2'
-              ? mk('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1'])
-              : mk('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        );
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve([{ path: 'a.txt', status: sha === 'c1' ? 'added' : 'modified' }]);
-      const text: Record<string, string> = {
-        c1: 'L1\nL2\nL3\n',
-        c2: 'L1\nL2x\nL3\nL4\n',
-        c3: 'L1\nL2x\nL3\n',
-      };
-      provider.fileAtRefResult = (path, ref) =>
-        Promise.resolve({
-          kind: 'text',
-          path,
-          sha: `blob-${ref}`,
-          size: text[ref].length,
-          text: text[ref],
-        });
-      await store.loadRepo(slug);
-
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // Same outcome as the parents-present case — proof the chain was rebuilt.
-      expect(report.aliveLines).toBe(3);
-      expect(report.curve.deaths).toBe(2);
-      expect(provider.getCommitCalls).toContain('c3'); // parents were resolved on demand
     });
 
     it('clamps backdated commits so a death is never recorded before its birth', async () => {
@@ -5558,102 +5462,6 @@ describe('RepoStore', () => {
       expect(report.trackedLines).toBe(2); // observed, censored — not silently dropped
       expect(report.curve.censored).toBe(2);
       expect(report.aliveLines).toBe(0); // can't confirm them in the current tree
-    });
-
-    it('rebuilds content from inline patches without fetching any blobs', async () => {
-      const mk = (
-        sha: string,
-        authorName: string,
-        authoredAt: string,
-        parents: string[],
-      ): CommitInfo => ({
-        sha,
-        message: sha,
-        summary: sha,
-        authorName,
-        authorEmail: null,
-        authoredAt,
-        htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-        parentShas: parents,
-      });
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mk('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
-          mk('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      // c1 (Ada) adds a.txt with two lines; c2 (Bob) edits the second — both
-      // carry GitHub-style inline patches, so the walk needs no blob fetch.
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [
-                {
-                  path: 'a.txt',
-                  status: 'added',
-                  additions: 2,
-                  deletions: 0,
-                  patch: '@@ -0,0 +1,2 @@\n+L1\n+L2',
-                },
-              ]
-            : [
-                {
-                  path: 'a.txt',
-                  status: 'modified',
-                  additions: 1,
-                  deletions: 1,
-                  patch: '@@ -1,2 +1,2 @@\n L1\n-L2\n+L2x',
-                },
-              ],
-        );
-
-      await store.loadRepo(slug);
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      expect(report.aliveLines).toBe(2); // L1 (Ada) + L2x (Bob)
-      expect(report.curve.deaths).toBe(1); // L2 (Ada) was replaced
-      expect(report.authors).toEqual([
-        { id: 'ada', name: 'Ada', lines: 1, share: 0.5 },
-        { id: 'bob', name: 'Bob', lines: 1, share: 0.5 },
-      ]);
-      // The whole history was reconstructed from the patches — zero blob fetches.
-      expect(provider.fileAtRefCalls).toEqual([]);
-    });
-
-    it('falls back to the blob when a patch is truncated (stats do not match)', async () => {
-      const mk = (sha: string, authoredAt: string, parents: string[]): CommitInfo => ({
-        sha,
-        message: sha,
-        summary: sha,
-        authorName: 'Ada',
-        authorEmail: null,
-        authoredAt,
-        htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-        parentShas: parents,
-      });
-      provider.listCommitsResult = () => Promise.resolve([mk('c1', '2024-01-01T00:00:00Z', [])]);
-      // The header says 3 additions but the patch only carries 2 — a diff
-      // truncated between hunks; the walk must not trust it.
-      provider.commitFilesResult = () =>
-        Promise.resolve([
-          {
-            path: 'a.txt',
-            status: 'added',
-            additions: 3,
-            deletions: 0,
-            patch: '@@ -0,0 +1,2 @@\n+L1\n+L2',
-          },
-        ]);
-      provider.fileAtRefResult = (path) =>
-        Promise.resolve({ kind: 'text', path, sha: 'a1', size: 9, text: 'L1\nL2\nL3\n' });
-
-      await store.loadRepo(slug);
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // It fetched the real blob and got all three lines, not the truncated two.
-      expect(provider.fileAtRefCalls).toEqual([{ path: 'a.txt', ref: 'c1' }]);
-      expect(report.aliveLines).toBe(3);
     });
 
     it('detects a rename by matching content when the provider gives no previousPath', async () => {
@@ -5810,42 +5618,6 @@ describe('RepoStore', () => {
       expect(provider.fileAtRefCalls.map((c) => c.path)).not.toContain('package-lock.json');
     });
 
-    it('records a pure copy as new lines, not an empty file', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mkCommit('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
-          mkCommit('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      // c1 (Ada) adds a.txt; c2 (Bob) copies it to b.txt with no content change.
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [{ path: 'a.txt', status: 'added' }]
-            : [
-                {
-                  path: 'b.txt',
-                  status: 'copied',
-                  previousPath: 'a.txt',
-                  additions: 0,
-                  deletions: 0,
-                },
-              ],
-        );
-      serveBlobs({ 'a.txt@c1': 'L1\nL2\n', 'b.txt@c2': 'L1\nL2\n' });
-      await store.loadRepo(slug);
-
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // a.txt (Ada) stays; the copy's lines are new births under Bob — not empty.
-      expect(report.curve.deaths).toBe(0);
-      expect(report.aliveLines).toBe(4);
-      expect(report.authors).toEqual([
-        { id: 'ada', name: 'Ada', lines: 2, share: 0.5 },
-        { id: 'bob', name: 'Bob', lines: 2, share: 0.5 },
-      ]);
-    });
-
     it('preserves every rename when identical files are mass-moved', async () => {
       provider.listCommitsResult = () =>
         Promise.resolve([
@@ -5938,7 +5710,7 @@ describe('RepoStore', () => {
               ? [{ path: 'a.txt', status: 'added' }]
               : [
                   { path: 'a.txt', status: 'removed' },
-                  { path: 'b.txt', status: 'modified', additions: 0, deletions: 0 },
+                  { path: 'b.txt', status: 'modified' },
                 ],
         );
       serveBlobs({ 'b.txt@c1': 'L1\nL2\n', 'a.txt@c2': 'L1\nL2\n', 'b.txt@c3': 'L1\nL2\n' });

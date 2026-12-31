@@ -50,7 +50,6 @@ import {
   selectOwnershipFiles,
   summarizeOwnership,
 } from '../util/ownership';
-import { applyPatch, parsePatch, patchStatsMatch } from '../util/patch';
 import { plural } from '../util/plural';
 import { prefetched } from '../util/prefetch';
 import { findBlockOrigin, fuzzyLineSimilarity } from '../util/similarity';
@@ -128,7 +127,7 @@ const EMPTY_AGGREGATE: AggregateResult = aggregateInsights({
   history: EMPTY_HISTORY,
   sizes: new Map(),
 });
-/** Commit file-lists kept in flight at once during the survival walk (overlaps the requests). */
+/** Commits whose changed files the survival walk reads ahead. */
 const SURVIVAL_PREFETCH = 12;
 /** Minimum gap between two steps the survival walk shows. */
 const SURVIVAL_PUBLISH_MS = 600;
@@ -2694,13 +2693,15 @@ export class RepoStore {
   /**
    * Code survival & age cohorts ("Git of Theseus"): walks the **whole** history
    * forward, keeping a cohort tag per live line of every file. Each commit's
-   * changed files are re-fetched and diffed against the running snapshot — added
+   * changed files are read and diffed against the running snapshot — added
    * lines are born, removed lines die (recording their lifetime), survivors at
    * the tip are right-censored — and the lifetimes folded into the cohort stack,
-   * the authorship share and a Kaplan–Meier survival curve. One content request
-   * per changed file per commit, so it is heavy on hosted providers (add a token)
-   * and cheap on local repositories. Streams as it goes; cancelled by navigation
-   * or a superseding run.
+   * the authorship share and a Kaplan–Meier survival curve. Streams as it goes;
+   * cancelled by navigation or a superseding run.
+   *
+   * It reads every version of every file, so only local folders offer it, and it
+   * relies on their reader: a commit names all of its parents, and a file is
+   * `added`, `modified`, `renamed` or `removed`.
    */
   async computeSurvival(): Promise<void> {
     const slug = this._slug();
@@ -2787,34 +2788,20 @@ export class RepoStore {
 
       // Walk the **first-parent chain** (a clean linear sequence of tree states),
       // so side-branch commits fold into the merge that brings them to the
-      // mainline instead of being applied to the snapshot out of order. Some
-      // providers omit parents in their commit lists (e.g. Azure DevOps); resolve
-      // them on demand so the chain stays real rather than collapsing to a guess.
+      // mainline instead of being applied to the snapshot out of order.
       const bySha = new Map(commits.map((commit) => [commit.sha, commit]));
       const chain: CommitInfo[] = [];
-      const seen = new Set<string>();
       let cursor: CommitInfo | undefined = commits[0]; // newest reachable = the tip
-      while (cursor && !seen.has(cursor.sha)) {
-        seen.add(cursor.sha);
+      while (cursor) {
         chain.push(cursor);
-        let parents: readonly string[] = cursor.parentShas;
-        if (parents.length === 0) {
-          parents = (await this.resolveCommit(slug, cursor.sha)).parentShas;
-          if (!live()) return;
-        }
-        const parent: string | undefined = parents[0];
-        cursor = parent ? bySha.get(parent) : undefined;
+        cursor = bySha.get(cursor.parentShas[0]);
       }
       const walk = chain.reverse(); // oldest → newest along the mainline
       total = walk.length;
       const tipTime = Date.parse(commits[0].authoredAt);
       if (!Number.isNaN(tipTime)) now = tipTime;
 
-      // 2. Forward walk. The per-commit changed-file lists (carrying GitHub's
-      // inline patches) are prefetched with bounded concurrency so the requests
-      // overlap instead of running one at a time, and each file's new content is
-      // rebuilt from its patch — so the common path makes no per-file blob
-      // request at all (one request per commit instead of one per changed file).
+      // 2. Forward walk. The changed files of the next few commits are read ahead.
       const fileLists: (Promise<readonly CommitFileChange[]> | undefined)[] = new Array(
         walk.length,
       );
@@ -2833,12 +2820,12 @@ export class RepoStore {
       let nextReport = 0;
       for (let index = 0; index < walk.length; index++) {
         const commit = walk[index];
-        // A provider failure (rate limit, network) must surface as an error, not
-        // be swallowed into an empty change set that silently corrupts the report.
+        // A failure (say, the folder was moved) must surface as an error, not be
+        // swallowed into an empty change set that silently corrupts the report.
         const changes = await fileLists[index]!;
         fileLists[index] = undefined; // release the buffered result
         if (!live()) return;
-        prefetch(index + 1 + SURVIVAL_PREFETCH); // keep the request window full
+        prefetch(index + 1 + SURVIVAL_PREFETCH);
 
         const authored = Date.parse(commit.authoredAt);
         // Clamp commit times to be monotonically non-decreasing along the chain,
@@ -2852,8 +2839,7 @@ export class RepoStore {
         const tag: Tag = { bornAt: commitTime, author: commit };
 
         // Resolve each change against the **pre-commit** snapshot (we don't mutate
-        // `files` until the whole commit is computed). New content comes from the
-        // inline patch when present, else a blob fetch.
+        // `files` until the whole commit is computed).
         // A tracked file can leave the analyzed set *without dying* — when it is
         // renamed into a generated/ignored path (e.g. `git mv src/app.ts
         // dist/app.js`). Those lines are **censored** (observed alive until now,
@@ -2892,59 +2878,44 @@ export class RepoStore {
           if (isGeneratedFile(change.path)) {
             // A tracked file renamed straight into an ignored path: censor its
             // lines and vacate the old path rather than record false deaths.
-            // Normally this is one rename (previousPath set); where the provider
+            // Normally this is one rename (previousPath set); where the reader
             // did not spot it, it is this ignored add plus a separate removal we
             // reconcile by content below. Plain generated adds/edits never enter
             // the lifetimes at all.
-            const src =
-              change.previousPath && change.previousPath !== change.path
-                ? change.previousPath
-                : null;
+            const src = renamedFrom(change);
             const tracked = src ? files.get(src) : undefined;
             if (tracked) censorIntoIgnored(tracked.tags, src!);
-            else if (!change.previousPath && /^add|copy/i.test(change.status))
-              ignoredAdds.push(change);
+            else if (change.status === 'added') ignoredAdds.push(change);
             continue;
           }
-          // Only a **rename** carries the source's tracked snapshot; a **copy** or
-          // a freshly **added** file starts from empty.
-          const isCopy = /copy|copied/i.test(change.status);
-          const movedFrom =
-            !isCopy && change.previousPath && change.previousPath !== change.path
-              ? change.previousPath
-              : null;
-          const isAdd = !change.previousPath && /^add/i.test(change.status);
-          const previous = isAdd ? undefined : files.get(movedFrom ?? change.path);
+          // Only a **rename** carries the source's tracked snapshot; a freshly
+          // **added** file starts from empty.
+          const movedFrom = renamedFrom(change);
+          const previous =
+            change.status === 'added' ? undefined : files.get(movedFrom ?? change.path);
           const oldLines = previous?.lines ?? [];
           const oldTags = previous?.tags ?? [];
-          const newLines = await this.resolveNewLines(change, oldLines, commit.sha);
+          const newLines = isRemoval(change)
+            ? []
+            : await this.linesAt(slug, change.path, commit.sha);
           if (!live()) return;
           resolved.push({ change, movedFrom, oldLines, oldTags, newLines, skip: false });
         }
 
-        // Detect renames the provider didn't flag with a `previousPath`: a file
-        // moved over an existing one, or a commit that moves too many files for
-        // the local provider to compare them all. Pairing carries the lines'
-        // age/author across the move instead of recording deaths and rebirths
-        // (which would reset code age on the repos we advertise as the cheap path).
+        // Detect renames the reader didn't flag with a `previousPath`: a file
+        // moved over an existing one, or a commit that moves too many files to
+        // compare them all. Pairing carries the lines' age/author across the move
+        // instead of recording deaths and rebirths.
         type Resolved = (typeof resolved)[number];
         const isRemovedSource = (r: Resolved): boolean =>
-          !r.movedFrom &&
-          r.oldLines.length > 0 &&
-          r.newLines !== null &&
-          r.newLines.length === 0 &&
-          /remov|delet/i.test(r.change.status);
-        // A rename target the provider didn't flag: a freshly **added** file, or a
+          isRemoval(r.change) && r.oldLines.length > 0;
+        // A rename target the reader didn't flag: a freshly **added** file, or a
         // **modified** file that a `git mv -f old existing` overwrote with the
         // source's content (its own pre-commit lines are then retired).
         const isAddedTarget = (r: Resolved): boolean =>
-          !r.change.previousPath &&
-          /^add/i.test(r.change.status) &&
-          r.newLines !== null &&
-          r.newLines.length > 0;
+          r.change.status === 'added' && r.newLines !== null && r.newLines.length > 0;
         const isOverwriteTarget = (r: Resolved): boolean =>
-          !r.change.previousPath &&
-          /modif|chang/i.test(r.change.status) &&
+          r.change.status === 'modified' &&
           r.newLines !== null &&
           r.newLines.length > 0 &&
           // The content must really have changed. A mode-only / no-op "modified"
@@ -2988,7 +2959,7 @@ export class RepoStore {
               else byContent.set(key, [r]);
             }
             for (const add of ignoredAdds) {
-              const lines = await this.resolveNewLines(add, [], commit.sha);
+              const lines = await this.linesAt(slug, add.path, commit.sha);
               if (!live()) return;
               if (lines === null || lines.length === 0) continue;
               const source = byContent.get(lines.join('\n'))?.shift();
@@ -3143,58 +3114,18 @@ export class RepoStore {
   }
 
   /**
-   * A changed file's lines just after a commit, for the survival walk — derived
-   * **without a network request** whenever possible:
-   *
-   * - a removal → `[]`; a no-content-change (pure rename / mode edit) → the old
-   *   lines unchanged;
-   * - otherwise the provider's inline `patch` is applied to `oldLines` (the fast
-   *   path: GitHub ships the diff with the commit, so no blob is fetched) — but
-   *   only when its hunks apply cleanly **and** the added/removed line totals
-   *   match the provider's per-file stats, so a patch truncated between hunks
-   *   (a valid prefix of a larger diff) can't be mistaken for the whole thing;
-   * - failing that it falls back to {@link survivalNewLines} (a blob fetch).
-   *   `null` means a binary / oversized blob that can't be followed.
+   * The lines of a file at a commit, `null` when it is binary or too large to be
+   * read. Goes past the cache of the file view, which all the versions of a whole
+   * history would flood. Any failure ends the walk: a file taken for missing would
+   * count its lines as deleted.
    */
-  private async resolveNewLines(
-    change: CommitFileChange,
-    oldLines: readonly string[],
+  private async linesAt(
+    slug: RepoSlug,
+    path: string,
     sha: string,
   ): Promise<readonly string[] | null> {
-    if (/remov|delet/i.test(change.status)) return [];
-    // "No content change" carries the old lines — but a **copy** has no tracked
-    // old side (its `oldLines` is the empty target), so it must still fetch the
-    // copied content to record those lines as new births.
-    const isCopy = /copy|copied/i.test(change.status);
-    if (!isCopy && change.additions === 0 && change.deletions === 0) return oldLines;
-    if (change.patch !== undefined) {
-      const hunks = parsePatch(change.patch);
-      const applied = applyPatch(oldLines, hunks);
-      if (applied && patchStatsMatch(hunks, change)) return applied; // whole diff, in hand
-    }
-    return this.survivalNewLines(change, sha);
-  }
-
-  /**
-   * The text lines of a changed file just after a commit, fetched from the blob:
-   * `[]` when the file was removed (or is genuinely absent at that commit), or
-   * `null` when it is binary / too large and should stop being tracked. Fetches
-   * the blob directly (bypassing the UI file cache) so a full-history walk does
-   * not flood it. **Only** an expected `not-found` maps to empty — any other
-   * provider failure (rate limit, network) is re-thrown so the walk fails loudly
-   * instead of recording the file's lines as falsely deleted.
-   */
-  private async survivalNewLines(change: CommitFileChange, sha: string): Promise<string[] | null> {
-    if (/remov|delet/i.test(change.status)) return [];
-    const slug = this._slug();
-    if (!slug) return null;
-    try {
-      const file = await this.registry.byId(slug.provider).getFileAtRef(slug, change.path, sha);
-      return file.kind === 'text' ? splitLines(file.text) : null; // null = binary / too large
-    } catch (error) {
-      if (toRepoProviderError(error).kind === 'not-found') return []; // expected absence
-      throw error; // rate limit / network / unknown → surface, don't corrupt the report
-    }
+    const file = await this.registry.byId(slug.provider).getFileAtRef(slug, path, sha);
+    return file.kind === 'text' ? splitLines(file.text) : null;
   }
 
   /** Changed files of a commit (with line stats), cached per sha for all who need them. */
