@@ -100,6 +100,24 @@ describe('findRenames', () => {
     expect([...renames]).toEqual([['lib/index.ts', 'src/index.ts']]);
   });
 
+  it('decides a draw by the file name', async () => {
+    const renames = await findRenames(
+      files({ 'docs/copied.md': 'before', 'docs/guide.md': 'before' }),
+      files({ 'manual/guide.md': 'after' }),
+      from({ before: text(10), after: text(10, 4) }),
+    );
+    expect([...renames]).toEqual([['manual/guide.md', 'docs/guide.md']]);
+  });
+
+  it('goes by the content alone where several files had the name', async () => {
+    const renames = await findRenames(
+      files({ 'a/index.ts': 'worse', 'b/index.ts': 'worst', 'b/start.ts': 'best' }),
+      files({ 'c/index.ts': 'after' }),
+      from({ after: text(10), best: text(10, 1), worse: text(10, 2), worst: text(10, 3) }),
+    );
+    expect([...renames]).toEqual([['c/index.ts', 'b/start.ts']]);
+  });
+
   it('follows a large move file by file without comparing everything', async () => {
     const names = Array.from({ length: 300 }, (_, i) => `file${i}.ts`);
     const removed = names.map((name, i) => ({ path: `src/${name}`, oid: `old${i}` }));
@@ -119,6 +137,14 @@ describe('findRenames', () => {
     const read = vi.fn(from());
     expect((await findRenames(removed, added, read)).size).toBe(0);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('compares a single file with many more', async () => {
+    const removed = Array.from({ length: 500 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
+    const renames = await findRenames(removed, files({ 'b.ts': 'after' }), (oid) =>
+      Promise.resolve(oid === 'old321' ? text(10) : oid === 'after' ? text(10, 2) : oid),
+    );
+    expect([...renames]).toEqual([['b.ts', 'a321.js']]);
   });
 
   it('does not even pair up the files of a mass change', async () => {
