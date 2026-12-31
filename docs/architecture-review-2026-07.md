@@ -23,7 +23,7 @@ The problems concentrate in four systemic patterns rather than in any single bad
    template). Every new feature has been bolted onto them as another signal cluster +
    run counter + walk method. The seams for decomposition are already visible.
 2. **Recompute-from-scratch streaming.** Every streamed progress update recomputes
-   derived state over the *whole* window so far: `aggregateInsights` re-runs
+   derived state over the _whole_ window so far: `aggregateInsights` re-runs
    co-change/hotspots/team/knowledge/forecast over all collected commits per pump;
    `summarizeSurvival` re-copies and re-sorts every line lifetime on the main thread
    every 600 ms; the UI layer re-clusters, re-lays-out and re-formats per publish.
@@ -77,7 +77,7 @@ and all four have mechanical, testable fixes.
 - **`historyFor` wrote caches without a staleness guard** (`repo-store.ts:1233`).
   Every other async flow checks `seq !== this.loadSeq` before writing;
   `historyFor` didn't — a stale response from an abandoned navigation could file the
-  *old repo's* history under a bare path key (`README.md`, `package.json`) that the
+  _old repo's_ history under a bare path key (`README.md`, `package.json`) that the
   new repo then serves as its own, with wrong blame and hotspot badges downstream.
   **Fixed in this change** (guard added; `lastTouch` hardened too).
 - **Copy-on-write Map signals make walks quadratic** (`repo-store.ts:2829–2902`).
@@ -181,7 +181,7 @@ and all four have mechanical, testable fixes.
   from one shared `scrollTop`.
 - **The focus effect hijacked the active tab on every streamed publish**
   (`insights-view.ts:3038`): `effect(() => { if (this.focus()) this.tab.set('coupling') })`
-  reacted to state *identity*, which is replaced every few commits during a focus
+  reacted to state _identity_, which is replaced every few commits during a focus
   walk — the user was snapped back to Coupling for the walk's whole duration.
   **Fixed in this change** (keyed on the focused file, not the state object).
 - **The Timing slider re-ran a 300-iteration O(n²) force simulation per input event**
@@ -248,7 +248,7 @@ and all four have mechanical, testable fixes.
 - **`movedLinePairs` is O(addRuns × removeRuns × runLength)**
   (`line-range.ts:208–226`) and receives its own worst case from the diff
   `SIZE_GUARD` degrade path (one giant remove run vs one giant add run). Runs per
-  step of blame, trace *and* survival. **Fix:** index removed lines by first-line
+  step of blame, trace _and_ survival. **Fix:** index removed lines by first-line
   text (`Map<text, positions[]>`) and only probe offsets where the add run's first
   line occurs; add a total-probe budget as a backstop.
 - **`findBlockOrigin` allocates a block×file direction matrix with no cap on file
@@ -287,7 +287,7 @@ and all four have mechanical, testable fixes.
 The obvious optimization — intern lines to integers so the Myers inner loop compares
 ints instead of strings — was implemented and benchmarked, then **rejected on the
 data**: on the common blame-walk shape (8k lines, ~10% scattered edits, distinct
-string objects on both sides) it was ~70% *slower* (1.4 → 2.4 ms/diff) because the
+string objects on both sides) it was ~70% _slower_ (1.4 → 2.4 ms/diff) because the
 fixed interning pass dominates when D is small and V8's string-equality fast paths
 are good; only the rare large-rewrite shape won (164 → 106 ms). Do not re-attempt
 without a workload where large-D diffs dominate. The right diff-layer improvements
@@ -388,21 +388,21 @@ allocations), and the `movedLinePairs` indexing above.
 Measured or provably output-identical fixes, all verified against the full suite
 (829 tests) and a production build:
 
-| Fix | Impact |
-| --- | --- |
-| `forceLayout` on flat typed arrays (`force-layout.ts`) | 15–18× measured (18→1.2 ms at n=40, 121→6.4 ms at n=100, 451→26 ms at n=200); Timing slider now drags smoothly |
-| isomorphic-git `cache` per fs (`local-provider.ts`, all read calls) | Order-of-magnitude on packed local repos: blame/trace/Age no longer re-parse the pack index per commit |
-| Cluster once, filter by size band (`insights-view.ts`) | Cluster-size slider stops running union-find over the full pair list per drag tick |
-| Focus effect keyed on file, not state identity (`insights-view.ts`) | Tab no longer snaps back to Coupling every 5 commits during a focus walk |
+| Fix                                                                           | Impact                                                                                                                      |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `forceLayout` on flat typed arrays (`force-layout.ts`)                        | 15–18× measured (18→1.2 ms at n=40, 121→6.4 ms at n=100, 451→26 ms at n=200); Timing slider now drags smoothly              |
+| isomorphic-git `cache` per fs (`local-provider.ts`, all read calls)           | Order-of-magnitude on packed local repos: blame/trace/Age no longer re-parse the pack index per commit                      |
+| Cluster once, filter by size band (`insights-view.ts`)                        | Cluster-size slider stops running union-find over the full pair list per drag tick                                          |
+| Focus effect keyed on file, not state identity (`insights-view.ts`)           | Tab no longer snaps back to Coupling every 5 commits during a focus walk                                                    |
 | Generated-file filter moved to collect time + memoized (`repo-store.ts` walk) | Removes the ~30-regex battery × whole window per pump; snapshot becomes O(1); also removes the `excludedCount` side-channel |
-| Survival rename size-ratio prefilter + hoisted joins (`repo-store.ts`) | Refactor commits stop paying full Myers diffs for size-incompatible pairs (output-identical) |
-| Macrotask yield every 16 steps in blame + trace walks (`repo-store.ts`) | Fully-cached walks paint their streamed progress instead of freezing the tab |
-| `busFactorBoard` single pass (`bus-factor.ts`) | O(authors×files) with per-pair allocations → one pass over files |
-| Per-file one-time sort in `computeTeamGraph` (`team-graph.ts`) | k-collaborator hot files: k sorts → 1 per author |
-| `WALK_PAGE_SIZE = 100` for co-change + survival walks (`repo-store.ts`) | 3.3× fewer history round trips and rate-limit spend on full walks |
-| GitLab `getCommitFiles` pagination (`gitlab-provider.ts`) | Commits with >20 files no longer silently truncated (data correctness for all Insights) |
-| `historyFor`/`lastTouch` staleness guards (`repo-store.ts`) | Cross-repo history cache poisoning race closed |
-| `Intl.RelativeTimeFormat` singleton (`relative-time.ts`) | Removes a µs-scale ctor per visible row across five components |
+| Survival rename size-ratio prefilter + hoisted joins (`repo-store.ts`)        | Refactor commits stop paying full Myers diffs for size-incompatible pairs (output-identical)                                |
+| Macrotask yield every 16 steps in blame + trace walks (`repo-store.ts`)       | Fully-cached walks paint their streamed progress instead of freezing the tab                                                |
+| `busFactorBoard` single pass (`bus-factor.ts`)                                | O(authors×files) with per-pair allocations → one pass over files                                                            |
+| Per-file one-time sort in `computeTeamGraph` (`team-graph.ts`)                | k-collaborator hot files: k sorts → 1 per author                                                                            |
+| `WALK_PAGE_SIZE = 100` for co-change + survival walks (`repo-store.ts`)       | 3.3× fewer history round trips and rate-limit spend on full walks                                                           |
+| GitLab `getCommitFiles` pagination (`gitlab-provider.ts`)                     | Commits with >20 files no longer silently truncated (data correctness for all Insights)                                     |
+| `historyFor`/`lastTouch` staleness guards (`repo-store.ts`)                   | Cross-repo history cache poisoning race closed                                                                              |
+| `Intl.RelativeTimeFormat` singleton (`relative-time.ts`)                      | Removes a µs-scale ctor per visible row across five components                                                              |
 
 ## Prioritized backlog
 

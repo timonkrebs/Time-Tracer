@@ -133,7 +133,7 @@ export function kaplanMeier(lifetimes: Iterable<LineLifetime>, now = Date.now())
   let atRisk = total;
   let halfLifeDays: number | null = null;
 
-  for (let i = 0; i < total; ) {
+  for (let i = 0; i < total;) {
     const age = observations[i].age;
     let died = 0;
     let left = 0;

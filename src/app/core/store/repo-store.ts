@@ -270,11 +270,7 @@ export interface RenameCandidate {
   /** 0..1 — how likely this is the same file under an earlier name. */
   readonly confidence: number;
   readonly reasons: readonly (
-    | 'github-rename'
-    | 'deleted-in-commit'
-    | 'identical-content'
-    | 'similar-content'
-    | 'heuristic'
+    'github-rename' | 'deleted-in-commit' | 'identical-content' | 'similar-content' | 'heuristic'
   )[];
 }
 
@@ -2561,7 +2557,7 @@ export class RepoStore {
       // before the rename, like `git log --follow`.
       let ref = this.ref() ?? undefined;
       let path = focus;
-      for (let page = 1; !complete && commits.length < cap; ) {
+      for (let page = 1; !complete && commits.length < cap;) {
         const options = { ref, path, perPage: WALK_PAGE_SIZE, page };
         const listed = await this.ask(slug, (provider) => provider.listCommits(slug, options));
         if (!live()) return;

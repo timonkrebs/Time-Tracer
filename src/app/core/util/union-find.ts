@@ -18,12 +18,12 @@ export class UnionFind {
   /** The representative of the set `key` belongs to (`key` itself when unknown). */
   find(key: string): string {
     let root = key;
-    for (let next = this.parent.get(root); next !== undefined && next !== root; ) {
+    for (let next = this.parent.get(root); next !== undefined && next !== root;) {
       root = next;
       next = this.parent.get(root);
     }
     // Point the whole path straight at the root, so later lookups are short.
-    for (let current = key; current !== root; ) {
+    for (let current = key; current !== root;) {
       const next = this.parent.get(current)!;
       this.parent.set(current, root);
       current = next;

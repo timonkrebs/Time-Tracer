@@ -65,13 +65,7 @@ import { SERIES_COLORS } from './series-colors';
 
 /** The Insights tabs; also the `?insights=` deep-link values. */
 export type InsightsTab =
-  | 'hotspots'
-  | 'coupling'
-  | 'team'
-  | 'knowledge'
-  | 'busfactor'
-  | 'wrapped'
-  | 'age';
+  'hotspots' | 'coupling' | 'team' | 'knowledge' | 'busfactor' | 'wrapped' | 'age';
 
 export const INSIGHTS_TABS: readonly InsightsTab[] = [
   'hotspots',

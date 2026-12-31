@@ -275,8 +275,7 @@ interface BlameWindow {
               <pre
                 class="sticky left-0 shrink-0 border-r border-zinc-800/80 bg-zinc-950 py-3 pr-3 pl-4 text-right text-zinc-600 select-none"
                 aria-hidden="true"
-                >{{ info.numbers }}</pre
-              >
+                >{{ info.numbers }}</pre>
               <pre class="py-3 pr-10 pl-4 text-zinc-200 [tab-size:4]">{{ info.text }}</pre>
             </div>
           </div>

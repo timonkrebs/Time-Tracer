@@ -3278,9 +3278,13 @@ describe('RepoStore', () => {
         Promise.resolve([{ path: 'src/old.ts', status: 'removed' }]);
       // More files of the traced one's type than the wider search compares.
       const others = Array.from({ length: 40 }, (_, i) => `docs/${i}.md`);
-      const all = ['README.md', 'src/old.ts', ...others].map(
-        (path): TreeEntry => ({ path, name: path, kind: 'file', sha: path, size: 2 }),
-      );
+      const all = ['README.md', 'src/old.ts', ...others].map((path): TreeEntry => ({
+        path,
+        name: path,
+        kind: 'file',
+        sha: path,
+        size: 2,
+      }));
       provider.treeResult = () => Promise.resolve({ entries: all, truncated: false });
       const fileAt = provider.fileAtRefResult;
       provider.fileAtRefResult = (path, ref) =>
