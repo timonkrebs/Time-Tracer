@@ -17,7 +17,7 @@ The complexity sits in three files, and they keep growing:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,124 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,125 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,209 lines |
 | `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,029 lines |
 
@@ -103,7 +103,7 @@ one of them. Most findings below come from four causes:
 
 - [ ] **M32 — Wrong authors on Azure DevOps where branches were merged** ⚠️ Azure lists commits without
       their parents (checked on a public project). Blame and traces therefore take the next commit in the list
-      for the version before (`needsParentWalk`, `repo-store.ts:4055`). If two branches have changed a file,
+      for the version before (`needsParentWalk`, `repo-store.ts:4056`). If two branches have changed a file,
       that can be the other branch's: in 34 of 90 random histories some lines went to the wrong commit,
       without a hint. Not new, and not checked on the real Azure, where no public project with merges was at
       hand. **Do:** ask for the parents of the listed commits, one request each, and name no commit where
@@ -150,7 +150,7 @@ one of them. Most findings below come from four causes:
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
 - [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1280`) and
-      `walkLineTrace` (`:3169`) follow lines through versions separately, each in two variants. Comes with C2.
+      `walkLineTrace` (`:3170`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done: `notice-bar.ts` shows every notice above a file. Left:
       the template of the blame cell exists three times, `formatBytes` twice with different output (1536
       bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
@@ -211,7 +211,8 @@ one of them. Most findings below come from four causes:
 - [ ] **N15 — Branch names with a slash in pasted links** ✅ Resolved correctly for GitHub only (read).
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
-      Taken over from the July reviews, not measured again.
+      Taken over from the July reviews, not measured again. An open local folder also keeps the packs that
+      `git gc` has replaced in memory until "Reload folder" (reproduced), which hardly matters.
 - [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
       so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`. An open
       repository must keep its token until it is loaded again or the host refuses one: otherwise a token that is
@@ -221,7 +222,7 @@ one of them. Most findings below come from four causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3653`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3654`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       In a shallow clone, older lines are credited to its oldest commit as in `git blame`, but not marked as
       there. In a clone without large files (`--filter=blob:limit`), the ownership of a folder stops at the
@@ -261,6 +262,10 @@ one of them. Most findings below come from four causes:
 - [ ] **N31 — Local folders without a network** ❓ They only open once one has been opened with a connection,
       because the code that reads them is loaded then. Loading it ahead costs every first visitor about 79 kB
       in the background (tried, one line). Worth it?
+- [ ] **N32 — File sizes after a short failure of the drive** ✅ If a local folder cannot be read for a moment
+      while it opens, some files stay without a size, and Hotspots takes them for empty until the folder is
+      loaded again (reproduced, `withSizes` in `local-provider.ts`). **Do:** when a file is not found, look
+      whether the folder still is, once for all that are missing at the same time (tried).
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
       shared since December.
 
@@ -344,6 +349,8 @@ No need to look at these again:
   opening, and `git gc` or a copy that was still running left one that could not be read. The app now takes the
   directories of git apart itself. The unit tests failed with Node 25 and newer, and the format check in a clone
   with the usual settings of Git for Windows.
+- Also faster on the way: in a shallow clone with 45 packs, "Scan all" takes 8 seconds instead of 18 for 400
+  files, because a commit that the clone was made without is looked for only once.
 
 **Before**
 
