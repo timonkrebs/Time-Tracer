@@ -67,6 +67,56 @@ describe('FileHistory', () => {
     expect(fixture.nativeElement.textContent).toContain('Ada');
   });
 
+  it('brings the viewed commit into view, moving nothing but the list', async () => {
+    const { nativeElement: panel } = fixture;
+    const list = () => panel.querySelector('.overflow-y-auto') as HTMLElement;
+    // Shows 100 pixels of entries of 50 each, the first of which is "Current version".
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+    rects.mockImplementation(function (this: Element) {
+      if (this === list()) return { top: 0, bottom: 100 } as DOMRect;
+      const place = [...list().querySelectorAll('button')].findIndex((entry) => entry === this);
+      const top = place * 50 - list().scrollTop;
+      return { top, bottom: top + 50 } as DOMRect;
+    });
+    const show = async (selected: string | null, length: number): Promise<void> => {
+      const entry = (_: unknown, i: number) => ({ ...commit, sha: `sha${i}` });
+      fixture.componentRef.setInput('commits', Array.from({ length }, entry));
+      fixture.componentRef.setInput('selectedSha', selected);
+      await fixture.whenStable();
+    };
+
+    await show('sha4', 3);
+    expect(list().scrollTop).toBe(0); // not listed yet
+    await show('sha4', 5);
+    expect(list().scrollTop).toBe(200);
+    list().scrollTop = 0;
+    await show('sha4', 9);
+    expect(list().scrollTop).toBe(0); // where the reader went to load them
+    await show('sha0', 9);
+    expect(list().scrollTop).toBe(0); // in sight as it is
+    await show('sha5', 9);
+    expect(list().scrollTop).toBe(250);
+    await show('sha1', 9);
+    expect(list().scrollTop).toBe(100);
+
+    fixture.componentRef.setInput('trace', trace); // in place of the commits
+    await show('sha7', 9);
+    expect(list().scrollTop).toBe(100);
+    fixture.componentRef.setInput('trace', null);
+    await fixture.whenStable();
+    expect(list().scrollTop).toBe(350);
+
+    await show(null, 9); // the current version
+    expect(list().scrollTop).toBe(0);
+    list().scrollTop = 300;
+    await show(null, 12);
+    expect(list().scrollTop).toBe(300); // where the reader went to load older ones
+    fixture.componentRef.setInput('path', 'b.md'); // the history of which is at hand, too
+    await fixture.whenStable();
+    expect(list().scrollTop).toBe(0);
+    rects.mockRestore();
+  });
+
   it('says when the search for the origin of lines has not seen all files', async () => {
     fixture.componentRef.setInput('trace', trace);
     const origins: HunkOriginState = {

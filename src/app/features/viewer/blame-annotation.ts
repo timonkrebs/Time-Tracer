@@ -13,6 +13,7 @@ const AGE_CLASSES = [
 
 /** One rendered blame gutter cell. */
 export interface AnnotationCell {
+  /** The introducing commit; null while it is not known, or lies further back. */
   readonly sha: string | null;
   /** Position of the line in the file as of the introducing commit. */
   readonly lineAtCommit: number;
@@ -25,6 +26,7 @@ export interface AnnotationCell {
   readonly pending: boolean;
 }
 
+/** Of a line whose commit is not known. */
 const EMPTY_CELL: AnnotationCell = {
   sha: null,
   lineAtCommit: 0,
@@ -50,8 +52,7 @@ export function buildAnnotationCells(
   blame: BlameState | null,
   count: number,
 ): readonly AnnotationCell[] {
-  const owners: readonly BlameOwner[] =
-    blame && (blame.status === 'computing' || blame.status === 'ready') ? blame.lines : [];
+  const owners: readonly BlameOwner[] = blame?.lines ?? [];
   const computing = blame?.status === 'computing';
 
   // Rank unique commit times so annotation colour reflects relative age, then
@@ -107,8 +108,8 @@ export function buildAnnotationCells(
       return {
         ...EMPTY_CELL,
         label: '· · ·',
-        title: 'Older than the loaded history pages — load more commits in the History panel.',
-        labelClass: blockStart ? 'text-zinc-700' : 'text-zinc-700 opacity-60',
+        title: 'Comes from a commit further back. Click to look for it.',
+        labelClass: 'text-zinc-500',
       };
     }
     const commit = owner.commit;

@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 
-import { FolderOwnershipState } from '../../core/store/repo-store';
+import { BlameState, FolderOwnershipState } from '../../core/store/repo-store';
 import { CSV_MIME, JSON_MIME, fileSlug, round, toCsv, toJson } from '../../core/util/data-export';
 import { downloadText } from '../../core/util/download';
 import { FileRisk, OwnershipSummary } from '../../core/util/ownership';
@@ -18,12 +18,12 @@ const MAX_AUTHORS = 8;
   template: `
     @if (summary().attributedLines === 0) {
       <p class="text-xs text-zinc-600">
-        @if (summary().pendingLines > 0) {
-          Annotating…
-        } @else if (summary().olderLines > 0) {
-          All lines predate the loaded history — load older commits to attribute them.
-        } @else {
+        @if (summary().olderLines > 0) {
+          All lines come from commits further back.
+        } @else if (summary().pendingLines === 0) {
           Nothing to attribute.
+        } @else if (!stopped()) {
+          Annotating…
         }
       </p>
     } @else {
@@ -75,11 +75,11 @@ const MAX_AUTHORS = 8;
         <p class="mt-2 text-[11px] text-zinc-600">
           {{ summary().attributedLines }} of {{ summary().totalLines }}
           {{ pluralNoun(summary().totalLines, 'line') }} attributed
-          @if (summary().pendingLines > 0) {
+          @if (summary().pendingLines > 0 && !stopped()) {
             · {{ summary().pendingLines }} still computing
           }
           @if (summary().olderLines > 0) {
-            · {{ summary().olderLines }} older than loaded history
+            · {{ summary().olderLines }} from commits further back
           }
         </p>
       }
@@ -88,6 +88,8 @@ const MAX_AUTHORS = 8;
 })
 export class OwnershipSummaryView {
   readonly summary = input.required<OwnershipSummary>();
+  /** Whether the lines without an author stay without one. */
+  readonly stopped = input(false);
 
   protected readonly plural = plural;
   protected readonly pluralNoun = pluralNoun;
@@ -160,11 +162,37 @@ export class OwnershipSummaryView {
           <p class="mt-0.5 mb-2 truncate font-mono text-xs text-zinc-400" [title]="path()">
             {{ baseName() }}
           </p>
-          @if (blameNotice(); as notice) {
-            <p class="mb-2 text-xs text-zinc-600">{{ notice }}</p>
+          @if (blame()?.message; as notice) {
+            <p
+              [attr.role]="blameFailed() ? 'alert' : null"
+              class="mb-2 text-xs"
+              [class]="blameFailed() ? 'text-rose-400' : 'text-zinc-600'"
+            >
+              {{ notice }}
+            </p>
+            @if (blameFailed()) {
+              <button
+                type="button"
+                class="mb-2 rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
+                (click)="retryFile.emit()"
+              >
+                Try again
+              </button>
+            }
           }
           @if (fileSummary(); as s) {
-            <app-ownership-summary [summary]="s" />
+            <app-ownership-summary [summary]="s" [stopped]="blame()?.status !== 'computing'" />
+            @if (blame()?.truncated) {
+              @let looking = blame()?.status === 'computing';
+              <button
+                type="button"
+                class="mt-2 rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500 aria-disabled:opacity-60"
+                [attr.aria-disabled]="looking || null"
+                (click)="looking || blameOlder.emit()"
+              >
+                {{ looking ? 'Looking further back…' : 'Look further back' }}
+              </button>
+            }
             @if (fileRisk(); as r) {
               @if (r.attributedLines > 0) {
                 <p class="mt-2 text-[11px] leading-4 text-zinc-500">
@@ -181,7 +209,7 @@ export class OwnershipSummaryView {
             }
             <!-- Export waits for the blame to finish: a mid-computation
                  breakdown misattributes the lines still pending. -->
-            @if (s.authors.length && s.pendingLines === 0) {
+            @if (s.authors.length && (s.pendingLines === 0 || blame()?.status === 'ready')) {
               <div class="mt-2 flex items-center gap-1.5 text-[10px] text-zinc-600">
                 <span>Export</span>
                 <button
@@ -202,7 +230,7 @@ export class OwnershipSummaryView {
                 </button>
               </div>
             }
-          } @else if (!blameNotice()) {
+          } @else if (!blame()?.message) {
             <p class="text-xs text-zinc-600">Annotating this file…</p>
           }
         </section>
@@ -270,7 +298,7 @@ export class OwnershipSummaryView {
               </button>
             </div>
             @if (folderTab() === 'authors') {
-              <app-ownership-summary [summary]="fo.summary" />
+              <app-ownership-summary [summary]="fo.summary" [stopped]="true" />
             } @else {
               <p class="mb-2 text-[11px] leading-4 text-zinc-500">
                 Files most at risk of knowledge loss — those whose code has gone stale (old,
@@ -414,8 +442,8 @@ export class OwnershipPanel {
   readonly fileSummary = input<OwnershipSummary | null>(null);
   /** Knowledge-loss risk of the selected file (orphaned lines), or null. */
   readonly fileRisk = input<FileRisk | null>(null);
-  /** Why no line of the file has an author, or not every line; null when nothing is wrong. */
-  readonly blameNotice = input<string | null>(null);
+  /** The blame of the selected file, for its state: the figures come with the summary. */
+  readonly blame = input<BlameState | null>(null);
   /** Parent folder of the selected file ('' for the repository root). */
   readonly folderPath = input<string>('');
   readonly folder = input<FolderOwnershipState | null>(null);
@@ -430,6 +458,10 @@ export class OwnershipPanel {
   readonly historicalView = input(false);
 
   readonly closed = output<void>();
+  /** The blame of the selected file has failed and should be tried again. */
+  readonly retryFile = output<void>();
+  /** The blame of the selected file should go on with the commits before those it has read. */
+  readonly blameOlder = output<void>();
   readonly scanFolder = output<void>();
   /** Request an uncapped scan of every file under the folder. */
   readonly scanAll = output<void>();
@@ -437,6 +469,8 @@ export class OwnershipPanel {
 
   protected readonly plural = plural;
   protected readonly pluralNoun = pluralNoun;
+
+  protected readonly blameFailed = computed(() => this.blame()?.status === 'error');
 
   /** Authors vs. Risk view of the scanned folder. */
   protected readonly folderTab = signal<'authors' | 'risk'>('authors');
@@ -537,10 +571,14 @@ function ownersToCsv(summary: OwnershipSummary): string {
     a.lastAuthoredAt,
     a.lastSha,
   ]);
-  // Lines predating the loaded history would otherwise silently vanish — the
-  // shares above cover only attributed lines, so name the remainder.
-  if (summary.olderLines > 0) {
-    rows.push(['(unattributed: older than loaded history)', summary.olderLines, '', '', '']);
+  // Lines without an author would otherwise silently vanish — the shares above
+  // cover only attributed lines, so name the remainder.
+  const remainder = [
+    ['from commits further back', summary.olderLines],
+    ['an older version is too large to be read', summary.pendingLines],
+  ] as const;
+  for (const [reason, lines] of remainder) {
+    if (lines > 0) rows.push([`(unattributed: ${reason})`, lines, '', '', '']);
   }
   return toCsv(['author', 'lines', 'share', 'lastAuthoredAt', 'lastSha'], rows);
 }
@@ -549,8 +587,10 @@ function ownersToCsv(summary: OwnershipSummary): string {
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
-    // Lines older than the loaded history pages — author shares exclude them.
+    // Author shares exclude lines from commits further back, and those whose author is
+    // hidden behind a version that is too large to be read.
     olderLines: summary.olderLines,
+    unreadableLines: summary.pendingLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,
     latest: summary.latest,

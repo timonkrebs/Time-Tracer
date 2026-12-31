@@ -153,27 +153,55 @@ describe('DiffView split scrolling', () => {
     expect(left.scrollLeft).toBe(200);
   });
 
+  it('opens the commit of an annotation, or goes further back for it on its side', async () => {
+    const clicks: unknown[] = [];
+    fixture.componentInstance.blameSelect.subscribe((target) => clicks.push(target));
+    fixture.componentInstance.blameOlder.subscribe((path) => clicks.push(path));
+    const blame = {
+      status: 'ready',
+      truncated: true,
+      lines: ['older', { commit: COMMIT, line: 7 }],
+    };
+    fixture.componentRef.setInput('state', { ...readyState(), basePath: 'before.ts' });
+    fixture.componentRef.setInput('leftBlame', blame);
+    fixture.componentRef.setInput('rightBlame', blame);
+    await fixture.whenStable();
+    for (const pane of panes(fixture)) {
+      for (const cell of pane.querySelectorAll<HTMLElement>('.blame-tooltip')) cell.click();
+    }
+
+    const commit = { sha: COMMIT.sha, line: 7 };
+    expect(clicks).toEqual(['before.ts', commit, 'f.ts', commit]);
+  });
+
   it('says why a side has no annotations', async () => {
     const blame = (message: string, status = 'error') => ({
       status,
       lines: [],
       truncated: false,
+      place: -1,
       processed: 0,
       message,
     });
-    const message = () => fixture.nativeElement.querySelector('[role="alert"]')?.textContent;
-    fixture.componentRef.setInput('leftBlame', blame('limit reached'));
-    await fixture.whenStable();
-    expect(message()).toContain('limit reached');
-
+    const alert = (): HTMLElement | null => fixture.nativeElement.querySelector('[role="alert"]');
+    let retried = 0;
+    fixture.componentInstance.retry.subscribe(() => retried++);
     fixture.componentRef.setInput('rightBlame', blame('not part of the history', 'unavailable'));
     await fixture.whenStable();
-    expect(message()).toContain('not part of the history');
-    fixture.componentRef.setInput('rightBlame', null);
+    expect(alert()?.textContent).toContain('not part of the history');
+    expect(alert()?.querySelector('button')).toBeNull();
+
+    // What can be tried again comes first.
+    fixture.componentRef.setInput('leftBlame', blame('limit reached'));
+    await fixture.whenStable();
+    expect(alert()?.textContent).toContain('limit reached');
+    alert()!.querySelector('button')!.click();
+    expect(retried).toBe(1);
 
     fixture.componentRef.setInput('leftBlame', null);
+    fixture.componentRef.setInput('rightBlame', null);
     await fixture.whenStable();
-    expect(fixture.nativeElement.textContent).not.toContain('limit reached');
+    expect(alert()).toBeNull();
   });
 
   it('keeps Trace on the After side, never the Before side', () => {

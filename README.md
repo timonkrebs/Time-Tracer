@@ -177,9 +177,10 @@ renames — see the feature list and roadmap below for what's done and what's ne
 
 - **Time travel**: pick any commit to see the file exactly as it was, with a banner showing where
   in time you are and a one-click way back to the tip. The ← Older / Newer → steppers are always
-  visible (only the dead direction is disabled) and work straight from the current version,
-  auto-loading more history when you walk past the loaded pages. Like `git log -- <path>`,
-  history currently stops at renames — continuing past them is a later milestone.
+  visible (only the dead direction is disabled) and work straight from the current version or from
+  any commit in a link (`at=`, in full or shortened), auto-loading more history when you walk past
+  the loaded pages. Like `git log -- <path>`, history currently stops at renames — continuing past
+  them is a later milestone.
 - **Changes view (default)**: picking a commit opens what that commit changed in the file — a
   unified diff against its first parent, computed client-side with a minimal Myers diff (dual
   line-number gutter, hunk headers, +added/−removed stats, root/merge commits handled). Switch to
@@ -191,9 +192,10 @@ renames — see the feature list and roadmap below for what's done and what's ne
   view** — the version _before_ the commit on the left, _after_ on the right, removes/adds
   aligned side by side, and **both sides carry their own blame gutters**. Attribution is computed
   client-side by walking the file's history with the minimal diff, streams in progressively, and
-  works at any historical version. Lines older than the loaded history pages are marked and
-  re-attributed as soon as more commits are loaded (the History panel's "Load older commits" or
-  "Load all").
+  works at any historical version. It goes back up to 30 commits of the file at first, because on a
+  host every version it reads is a request. Lines from further back are marked; **Look further
+  back**, a click on such a mark, or "Load older commits" and "Load all" in the History panel go on
+  from there.
 - **Recursive time travel, hunk by hunk**: clicking a blame annotation opens the introducing
   commit's diff _scrolled to that exact line_; every hunk in a diff offers **◂ Before** — jump to
   the parent version, annotated, at the hunk's old position. Blame → commit → before → blame

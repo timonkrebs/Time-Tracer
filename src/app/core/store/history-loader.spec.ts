@@ -102,14 +102,14 @@ describe('HistoryLoader', () => {
   it('asks for nothing beyond the end', async () => {
     await loader.load('b.ts');
     expect(await loader.loadMore('b.ts')).toMatchObject({ status: 'ready', hasMore: false });
-    expect(await loader.loadAll('b.ts', always)).toMatchObject({ hasMore: false });
+    expect(await loader.loadWhile('b.ts', always)).toMatchObject({ hasMore: false });
     expect(requests).toEqual(['b.ts#1']);
   });
 
   it('publishes everything that is left at once', async () => {
     await loader.load('a.ts');
     hold('a.ts#3');
-    const all = loader.loadAll('a.ts', always);
+    const all = loader.loadWhile('a.ts', always);
     await vi.waitFor(() => expect(requests).toContain('a.ts#3'));
     // The second page is there, but dependents recompute only once, at the end.
     expect(shas('a.ts')).toEqual(['a1', 'a2']);
@@ -127,7 +127,7 @@ describe('HistoryLoader', () => {
     await loader.load('a.ts');
     hold('a.ts#2');
     const page = loader.loadMore('a.ts');
-    const all = loader.loadAll('a.ts', always);
+    const all = loader.loadWhile('a.ts', always);
     release('a.ts#2');
 
     await Promise.all([page, all]);
@@ -135,11 +135,36 @@ describe('HistoryLoader', () => {
     expect(requests).toEqual(['a.ts#1', 'a.ts#2', 'a.ts#3']);
   });
 
+  it('goes on until the commit that is looked for is listed', async () => {
+    await loader.load('a.ts');
+    const asked: number[] = [];
+    const missing = (commits: readonly CommitInfo[]): boolean =>
+      asked.push(commits.length) > 0 && !commits.some(({ sha }) => sha === 'a4');
+
+    expect(await loader.loadWhile('a.ts', missing)).toMatchObject({
+      status: 'ready',
+      hasMore: true,
+    });
+    expect(shas('a.ts')).toEqual(['a1', 'a2', 'a3', 'a4']);
+    expect(asked).toEqual([4]); // all of them, not only the new ones
+  });
+
+  it.each(['first', 'last'])('goes on for whoever wants more, though they ask %s', async (when) => {
+    await loader.load('a.ts');
+    hold('a.ts#2');
+    const wanted = [always, (): boolean => false];
+    if (when === 'last') wanted.reverse();
+    const runs = wanted.map((goOn) => loader.loadWhile('a.ts', goOn));
+    release('a.ts#2');
+
+    for (const { commits } of await Promise.all(runs)) expect(commits).toHaveLength(5);
+  });
+
   it('stops loading all once that is no longer wanted, with what has arrived', async () => {
     await loader.load('a.ts');
     let wanted = true;
     hold('a.ts#2');
-    const all = loader.loadAll('a.ts', () => wanted);
+    const all = loader.loadWhile('a.ts', () => wanted);
     wanted = false; // as when another file is opened
     release('a.ts#2');
 
@@ -151,7 +176,7 @@ describe('HistoryLoader', () => {
   it('lists no commit twice when somebody pushes between two pages', async () => {
     await loader.load('a.ts');
     listing['a.ts'].unshift('a0'); // moves a2 on to the second page
-    await loader.loadAll('a.ts', always);
+    await loader.loadWhile('a.ts', always);
 
     expect(shas('a.ts')).toEqual(['a1', 'a2', 'a3', 'a4', 'a5']);
     expect(arrivals.at(-1)).toEqual(['a.ts', ['a3', 'a4', 'a5']]);
@@ -161,7 +186,7 @@ describe('HistoryLoader', () => {
     await loader.load('a.ts');
     failing.add('a.ts#3');
 
-    expect(await loader.loadAll('a.ts', always)).toMatchObject({
+    expect(await loader.loadWhile('a.ts', always)).toMatchObject({
       status: 'error',
       error: 'a.ts#3 failed',
       hasMore: true,
@@ -247,7 +272,7 @@ describe('HistoryLoader', () => {
   it('stops paging on when it is cleared meanwhile', async () => {
     await loader.load('a.ts');
     hold('a.ts#2');
-    const all = loader.loadAll('a.ts', always);
+    const all = loader.loadWhile('a.ts', always);
     loader.clear();
     release('a.ts#2');
     await all;

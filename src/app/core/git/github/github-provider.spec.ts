@@ -528,10 +528,12 @@ describe('GithubProvider', () => {
     });
 
     it('maps an unknown sha to not-found', async () => {
-      fetchMock.mockResolvedValue(jsonResponse({ message: 'Not Found' }, { status: 404 }));
+      const message = 'No commit found for SHA: abcdef1';
+      fetchMock.mockResolvedValue(jsonResponse({ message }, { status: 422 }));
 
-      await expect(provider.getCommit(slug, 'nope')).rejects.toMatchObject({
+      await expect(provider.getCommit(slug, 'abcdef1')).rejects.toMatchObject({
         kind: 'not-found',
+        message: 'Commit abcdef1 was not found in this repository.',
       });
     });
   });

@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
 
 import { CommitInfo } from '../../core/models';
 import { HistoryStatus } from '../../core/store/history-loader';
@@ -82,7 +91,7 @@ import { CopyButton } from './copy-button';
         Select a file to see the commits that changed it.
       </p>
     } @else {
-      <div class="slim-scrollbar min-h-0 flex-1 overflow-y-auto py-1">
+      <div #list class="slim-scrollbar min-h-0 flex-1 overflow-y-auto py-1">
         <button
           type="button"
           class="block w-full px-3 py-2 text-left transition-colors"
@@ -91,6 +100,7 @@ import { CopyButton } from './copy-button';
               ? 'bg-indigo-500/15 text-zinc-100'
               : 'text-zinc-400 hover:bg-overlay/5'
           "
+          [attr.aria-current]="selectedSha() === null || null"
           (click)="commitSelect.emit(null)"
         >
           <span class="block truncate text-xs font-medium">Current version</span>
@@ -331,7 +341,9 @@ import { CopyButton } from './copy-button';
             }
             @default {
               @if (commits().length === 0 && status() === 'ready') {
-                <p class="px-3 py-2 text-xs text-zinc-600">No commits found for this file.</p>
+                <p class="px-3 py-2 text-xs text-zinc-600">
+                  No commits found for this file on this branch.
+                </p>
               }
               @for (commit of commits(); track commit.sha) {
                 <button
@@ -342,6 +354,7 @@ import { CopyButton } from './copy-button';
                       ? 'bg-indigo-500/15 text-zinc-100'
                       : 'text-zinc-400 hover:bg-overlay/5'
                   "
+                  [attr.aria-current]="selectedSha() === commit.sha || null"
                   (click)="commitSelect.emit(commit.sha)"
                 >
                   <span class="block truncate text-xs" [title]="commit.summary">{{
@@ -492,6 +505,12 @@ export class FileHistory {
   /** Files coupled to this one (from the co-change analysis); empty until run. */
   readonly related = input<readonly RelatedFile[]>([]);
 
+  /** The viewed commit (null: the current version), or undefined while it is not listed. */
+  private readonly listedSha = computed(() => {
+    const viewed = this.selectedSha();
+    return viewed && this.commits().find(({ sha }) => sha === viewed)?.sha;
+  });
+
   readonly commitSelect = output<string | null>();
   /** A coupled file was picked — open it. */
   readonly relatedSelect = output<string>();
@@ -510,6 +529,21 @@ export class FileHistory {
   readonly originSelect = output<HunkOriginCandidate>();
   /** "Diff" on an origin candidate: compare the introduced block against it. */
   readonly originDiff = output<HunkOriginCandidate>();
+
+  private readonly list = viewChild<ElementRef<HTMLElement>>('list');
+
+  constructor() {
+    // A link or a step can lead to a commit further down than the list shows. Moves
+    // the list alone: scrollIntoView would also move a page too narrow for the panel.
+    afterRenderEffect(() => {
+      const list = this.list()?.nativeElement;
+      this.path(); // each file has a list of its own
+      if (!list || this.listedSha() === undefined || this.trace()) return;
+      const entry = list.querySelector('[aria-current]')!.getBoundingClientRect();
+      const { top, bottom } = list.getBoundingClientRect();
+      list.scrollTop += Math.min(0, entry.top - top) + Math.max(0, entry.bottom - bottom);
+    });
+  }
 
   protected unavailableReason(): string {
     const state = this.renames();

@@ -204,9 +204,17 @@ describe('AzdProvider', () => {
       }),
     );
 
-    const commit = await provider.getCommit(slug, 'c1');
+    const commit = await provider.getCommit(slug, 'c1'.padEnd(40, '0'));
 
     expect(commit.parentShas).toEqual(['p1']);
+  });
+
+  it('says that a shortened commit id will not do, without asking', async () => {
+    await expect(provider.getCommit(slug, 'abcdef1')).rejects.toMatchObject({
+      kind: 'invalid-ref',
+      message: 'Azure DevOps finds a commit only by its full id.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('maps commit changes including renames', async () => {

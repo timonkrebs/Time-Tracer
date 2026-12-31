@@ -56,17 +56,81 @@ describe('OwnershipPanel', () => {
   });
 
   it('surfaces the reason when blame is unavailable rather than annotating forever', async () => {
-    fixture.componentRef.setInput('blameNotice', 'Blame is only available for text files.');
+    const blame = { status: 'unavailable', lines: [], truncated: false, place: -1, processed: 0 };
+    const message = 'Blame is only available for text files.';
+    fixture.componentRef.setInput('blame', { ...blame, message });
     await fixture.whenStable();
-    expect(text()).toContain('Blame is only available for text files.');
+    expect(text()).toContain(message);
     expect(text()).not.toContain('Annotating this file');
+    expect(button('Try again')).toBeUndefined();
 
     // Blame can also stop on its way.
-    fixture.componentRef.setInput('blameNotice', 'limit reached');
-    fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
+    let retried = 0;
+    fixture.componentInstance.retryFile.subscribe(() => retried++);
+    fixture.componentRef.setInput('blame', { ...blame, status: 'error', message: 'limit reached' });
+    fixture.componentRef.setInput('fileSummary', { ...FILE_SUMMARY, pendingLines: 2 });
     await fixture.whenStable();
-    expect(text()).toMatch(/limit reached.*Ada/);
+    expect(text()).toMatch(/limit reached.*Ada.* lines attributed/);
+    expect(text()).not.toContain('still computing');
+    button('Try again')!.click();
+    expect(retried).toBe(1);
+
+    fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
+    await fixture.whenStable();
+    expect(text()).toContain('2 still computing');
   });
+
+  it('goes further back for lines without an author, one click at a time', async () => {
+    let clicks = 0;
+    fixture.componentInstance.blameOlder.subscribe(() => clicks++);
+    const blame = { status: 'ready', lines: [], truncated: true, place: 0, processed: 30 };
+    fixture.componentRef.setInput('blame', blame);
+    fixture.componentRef.setInput('fileSummary', summarize(['older', 'older']));
+    await fixture.whenStable();
+    expect(text()).toContain('All lines come from commits further back.');
+    button('Look further back')!.click();
+    expect(clicks).toBe(1);
+
+    fixture.componentRef.setInput('fileSummary', summarize([line('Ada'), 'older']));
+    await fixture.whenStable();
+    expect(text()).toContain('1 of 2 lines attributed · 1 from commits further back');
+
+    fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
+    await fixture.whenStable();
+    button('Looking further back…')!.click();
+    expect(clicks).toBe(1);
+
+    fixture.componentRef.setInput('blame', { ...blame, truncated: false });
+    await fixture.whenStable();
+    expect(button('further back')).toBeUndefined();
+  });
+
+  it.each([
+    ['none', [null, null], /Folder/],
+    ['some', [null, line('Ada')], /1 of 2 lines attributed.*Folder.*1 of 2 lines attributed/],
+  ])(
+    'expects no more when %s of the lines have got an author in the end',
+    async (_, lines, all) => {
+      const message = 'An older version of this file is too large to be read here.';
+      const blame = { status: 'ready', lines, truncated: false, place: 0, processed: 5, message };
+      fixture.componentRef.setInput('blame', blame);
+      fixture.componentRef.setInput('fileSummary', summarize(lines));
+      const scan = {
+        filesTotal: 1,
+        filesScanned: 1,
+        matchedTotal: 1,
+        capped: false,
+        files: ['a.ts'],
+      };
+      const folder = { status: 'ready', path: 'src/app', summary: summarize(lines), ...scan };
+      fixture.componentRef.setInput('folder', folder);
+      await fixture.whenStable();
+
+      expect(text()).toContain(message);
+      expect(text()).toMatch(all);
+      expect(text()).not.toMatch(/Annotating|still computing|Nothing to attribute/);
+    },
+  );
 
   it('renders per-author shares and the bus factor once a summary is set', async () => {
     fixture.componentRef.setInput('fileSummary', FILE_SUMMARY);
@@ -142,17 +206,29 @@ describe('OwnershipPanel', () => {
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
     try {
-      fixture.componentRef.setInput('fileSummary', summarize([line('Ada'), line('Ada'), 'older']));
+      const lines = [line('Ada'), 'older' as const, 'older' as const, null];
+      const blame = { lines, truncated: true, place: 0, processed: 30 };
+      fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
+      fixture.componentRef.setInput('fileSummary', summarize(lines));
       await fixture.whenStable();
+      expect(button('CSV')).toBeUndefined(); // the last line may still get an author
 
+      fixture.componentRef.setInput('blame', { ...blame, status: 'ready' });
+      await fixture.whenStable();
       button('CSV')!.click();
       button('JSON')!.click();
       const [csv, json] = await Promise.all(blobs.map((b) => b.text()));
 
-      // Author shares cover only attributed lines; the older remainder must
-      // be visible in the export, not silently dropped.
-      expect(csv).toContain('(unattributed: older than loaded history),1');
-      expect(JSON.parse(json).olderLines).toBe(1);
+      // Author shares cover only attributed lines; the remainder must be visible
+      // in the export, not silently dropped.
+      expect(csv).toContain('(unattributed: from commits further back),2');
+      expect(csv).toContain('(unattributed: an older version is too large to be read),1');
+      expect(JSON.parse(json)).toMatchObject({ olderLines: 2, unreadableLines: 1 });
+
+      fixture.componentRef.setInput('fileSummary', FILE_SUMMARY); // every line has an author
+      await fixture.whenStable();
+      button('CSV')!.click();
+      expect(await blobs.at(-1)!.text()).not.toContain('unattributed');
     } finally {
       URL.createObjectURL = original.create;
       URL.revokeObjectURL = original.revoke;

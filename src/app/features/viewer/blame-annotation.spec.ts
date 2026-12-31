@@ -23,7 +23,7 @@ function owner(sha: string, authoredAt: string, line = 1): { commit: CommitInfo;
 }
 
 function ready(lines: readonly BlameOwner[]): BlameState {
-  return { status: 'ready', lines, truncated: false, processed: lines.length };
+  return { status: 'ready', lines, truncated: false, place: 0, processed: lines.length };
 }
 
 describe('buildAnnotationCells', () => {
@@ -65,11 +65,11 @@ describe('buildAnnotationCells', () => {
     expect(cells[1].labelClass.startsWith(cells[0].labelClass)).toBe(true);
   });
 
-  it('marks lines older than the loaded history', () => {
+  it('marks lines from further back, none of them dimmed: a click goes on from there', () => {
     const cells = buildAnnotationCells(ready(['older', 'older']), 2);
     expect(cells[0].sha).toBeNull();
     expect(cells[0].label).toBe('· · ·');
-    expect(cells[1].labelClass).toContain('opacity-60');
+    expect(cells[1].labelClass).toBe(cells[0].labelClass);
   });
 
   it('caps verbose commit messages in the tooltip', () => {
@@ -94,6 +94,7 @@ describe('buildAnnotationCells', () => {
       status: 'computing',
       lines: [],
       truncated: false,
+      place: -1,
       processed: 0,
     };
     expect(buildAnnotationCells(computing, 1)[0].pending).toBe(true);
@@ -101,5 +102,12 @@ describe('buildAnnotationCells', () => {
     const done = buildAnnotationCells(ready([]), 1)[0];
     expect(done.pending).toBe(false);
     expect(done.label).toBe('');
+  });
+
+  it('labels the lines that a blame had found when it was stopped', () => {
+    const lines = [owner('c1', '2020-01-01T00:00:00Z'), null];
+    const cells = buildAnnotationCells({ ...ready(lines), status: 'error', message: 'limit' }, 2);
+    expect(cells[0].label).toBe('01.01.2020 Ada');
+    expect(cells[1]).toMatchObject({ label: '', pending: false });
   });
 });
