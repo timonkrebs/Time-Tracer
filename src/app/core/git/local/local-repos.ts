@@ -90,7 +90,7 @@ export class LocalRepos {
     const name = replaced ?? (await this.nameFor(handle));
     this.handles.set(name, handle);
     this.fsByName.set(name, createFsaFs(handle));
-    void this.persistHandle(name, handle);
+    await this.persistHandle(name, handle);
     return name;
   }
 
@@ -157,7 +157,7 @@ export class LocalRepos {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(handle, name);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error); // after an error, too
       });
       db.close();
     } catch {
