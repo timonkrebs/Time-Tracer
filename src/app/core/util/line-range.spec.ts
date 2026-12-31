@@ -1,4 +1,4 @@
-import { computeFileDiff, diffLines, splitLines } from './diff';
+import { DiffOp, computeFileDiff, diffLines, splitLines } from './diff';
 import {
   LineRange,
   changeRegions,
@@ -7,6 +7,7 @@ import {
   hunkChangeRanges,
   hunkChangeRuns,
   hunkChangedRange,
+  movedLinePairs,
   parseLineRange,
   regionTouchesRange,
 } from './line-range';
@@ -147,6 +148,58 @@ describe('followRange', () => {
     // the new spot as introduced; following content tracks it to its old line.
     const ops = opsOf('a\nb\nc\nd\n', 'a\nc\nd\nb\n');
     expect(followRange(ops, { start: 4, end: 4 })).toEqual({ start: 2, end: 2 });
+  });
+});
+
+describe('movedLinePairs', () => {
+  /** The old number of each moved line by its new one. */
+  const moves = (older: string[], newer: string[]): [number, number][] => [
+    ...movedLinePairs(diffLines(older, newer)),
+  ];
+
+  it('leads each line of a moved block to its old place', () => {
+    expect(moves(['one', 'two', 'a', 'b', 'c'], ['a', 'b', 'c', 'one', 'two'])).toEqual([
+      [4, 1],
+      [5, 2],
+    ]);
+  });
+
+  it('takes a block as a whole or not at all', () => {
+    expect(moves(['one', 'two', 'a', 'b', 'c'], ['a', 'b', 'c', 'one', 'new'])).toEqual([]);
+  });
+
+  it('gives each old line a single new place', () => {
+    expect(moves(['one', 'a', 'b', 'c'], ['a', 'b', 'one', 'c', 'one'])).toEqual([[3, 1]]);
+  });
+
+  it('knows a block again that something else has taken the place of', () => {
+    const ops: DiffOp[] = [
+      { kind: 'remove', text: 'one', oldLine: 1 },
+      { kind: 'add', text: 'new', newLine: 1 },
+      { kind: 'remove', text: 'two', oldLine: 2 },
+      { kind: 'equal', text: 'a', oldLine: 3, newLine: 2 },
+      { kind: 'add', text: 'one', newLine: 3 },
+      { kind: 'add', text: 'two', newLine: 4 },
+    ];
+    expect([...movedLinePairs(ops)]).toEqual([
+      [3, 1],
+      [4, 2],
+    ]);
+  });
+
+  it('gets through a long text with changes everywhere', () => {
+    // To compare each of the added lines with each of the removed ones takes ten seconds.
+    const older = Array.from({ length: 40_000 }, (_, i) => (i % 2 === 0 ? `${i}` : '}'));
+    const newer = older.map((line) => (line === '}' ? line : `new ${line}`));
+    const ops = older.flatMap((text, i): DiffOp[] =>
+      text === newer[i]
+        ? [{ kind: 'equal', text, oldLine: i + 1, newLine: i + 1 }]
+        : [
+            { kind: 'remove', text, oldLine: i + 1 },
+            { kind: 'add', text: newer[i], newLine: i + 1 },
+          ],
+    );
+    expect(movedLinePairs(ops).size).toBe(0);
   });
 });
 

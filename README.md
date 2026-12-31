@@ -182,8 +182,9 @@ renames — see the feature list and roadmap below for what's done and what's ne
   the loaded pages. Like `git log -- <path>`, the list of commits stops at renames; the **rename
   candidates** below lead on from there.
 - **Changes view (default)**: picking a commit opens what that commit changed in the file — a
-  unified diff against its first parent, computed client-side with a minimal Myers diff (dual
-  line-number gutter, hunk headers, +added/−removed stats, root/merge commits handled). Switch to
+  unified diff against its first parent, computed client-side with a Myers diff that is minimal
+  unless thousands of lines have changed (dual line-number gutter, hunk headers, +added/−removed
+  stats, root/merge commits handled). Switch to
   _File_ to read the full version instead; your last File/Changes choice is remembered.
 - **Blame annotations everywhere**: the _Blame_ toggle is available in both views. In the file
   view it annotates every line with the commit that introduced it (`dd.mm.yyyy author` on every line, IDE-style, colour-coded

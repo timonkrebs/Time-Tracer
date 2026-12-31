@@ -5,7 +5,8 @@
  * (middle-snake / divide & conquer) variant, producing a *minimal* edit
  * script. Minimality matters here: blame attributes lines to commits via
  * these diffs, and a sloppy diff would mis-blame lines that never actually
- * changed.
+ * changed. For a text that was largely rewritten this would take too long, so
+ * that one is divided at the lines that occur only once ("patience diff").
  */
 
 export type DiffOp =
@@ -39,8 +40,12 @@ export interface FileDiff {
   readonly identical: boolean;
 }
 
-/** Beyond this product of segment sizes the diff degrades to replace-all. */
-const SIZE_GUARD = 25_000_000;
+/**
+ * How many steps the search for a minimal script takes at most, or a rewritten text would keep
+ * it busy for seconds. It gets there with up to twice as many changed lines, however long the
+ * texts are.
+ */
+const MAX_STEPS = 2000;
 
 /**
  * Splits file text into lines for diffing: one trailing newline is not a
@@ -86,7 +91,7 @@ export function computeFileDiff(oldText: string, newText: string, context = 3): 
   };
 }
 
-/** Minimal line edit script turning `oldLines` into `newLines`. */
+/** Line edit script turning `oldLines` into `newLines`, minimal unless very much has changed. */
 export function diffLines(oldLines: readonly string[], newLines: readonly string[]): DiffOp[] {
   const raw: { kind: DiffOp['kind']; text: string }[] = [];
   diffRange(oldLines, 0, oldLines.length, newLines, 0, newLines.length, raw);
@@ -134,20 +139,93 @@ function diffRange(
     for (let y = bLo; y < bHi; y++) out.push({ kind: 'add', text: b[y] });
   } else if (bLo === bHi) {
     for (let x = aLo; x < aHi; x++) out.push({ kind: 'remove', text: a[x] });
-  } else if ((aHi - aLo) * (bHi - bLo) > SIZE_GUARD) {
-    // Degenerate inputs: keep it fast and predictable instead of minimal.
-    for (let x = aLo; x < aHi; x++) out.push({ kind: 'remove', text: a[x] });
-    for (let y = bLo; y < bHi; y++) out.push({ kind: 'add', text: b[y] });
   } else {
     const snake = findMiddleSnake(a, aLo, aHi, b, bLo, bHi);
-    diffRange(a, aLo, snake.x, b, bLo, snake.y, out);
-    for (let x = snake.x; x < snake.u; x++) out.push({ kind: 'equal', text: a[x] });
-    diffRange(a, snake.u, aHi, b, snake.v, bHi, out);
+    if (snake) {
+      diffRange(a, aLo, snake.x, b, bLo, snake.y, out);
+      for (let x = snake.x; x < snake.u; x++) out.push({ kind: 'equal', text: a[x] });
+      diffRange(a, snake.u, aHi, b, snake.v, bHi, out);
+    } else {
+      diffRewritten(a, aLo, aHi, b, bLo, bHi, out);
+    }
   }
 
   for (let i = suffixLen; i > 0; i--) {
     out.push({ kind: 'equal', text: a[aHi + suffixLen - i] });
   }
+}
+
+/** Diffs a range with too many changes for {@link findMiddleSnake}, part by part. */
+function diffRewritten(
+  a: readonly string[],
+  aLo: number,
+  aHi: number,
+  b: readonly string[],
+  bLo: number,
+  bHi: number,
+  out: { kind: DiffOp['kind']; text: string }[],
+): void {
+  const anchors = findAnchors(a, aLo, aHi, b, bLo, bHi);
+  for (const { x, y } of anchors) {
+    diffRange(a, aLo, x, b, bLo, y, out);
+    out.push({ kind: 'equal', text: a[x] });
+    aLo = x + 1;
+    bLo = y + 1;
+  }
+  if (anchors.length > 0) {
+    diffRange(a, aLo, aHi, b, bLo, bHi, out);
+  } else {
+    // Nothing to go by: everything is new.
+    for (let x = aLo; x < aHi; x++) out.push({ kind: 'remove', text: a[x] });
+    for (let y = bLo; y < bHi; y++) out.push({ kind: 'add', text: b[y] });
+  }
+}
+
+/** A line that occurs once on each side, and the one that comes before it on both. */
+interface Anchor {
+  readonly x: number;
+  readonly y: number;
+  readonly before?: Anchor;
+}
+
+/** The lines that occur once on each side: as many of them as are in the same order on both. */
+function findAnchors(
+  a: readonly string[],
+  aLo: number,
+  aHi: number,
+  b: readonly string[],
+  bLo: number,
+  bHi: number,
+): Anchor[] {
+  const placesInB = findUniqueLines(b, bLo, bHi);
+  // Of all chains of the same length, the one that leaves the most of `b` for more to come.
+  const chains: Anchor[] = [];
+  for (const [line, x] of findUniqueLines(a, aLo, aHi)) {
+    const y = placesInB.get(line);
+    if (y === undefined) continue;
+    let length = 0;
+    let max = chains.length;
+    while (length < max) {
+      const middle = (length + max) >> 1;
+      if (chains[middle].y < y) length = middle + 1;
+      else max = middle;
+    }
+    chains[length] = { x, y, before: chains[length - 1] };
+  }
+  const longest: Anchor[] = [];
+  for (let anchor = chains.at(-1); anchor; anchor = anchor.before) longest.push(anchor);
+  return longest.reverse();
+}
+
+/** The lines that occur once from `lo` to `hi`, in order, with their places. */
+function findUniqueLines(lines: readonly string[], lo: number, hi: number): Map<string, number> {
+  const places = new Map<string, number>();
+  const repeated = new Set<string>();
+  for (let i = lo; i < hi; i++) {
+    if (places.delete(lines[i])) repeated.add(lines[i]);
+    else if (!repeated.has(lines[i])) places.set(lines[i], i);
+  }
+  return places;
 }
 
 interface MiddleSnake {
@@ -160,7 +238,7 @@ interface MiddleSnake {
 /**
  * Finds a middle snake of an optimal edit path (Myers 1986, section 4b):
  * simultaneous forward and backward D-band searches that meet in the middle,
- * using O(n+m) memory.
+ * using O(n+m) memory. Null if they have not met after {@link MAX_STEPS}.
  */
 function findMiddleSnake(
   a: readonly string[],
@@ -169,12 +247,12 @@ function findMiddleSnake(
   b: readonly string[],
   bLo: number,
   bHi: number,
-): MiddleSnake {
+): MiddleSnake | null {
   const n = aHi - aLo;
   const m = bHi - bLo;
   const delta = n - m;
   const odd = (delta & 1) === 1;
-  const max = Math.ceil((n + m) / 2) + 1;
+  const max = Math.min(Math.ceil((n + m) / 2), MAX_STEPS);
   // vf/vb are indexed by diagonal k + max; they store the furthest x reached.
   const vf = new Int32Array(2 * max + 2);
   const vb = new Int32Array(2 * max + 2);
@@ -230,8 +308,7 @@ function findMiddleSnake(
       }
     }
   }
-  // Unreachable for valid inputs; satisfy the type checker defensively.
-  return { x: aLo, y: bLo, u: aLo, v: bLo };
+  return null;
 }
 
 /** Groups an edit script into unified-diff hunks with `context` equal lines. */

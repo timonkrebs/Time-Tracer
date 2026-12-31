@@ -151,6 +151,49 @@ describe('diffLines', () => {
       expect(editCost(ops)).toBe(n + m - 2 * lcsLength(a, b));
     }
   });
+
+  describe('of long texts', () => {
+    const long = (count: number): string[] => Array.from({ length: count }, (_, i) => `line ${i}`);
+    /** Every second line is another one, which makes too many changes to find a minimal script. */
+    const rewritten = (lines: readonly string[]): string[] =>
+      lines.map((line, i) => (i % 2 === 0 ? line : `new ${line}`));
+
+    it('leaves what is between two distant changes alone', () => {
+      const a = long(20_000);
+      const b = a.map((line, i) => (i === 1 || i === 19_998 ? `new ${line}` : line));
+      expect(diffLines(a, b).filter(({ kind }) => kind !== 'equal')).toEqual([
+        { kind: 'remove', text: 'line 1', oldLine: 2 },
+        { kind: 'add', text: 'new line 1', newLine: 2 },
+        { kind: 'remove', text: 'line 19998', oldLine: 19_999 },
+        { kind: 'add', text: 'new line 19998', newLine: 19_999 },
+      ]);
+    });
+
+    it('finds every line that is left of a text that was largely rewritten', () => {
+      const a = long(12_000);
+      const b = rewritten(a);
+      const ops = diffLines(a, b);
+      expect(reconstruct(ops)).toEqual({ olds: a, news: b });
+      expect(editCost(ops)).toBe(12_000);
+    });
+
+    it('is not misled there by repeated lines and by a part that has moved', () => {
+      const a = long(16_000).map((line, i) => (i % 5 === 0 ? '}' : line));
+      const b = rewritten([...a.slice(3000), ...a.slice(0, 3000)]);
+      const ops = diffLines(a, b);
+      expect(reconstruct(ops)).toEqual({ olds: a, news: b });
+      const kept = ops.filter(({ kind, text }) => kind === 'equal' && text !== '}').length;
+      expect(kept).toBe((13_000 / 2) * (4 / 5));
+    });
+
+    it('replaces a text by one that has nothing in common with it', () => {
+      const a = long(20_000);
+      const b = a.map((line) => `new ${line}`);
+      const ops = diffLines(a, b);
+      expect(reconstruct(ops)).toEqual({ olds: a, news: b });
+      expect(editCost(ops)).toBe(40_000);
+    });
+  });
 });
 
 describe('computeFileDiff / buildHunks', () => {
