@@ -42,7 +42,7 @@ renames — see the feature list and roadmap below for what's done and what's ne
   keeps its own access token.
 - **Open local repositories** like vscode.dev: pick a folder with the File System Access API and
   Time Tracer parses its `.git` directly in the browser with isomorphic-git — full tree, history,
-  diffs, blame and rename candidates, completely offline and read-only. Folder handles persist
+  diffs, blame and rename candidates, read-only and without sending anything. Folder handles persist
   across reloads (IndexedDB); a one-click "Reconnect folder" re-grants permission, and asks for the
   new place of a folder that was moved. "Reload folder" next to the branch shows the commits made
   since the folder was opened. Two folders of the same name stay apart (`app` and `app (2)`). Local
@@ -254,8 +254,9 @@ renames — see the feature list and roadmap below for what's done and what's ne
 - **Installable PWA / offline app-shell**: a web app manifest and icon make Time Tracer installable
   to the home screen / desktop, and a service worker caches the app shell so it launches offline
   after the first visit. Local folders can then be read as well, once one has been opened with a
-  connection. The worker only ever caches the app's own static assets — cross-origin provider API
-  calls and repository content are never intercepted or cached.
+  connection; after an update of the app, that can be needed once more. The worker only ever caches
+  the app's own static assets — cross-origin provider API calls and repository content are never
+  intercepted or cached.
 - **Recent repositories** remembered locally (localStorage), self-hosted instances included.
 
 > GitHub's unauthenticated API allows **60 requests/hour per IP** (5,000/hour with a personal

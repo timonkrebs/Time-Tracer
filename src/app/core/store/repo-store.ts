@@ -2873,8 +2873,9 @@ export class RepoStore {
             // lines and vacate the old path rather than record false deaths.
             // Normally this is one rename (previousPath set); where the reader
             // gives up on files that changed, it is this ignored add plus a separate
-            // removal we reconcile by content below. Plain generated adds/edits never
-            // enter the lifetimes at all.
+            // removal. The search below only finds that if the lines are the same;
+            // those of an edited file count as removed. Plain generated adds/edits
+            // never enter the lifetimes at all.
             const src = renamedFrom(change);
             const tracked = src ? files.get(src) : undefined;
             if (tracked) censorIntoIgnored(tracked.tags, src!);

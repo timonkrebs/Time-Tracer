@@ -265,13 +265,11 @@ Points raised in two rounds of automated review, and how the shipped walk handle
 | Generated/vendored files skew the charts | The walk now applies `isGeneratedFile` (lockfiles, `dist/`, minified bundles …), holding them out of the lifetimes exactly as the rest of Insights does.                                                                                                             |
 | Mass-move of identical files             | Rename sources are matched through a **per-content queue**, so moving many byte-identical files in one commit pairs each with its own target instead of dropping all but the last.                                                                                   |
 | Rename that overwrites a file            | A `git mv -f old existing` (removed source + modified target with the source's content) carries the source's age/author into the target and retires the target's original lines.                                                                                     |
-| Rename into an ignored path              | A tracked file moved into a generated/ignored path (`git mv src/app.ts dist/app.js`, or a provider rename whose new path is ignored) **censors** the source's lines and vacates the old path — never false deaths, never left alive on a path that no longer exists. |
+| Rename into an ignored path              | A tracked file moved into a generated/ignored path (`git mv src/app.ts dist/app.js`) **censors** the source's lines and vacates the old path: no false deaths, none left alive there. But if it was also edited, in a commit with many files, they count as removed. |
 | No-op "modified" overwrite               | An overwrite-rename target must show a real content change, so a mode-only `modified` duplicate can't be paired with a deleted twin and swap its age/author.                                                                                                         |
 
 ## Open questions / future work
 
-- **Cohort bucket** is calendar **year**; quarter-bucketing for very young repos is a possible
-  refinement.
 - **Authorship over time** — shipped as the current-snapshot 100%-stacked bar; a time-series stack
   could be added if it earns the screen space.
 - **Merge-commit authorship** — a consequence of the first-parent walk: lines merged into the
