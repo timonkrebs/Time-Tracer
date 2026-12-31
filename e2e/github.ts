@@ -29,11 +29,11 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
   await answer(`${API}/git/trees/main?recursive=1`, () => ({
     truncated: false,
     tree: repository
-      .git('ls-tree', '-r', '-t', '--format=%(objecttype)%x00%(objectname)%x00%(path)', 'main')
+      .git('ls-tree', '-r', '-t', 'main')
       .trim()
       .split('\n')
-      .map((line) => line.split('\0'))
-      .map(([type, sha, path]) => ({ type, sha, path })),
+      .map((line) => /^\d+ (\w+) (\w+)\t(.*)$/.exec(line)!)
+      .map(([, type, sha, path]) => ({ type, sha, path })),
   }));
   await answer(`${API}/git/blobs/*`, (url) => file(after('git/blobs', url)));
   await answer(`${API}/contents/**`, (url) =>
@@ -52,7 +52,10 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
       .map(([sha, parents, name, email, date, message]) => ({
         sha,
         commit: { message, author: { name, email, date } },
-        parents: parents.split(' ').map((parent) => ({ sha: parent })),
+        parents: parents
+          .split(' ')
+          .filter(Boolean)
+          .map((parent) => ({ sha: parent })),
       }));
   });
 }

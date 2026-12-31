@@ -60,6 +60,8 @@ test('counts the lines by author and year like git blame', async ({ page, reposi
     ),
   );
   await expect(page.locator('app-insights-view [data-chart-title^="Surviving"] title')).toHaveText(
-    [2023, 2024, 2025].map((year) => `${year} — ${count((line) => line.year === year)} lines now`),
+    ['2023', '2024', '2025'].map(
+      (year) => `${year} — ${count((line) => line.day.endsWith(year))} lines now`,
+    ),
   );
 });

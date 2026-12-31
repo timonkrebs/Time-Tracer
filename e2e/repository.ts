@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 /** A line of a file, and who git says it comes from. */
 export interface BlamedLine {
   readonly sha: string;
   readonly author: string;
-  readonly year: number;
+  /** `dd.mm.yyyy`, as the app shows it. */
+  readonly day: string;
   readonly text: string;
 }
 
@@ -16,9 +16,7 @@ export interface BlamedLine {
  * It is the same on every computer, whatever the clock and the settings of git.
  */
 export class Repository {
-  readonly folder = mkdtempSync(join(tmpdir(), 'time-tracer-e2e-'));
-
-  constructor() {
+  constructor(private readonly folder: string) {
     this.git('init', '--quiet', '--initial-branch=main');
   }
 
@@ -28,7 +26,7 @@ export class Repository {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
-    this.git('add', '--all');
+    this.git('add', '--all', '--force'); // whatever the user's own ignore file says
     const identity = {
       GIT_AUTHOR_NAME: author,
       GIT_AUTHOR_EMAIL: `${author.toLowerCase()}@example.com`,
@@ -53,7 +51,9 @@ export class Repository {
       .map((line) => ({
         sha: line.slice(0, 40),
         author: /^author (.*)$/m.exec(line)![1],
-        year: new Date(Number(/^author-time (.*)$/m.exec(line)![1]) * 1000).getUTCFullYear(),
+        day: new Date(Number(/^author-time (.*)$/m.exec(line)![1]) * 1000)
+          .toISOString()
+          .replace(/^(\d+)-(\d+)-(\d+)T.*/, '$3.$2.$1'),
         text: /^\t(.*)$/m.exec(line)![1],
       }));
   }
@@ -79,6 +79,9 @@ export class Repository {
         ...Object.fromEntries(inherited),
         GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_CONFIG_NOSYSTEM: '1',
+        // The formats that the app can read, should git one day take others by default.
+        GIT_DEFAULT_HASH: 'sha1',
+        GIT_DEFAULT_REF_FORMAT: 'files',
         ...env,
       },
     });
@@ -86,8 +89,8 @@ export class Repository {
 }
 
 /** A short history: lines by three authors from three years, a renamed file and a long one. */
-export function recipes(): Repository {
-  const repository = new Repository();
+export function recipes(folder: string): Repository {
+  const repository = new Repository(folder);
   const bread = `# Bread
 
 500 g flour

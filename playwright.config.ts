@@ -1,6 +1,5 @@
 import { defineConfig } from '@playwright/test';
 
-const PORT = 4280;
 const inCi = !!process.env['CI'];
 
 export default defineConfig({
@@ -10,7 +9,8 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: inCi ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
-    baseURL: `http://localhost:${PORT}`,
+    // The server takes a free port and says which, so that no run gets in the way of another.
+    baseURL: `http://localhost:${process.env['E2E_PORT']}`,
     trace: 'retain-on-failure',
     // Only `offline.spec.ts` is about it, and it would answer requests ahead of `page.route`.
     serviceWorkers: 'block',
@@ -19,7 +19,7 @@ export default defineConfig({
   },
   webServer: {
     // In CI the build is a step of its own.
-    command: `${inCi ? '' : 'npm run build && '}node e2e/server.mjs dist/time-trace-repo-viewer/browser ${PORT}`,
-    url: `http://localhost:${PORT}`,
+    command: `${inCi ? '' : 'npm run build && '}node e2e/server.mjs dist/time-trace-repo-viewer/browser`,
+    wait: { stdout: /Listening on port (?<e2e_port>\d+)\n/ },
   },
 });

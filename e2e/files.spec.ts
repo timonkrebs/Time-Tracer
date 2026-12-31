@@ -17,24 +17,32 @@ test('credits the lines in a repository on GitHub like git blame', async ({ page
 });
 
 test('steps back and forth through the versions of a file', async ({ page, repository }) => {
+  const older = page.getByRole('button', { name: '← Older' });
+  const newer = page.getByRole('button', { name: 'Newer →' });
   const viewed = page.getByText('Viewing at');
   const changes = page.locator('app-diff-view');
   await openFolder(page, repository);
   await openFile(page, 'bread.md');
 
-  await page.getByRole('button', { name: '← Older' }).click();
-  await expect(viewed).toContainText('Bake a bigger one');
-  await expect(changes).toContainText('+2−2');
-  await page.getByRole('button', { name: '← Older' }).click();
-  await expect(viewed).toContainText('Bake it until it is brown');
-  await expect(changes).toContainText('+1−1');
+  for (const [message, counts] of [
+    ['Bake a bigger one', '+2−2'],
+    ['Bake it until it is brown', '+1−1'],
+    ['Use yeast', '+1−0'],
+    ['Bake bread', '+8−0'],
+  ]) {
+    await older.click();
+    await expect(viewed).toContainText(message);
+    await expect(changes).toContainText(counts);
+  }
+  await expect(older).toBeDisabled();
 
   await page.getByRole('button', { name: 'File', exact: true }).click();
-  await expectBlameOf(page, repository, 'bread.md', ':/Bake it until it is brown');
-
-  await page.getByRole('button', { name: 'Newer →' }).click();
-  await expect(viewed).toContainText('Bake a bigger one');
-  await page.getByRole('button', { name: 'Newer →' }).click();
+  for (const message of ['Use yeast', 'Bake it until it is brown', 'Bake a bigger one']) {
+    await newer.click();
+    await expect(viewed).toContainText(message);
+    await expectBlameOf(page, repository, 'bread.md', `:/${message}`);
+  }
+  await newer.click();
   await expect(page.getByText('Current version · main')).toBeVisible();
 });
 
@@ -43,5 +51,7 @@ test('scrolls to the line of a link', async ({ page, repository }) => {
   await page.goto('/local/recipes?path=notes/shops.txt&line=2500');
   // After a reload, the browser gives access to a folder only on a click.
   await page.getByRole('button', { name: 'Reconnect folder' }).click();
+  // Only with blame is the page complete, and it must not have lost its place on the way.
+  await expect(page.getByRole('button', { name: '04.11.2024 Cleo' }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Select line 2500' })).toBeInViewport();
 });

@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, relative, sep } from 'node:path';
 
-const [root, port] = process.argv.slice(2);
+const [root] = process.argv.slice(2);
 const TYPES = {
   '.css': 'text/css',
   '.html': 'text/html; charset=utf-8',
@@ -19,7 +19,7 @@ const files = new Map(
     .map((file) => [`/${relative(root, file).split(sep).join('/')}`, readFileSync(file)]),
 );
 
-createServer(({ url }, response) => {
+const server = createServer(({ url }, response) => {
   const { pathname } = new URL(url, 'http://localhost');
   const name = files.has(pathname) ? pathname : '/index.html';
   response.writeHead(200, {
@@ -27,4 +27,8 @@ createServer(({ url }, response) => {
     'content-type': TYPES[extname(name)] ?? 'application/octet-stream',
   });
   response.end(files.get(name));
-}).listen(Number(port));
+});
+server.listen(0, 'localhost', () => console.log(`Listening on port ${server.address().port}`));
+
+// Ends with the test run, even with one that was killed: then nobody holds the other end.
+process.stdin.on('end', () => process.exit()).resume();

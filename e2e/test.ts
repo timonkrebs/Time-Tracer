@@ -1,4 +1,6 @@
-import { rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { Page, test as base, expect } from '@playwright/test';
 
@@ -9,9 +11,12 @@ export { expect };
 export const test = base.extend<object, { repository: Repository }>({
   repository: [
     async ({}, use) => {
-      const repository = recipes();
-      await use(repository);
-      rmSync(repository.folder, { recursive: true });
+      const folder = mkdtempSync(join(tmpdir(), 'time-tracer-e2e-'));
+      try {
+        await use(recipes(folder));
+      } finally {
+        rmSync(folder, { recursive: true });
+      }
     },
     { scope: 'worker' },
   ],
@@ -26,8 +31,7 @@ export const test = base.extend<object, { repository: Repository }>({
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
-      const isAboutFile = message.text().startsWith('Failed to load resource');
-      if (message.type() === 'error' && !isAboutFile) errors.push(message.text());
+      if (message.type() === 'error') errors.push(`${message.text()} ${message.location().url}`);
     });
     await use(page);
     expect(errors, 'errors on the page').toEqual([]);
@@ -66,7 +70,7 @@ export async function openFile(page: Page, name: string): Promise<void> {
   await page.locator('app-file-tree').getByRole('button', { name }).click();
 }
 
-/** Waits until the file on the page credits every line to the commit that git blame names. */
+/** Waits until the page names the commit, day and author for every line that git blame names. */
 export async function expectBlameOf(
   page: Page,
   repository: Repository,
@@ -78,10 +82,12 @@ export async function expectBlameOf(
       buttons.map((button) => {
         const [blame, , text] = button.parentElement!.parentElement!.children;
         const title = blame.querySelector('button')?.title ?? '';
-        return `${/^[0-9a-f]{7}(?= · )/m.exec(title)?.[0]} ${text.textContent}`;
+        const sha = /^[0-9a-f]{7}(?= · )/m.exec(title)?.[0];
+        return `${sha} ${blame.textContent!.trim()} ${text.textContent}`;
       }),
     );
-  await expect
-    .poll(shown)
-    .toEqual(repository.blame(path, ref).map(({ sha, text }) => `${sha.slice(0, 7)} ${text}`));
+  const expected = repository
+    .blame(path, ref)
+    .map(({ sha, day, author, text }) => `${sha.slice(0, 7)} ${day} ${author} ${text}`);
+  await expect.poll(shown).toEqual(expected);
 }

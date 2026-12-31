@@ -34,12 +34,12 @@ describe('AnalysisRunner', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('gives each request the answer of the worker to it', async () => {
-    const [first, second] = [runner.run(INPUT), runner.run(INPUT)];
-    const [one, two] = worker.requests;
+    const answers = [runner.run(INPUT), runner.run(INPUT), runner.run(INPUT)];
+    const [one, two, three] = worker.requests;
     worker.onmessage({ data: { id: two.id, result: 'second' } });
     worker.onmessage({ data: { id: one.id, result: 'first' } });
-    expect(await first).toBe('first');
-    expect(await second).toBe('second');
+    worker.onmessage({ data: { id: three.id, result: 'third' } });
+    expect(await Promise.all(answers)).toEqual(['first', 'second', 'third']);
   });
 
   it('does the work of a request itself that the worker failed at', async () => {
