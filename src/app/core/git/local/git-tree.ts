@@ -39,12 +39,14 @@ export function parseTree(bytes: Uint8Array): TreeChild[] {
 
 /**
  * A name can be in any encoding. In one that is not UTF-8, the other bytes and the backslash are
- * written as git prints them, for otherwise two names could end up as the same row of
- * replacement characters.
+ * written as git prints them: `\377` is the byte FF, `\\` a backslash. So are the backslashes of a
+ * name that only looks like that. Otherwise, two files could have the same name here, and one of
+ * them would show the text of the other.
  */
 function textOf(bytes: Uint8Array): string {
   try {
-    return UTF8.decode(bytes);
+    const name = UTF8.decode(bytes);
+    return /\\[23][0-7]{2}/.test(name) ? name.replaceAll('\\', '\\\\') : name;
   } catch {
     const text = (byte: number) =>
       byte < 0x80 ? String.fromCharCode(byte).replace('\\', '\\\\') : `\\${byte.toString(8)}`;

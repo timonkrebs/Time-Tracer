@@ -71,6 +71,18 @@ describe('parseTree', () => {
     expect(paths).toEqual(['\\227\\222', '\\227\\\\222']);
   });
 
+  it('gives no two names the same text, not even one that looks like the bytes of another', () => {
+    // In UTF-8, C3 BF is one character, and FF is none.
+    const bytes = [0x5c, 0x33, 0x37, 0xbf, 0xc3, 0xff];
+    let names: number[][] = [[]];
+    const all = Array.from({ length: 5 }, () => {
+      names = names.flatMap((name) => bytes.map((byte) => [...name, byte]));
+      return names;
+    }).flat();
+    const paths = parseTree(treeOf(...all.map((name) => ['100644', name] as const)));
+    expect(new Set(paths.map(({ path }) => path)).size).toBe(all.length);
+  });
+
   it('keeps a byte order mark, which is part of the name', () => {
     expect(parseTree(treeOf(['100644', '\uFEFFa.txt']))[0].path).toBe('\uFEFFa.txt');
   });
