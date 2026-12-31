@@ -318,13 +318,18 @@ export class BitbucketCloudProvider implements GitProvider {
     const perPage = options.perPage ?? 30;
     const ref = options.ref ? await this.resolveSlashRef(slug, options.ref) : '';
 
-    // File history needs the dedicated endpoint; otherwise list the ref's commits.
-    if (options.path) {
-      return this.listFileHistory(slug, ref, options.path, perPage, options.page ?? 1);
-    }
-
     const params = new URLSearchParams({ pagelen: String(perPage) });
     if (options.page) params.set('page', String(options.page));
+    if (options.path) {
+      try {
+        return await this.listFileHistory(slug, ref, options.path, perPage, options.page ?? 1);
+      } catch (error) {
+        if ((error as RepoProviderError).kind !== 'not-found') throw error;
+        // There is no such history of a file that is gone from the ref, only the general one.
+        params.set('path', options.path);
+      }
+    }
+
     const data = await this.getJson<BbPaged<BbCommit>>(
       slug,
       `${repoApi(slug)}/commits/${encodeURIComponent(ref)}?${params}`,

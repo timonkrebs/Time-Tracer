@@ -201,6 +201,34 @@ describe('AzdProvider', () => {
     expect(commits[0]).toMatchObject({ sha: 'c1', authorName: 'Kay', parentShas: null });
   });
 
+  it('lists the commits of a file that the branch does not have any more', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'TF401174' }, { status: 404 }));
+    const author = { name: 'Kay', date: '2022-07-08T00:00:00Z' };
+    const list = ['c2', 'c1'].map((commitId) => ({ commitId, comment: commitId, author }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ value: list }));
+
+    const commits = await provider.listCommits(slug, { ref: 'develop', path: 'src/old.ts' });
+
+    expect(commits.map(({ sha }) => sha)).toEqual(['c2', 'c1']);
+    const [first, second] = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
+    expect(first.searchParams.has('searchCriteria.itemVersion.versionOptions')).toBe(false);
+    first.searchParams.set('searchCriteria.itemVersion.versionOptions', 'previousChange');
+    expect([...second.searchParams].sort()).toEqual([...first.searchParams].sort());
+  });
+
+  it('tells a file that has never been there from one that could not be looked up', async () => {
+    const answer = (status: number): Response => jsonResponse({}, { status });
+    fetchMock.mockResolvedValueOnce(answer(404)).mockResolvedValueOnce(answer(400));
+    await expect(provider.listCommits(slug, { path: 'nowhere.ts' })).rejects.toMatchObject({
+      kind: 'not-found',
+      message: 'No commit history found for this ref or path.',
+    });
+    fetchMock.mockResolvedValueOnce(answer(404)).mockResolvedValueOnce(answer(429));
+    await expect(provider.listCommits(slug, { path: 'old.ts' })).rejects.toMatchObject({
+      kind: 'rate-limited',
+    });
+  });
+
   it('resolves single commits including parents', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

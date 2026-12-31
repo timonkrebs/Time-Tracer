@@ -214,11 +214,20 @@ export class AzdProvider implements GitProvider {
     params.set('searchCriteria.$top', String(perPage));
     params.set('searchCriteria.$skip', String(((options.page ?? 1) - 1) * perPage));
 
-    const data = await this.requestJson<{ value: AzdCommit[] }>(
-      `${repoApi(slug)}/commits?${params}&${API_VERSION}`,
-      { notFound: 'No commit history found for this ref or path.' },
-    );
-    return data.value.map((item) => mapCommit(item, slug));
+    const url = `${repoApi(slug)}/commits?${params}&${API_VERSION}`;
+    const notFound = 'No commit history found for this ref or path.';
+    const list = async (address: string, notFoundStatus?: number): Promise<CommitInfo[]> => {
+      const messages = { notFound, notFoundStatus };
+      const { value } = await this.requestJson<{ value: AzdCommit[] }>(address, messages);
+      return value.map((item) => mapCommit(item, slug));
+    };
+    try {
+      return await list(url);
+    } catch (error) {
+      if (!options.path || (error as RepoProviderError).kind !== 'not-found') throw error;
+      // The history of a file that is gone from the ref goes back from its last change there.
+      return list(`${url}&searchCriteria.itemVersion.versionOptions=previousChange`, 400);
+    }
   }
 
   async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
@@ -277,26 +286,17 @@ export class AzdProvider implements GitProvider {
     };
   }
 
-  private async requestJson<T>(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<T> {
+  private async requestJson<T>(url: string, messages: NotFound): Promise<T> {
     const response = await this.fetchChecked(url, messages);
     return (await response.json()) as T;
   }
 
-  private async requestBytes(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<Uint8Array> {
+  private async requestBytes(url: string, messages: NotFound): Promise<Uint8Array> {
     const response = await this.fetchChecked(url, messages);
     return new Uint8Array(await response.arrayBuffer());
   }
 
-  private async fetchChecked(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<Response> {
+  private async fetchChecked(url: string, messages: NotFound): Promise<Response> {
     // A personal access token authenticates as Basic auth with an empty
     // user name — the scheme Azure DevOps documents for PATs.
     const token = this.tokens.tokenFor('azd');
@@ -332,7 +332,7 @@ export class AzdProvider implements GitProvider {
         'unauthorized',
       );
     }
-    if (response.status === 404) {
+    if (response.status === 404 || response.status === messages.notFoundStatus) {
       throw new RepoProviderError(messages.notFound, messages.notFoundKind ?? 'not-found');
     }
     if (response.status === 429) {
@@ -346,6 +346,14 @@ export class AzdProvider implements GitProvider {
       'unknown',
     );
   }
+}
+
+/** What it means when Azure DevOps does not find what a request asks for. */
+interface NotFound {
+  readonly notFound: string;
+  readonly notFoundKind?: 'not-found' | 'invalid-ref';
+  /** The status it says so with, if not always 404. */
+  readonly notFoundStatus?: number;
 }
 
 /** `https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}` */

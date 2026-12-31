@@ -308,6 +308,22 @@ describe('BitbucketCloudProvider', () => {
     });
   });
 
+  it('lists the commits of a file that the branch does not have any more', async () => {
+    fetchMock.mockImplementation(async (address: string) => {
+      const { pathname, searchParams } = new URL(address);
+      if (!pathname.endsWith('/commits/main')) return jsonResponse({}, { status: 404 });
+      expect(searchParams.get('path')).toBe('src/old.ts');
+      const hash = searchParams.get('page') === '2' ? 'c1' : 'c2';
+      return jsonResponse({ values: [{ hash, message: hash, date: '2026-01-01T00:00:00Z' }] });
+    });
+
+    const options = { ref: 'main', path: 'src/old.ts' };
+    expect(await provider.listCommits(slug, options)).toMatchObject([{ sha: 'c2' }]);
+    expect(await provider.listCommits(slug, { ...options, page: 2 })).toMatchObject([
+      { sha: 'c1' },
+    ]);
+  });
+
   it('pages file history through the opaque next cursors', async () => {
     const historyPage = (hash: string, next?: string) =>
       jsonResponse({
