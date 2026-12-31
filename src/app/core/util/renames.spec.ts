@@ -174,6 +174,24 @@ describe('findRenames', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it('goes by the names first where a mass change has given many files another ending', async () => {
+    const contents: Record<string, string> = {};
+    // 300 files that share 100 names, and 300 that end in .js at first and in .ts then.
+    const all = (time: string, ending: string, length: number) =>
+      Array.from({ length: 300 }, (_, i) => [`${i}/a${i % 100}.js`, `b${i}.${ending}`])
+        .flat()
+        .map((name) => {
+          const oid = `${time} ${name}`;
+          contents[oid] = text(length).replaceAll('line', name.split('.')[0]);
+          return { path: `${time}/${name}`, oid };
+        });
+    const removed = all('old', 'js', 10);
+    const renames = await findRenames(removed, all('new', 'ts', 11), from(contents));
+    expect(renames.size).toBe(600);
+    expect(renames.get('new/207/a7.js')).toBe('old/207/a7.js');
+    expect(renames.get('new/b7.ts')).toBe('old/b7.js');
+  });
+
   it('does not even pair up the files of a mass change', async () => {
     let looks = 0;
     const counted = (prefix: string) =>

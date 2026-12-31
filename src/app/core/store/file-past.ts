@@ -63,6 +63,9 @@ export interface PastSource {
 /** Files that are compared at most to find out which of them has moved. */
 const MAX_COMPARED = 3;
 
+/** Lists of changes may be cut from this length on (GitHub's comparisons), mostly tacitly. */
+const MAY_BE_CUT = 300;
+
 /** Whether somebody still waits for the answer. */
 type Wanted = () => boolean;
 
@@ -197,6 +200,7 @@ export class FilePast {
     wanted: Wanted,
   ): Promise<string | null | undefined> {
     const name = stemOf(path);
+    let isNew = false;
     for (const from of parent === parentShas[0] ? [undefined, parent] : [parent]) {
       const changes = await this.source.changes(sha, from);
       if (!wanted()) return null;
@@ -204,36 +208,41 @@ export class FilePast {
       if (!change) continue;
       // Older GitLab servers list no merges, not even the one that a path begins with.
       if (change.status === 'modified') return path;
-      const source = renamedFrom(change);
-      if (source !== null) return source;
+      const known = renamedFrom(change);
+      if (known !== null) return known;
       // Of a very large commit, a host may say so of each file that was edited as well.
       const gone = changes.filter((entry) => isRemoval(entry) && stemOf(entry.path) === name);
-      return (await this.likest(path, sha, gone, parent)) ?? null;
+      const source = await this.likest(path, sha, gone, parent);
+      if (source !== null || changes.length < MAY_BE_CUT) return source;
+      isNew = true; // unless the list leaves out the one that is gone
+      break;
     }
     const [before, after] = await Promise.all([parent, sha].map(this.source.tree));
-    if (!before || !after) return undefined; // what is left out need not be gone
+    if (!before || !after) return isNew ? null : undefined; // what is left out need not be gone
     const file = after.find((entry) => entry.path === path);
     const left = new Set(after.map((entry) => entry.path));
     const gone = before.filter((entry) => entry.kind === 'file' && !left.has(entry.path));
     // Hardly any, say, when all of the code came in at once: then that settles it.
-    if (gone.length <= MAX_COMPARED) return (await this.likest(path, sha, gone, parent)) ?? null;
+    if (gone.length <= MAX_COMPARED) return this.likest(path, sha, gone, parent);
     // Where that many files have moved, most have kept their content or their names.
     const same = gone.filter((entry) => entry.sha === file?.sha);
     const likely = same.length > 0 ? same : gone.filter((entry) => stemOf(entry.path) === name);
-    return this.likest(path, sha, likely, parent);
+    const source = await this.likest(path, sha, likely, parent);
+    return source === null && !isNew ? undefined : source;
   }
 
   /**
    * Which of the files that are `gone` since `parent` the one at `path` was before `sha`,
-   * going by their content; undefined when it is like none of them. Each is a request, so
-   * of many it compares only those whose place was most like the new one.
+   * going by their content; null when it is like none of them. Each is a request, so of many
+   * it compares only those whose place was most like the new one: undefined when it is like
+   * none of these.
    */
   private async likest(
     path: string,
     sha: string,
     gone: readonly { readonly path: string }[],
     parent: string,
-  ): Promise<string | undefined> {
+  ): Promise<string | null | undefined> {
     const likely = [...gone]
       .sort((a, b) => likeness(b.path, path) - likeness(a.path, path))
       .slice(0, MAX_COMPARED);
@@ -244,7 +253,8 @@ export class FilePast {
       const file = await this.source.file(id || path, id ? parent : sha);
       return file?.kind === 'text' ? file.text : null;
     };
-    return (await findRenames(old, [{ path, oid: '' }], read)).get(path);
+    const source = (await findRenames(old, [{ path, oid: '' }], read)).get(path);
+    return source ?? (gone.length > MAX_COMPARED ? undefined : null);
   }
 
   /** The commit `sha`, if it is listed among those that have changed `path`. */

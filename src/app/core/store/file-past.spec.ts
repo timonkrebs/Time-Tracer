@@ -475,7 +475,42 @@ describe('FilePast', () => {
       ]);
       open(repository, 'c2', 'host', { list: unpaired });
       expect(await before('src/a.ts', 'c2')).toEqual([]);
+      expect(requests).not.toContain('tree of c1');
     });
+
+    it('is not told where more of that name are gone than are compared, and none is alike', async () => {
+      const gone = ['a', 'b', 'c'].map((dir) => [`src/${dir}/a.ts`, `${dir}\n`]);
+      const repository = new FakePast([
+        [c2, { 'src/a.ts': 'A\nB\nC\n' }],
+        [c1, { ...Object.fromEntries(gone), 'lib/a.ts': 'A\nB\nX\n' }],
+      ]);
+      open(repository, 'c2', 'host', { list: unpaired });
+      expect(await before('src/a.ts', 'c2')).toEqual([expect.stringContaining('so many files')]);
+    });
+
+    it.each<[string, number, { content?: string; isCut?: boolean }, string[][]]>([
+      ['is told by the files that are gone', 300, {}, [['lib/a.ts', 'A\nB\nX\n', 'c1']]],
+      ['is new after all where none is alike', 300, { content: 'X\nY\nZ\n' }, []],
+      ['is new after all where not all are listed', 300, { isCut: true }, []],
+      ['is new: a shorter list is complete', 299, {}, []],
+    ])(
+      'in a list that may not be complete %s',
+      async (_, length, { content = 'A\nB\nX\n', isCut = false }, expected) => {
+        const repository = new FakePast([
+          [c2, { 'src/a.ts': 'A\nB\nC\n' }],
+          [c1, { 'lib/a.ts': content, 'lib/1': '1\n', 'lib/2': '2\n', 'lib/3': '3\n' }],
+        ]);
+        const others = Array.from({ length: length - 1 }, (_, i) => ({
+          path: `src/${i}`,
+          status: 'added',
+        }));
+        const list = () => [{ path: 'src/a.ts', status: 'added' }, ...others];
+        open(repository, 'c2', 'host', { list, isCut });
+        expect(await before('src/a.ts', 'c2')).toEqual(expected);
+        expect(requests).not.toContain('changes of c2 since c1');
+        expect(requests.includes('tree of c1')).toBe(length === 300);
+      },
+    );
 
     it.each([
       ['in the same folder', 'lib/%/index.ts', 'src/%/index.ts'],

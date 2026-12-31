@@ -172,6 +172,7 @@ describe('AzdProvider', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('latestProcessedChange=true');
     expect(fetchMock.mock.calls[1][0]).toContain('/blobs/blob9?$format=octetStream');
     expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'blob9', maker: 'c1' });
+    expect(provider.namesMaker).toBe(true);
   });
 
   it('lists commits with itemPath and paging criteria (parents unknown)', async () => {
@@ -282,6 +283,11 @@ describe('AzdProvider', () => {
     ]);
     // Not from `commits/c1/changes`, which takes a sign-in even in public projects.
     expect(fetchMock.mock.calls[0][0]).toContain(address);
+  });
+
+  it('knows a commit without changes', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ allChangesIncluded: true, changeCounts: {} }));
+    expect(await provider.getCommitFiles(slug, 'c1')).toEqual([]);
   });
 
   it('explains anonymous access to private projects (sign-in answer)', async () => {

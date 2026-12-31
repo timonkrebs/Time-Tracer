@@ -124,6 +124,7 @@ describe('GitlabProvider', () => {
       'https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab/repository/files/docs%2Fmy%20file.md?ref=abc',
     );
     expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'b1', maker: 'c1' });
+    expect(provider.namesMaker).toBe(true);
 
     // The same for a file of the tree: its blob would not say that.
     const entry = { path: 'docs/my file.md', name: 'my file.md', kind: 'file', sha: 'b1' } as const;
