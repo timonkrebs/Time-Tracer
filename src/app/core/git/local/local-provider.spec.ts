@@ -649,6 +649,15 @@ describe('LocalGitProvider', () => {
     ]);
   });
 
+  it('compares a commit with another parent than its first', async () => {
+    const parent = [c2, c3];
+    const merge = await git.commit({ fs, dir: '/', message: 'merge', author, parent });
+    expect(await provider.getCommitFiles(slug, merge)).toEqual([
+      { path: 'greeting.txt', status: 'renamed', previousPath: 'hello.txt' },
+    ]);
+    expect(await provider.getCommitFiles(slug, merge, c3)).toEqual([]);
+  });
+
   it('recognizes a file that was edited in the commit that moved it', async () => {
     const body = 'first line\nsecond line\nthird line\nfourth line\n';
     await fs.promises.writeFile('/notes.md', body);
@@ -671,6 +680,54 @@ describe('LocalGitProvider', () => {
         { path: 'unrelated.md', status: 'added' },
       ]),
     );
+  });
+
+  describe('previousPath', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\n`);
+
+    /** Commits exactly these files, by path; `parent` defaults to the tip. */
+    async function commit(files: Record<string, string>, parent?: string[]): Promise<string> {
+      for (const path of await git.listFiles({ fs, dir: '/' })) {
+        await git.remove({ fs, dir: '/', filepath: path });
+      }
+      for (const [filepath, text] of Object.entries(files)) {
+        const oid = await git.writeBlob({ fs, dir: '/', blob: new TextEncoder().encode(text) });
+        await git.updateIndex({ fs, dir: '/', filepath, oid, add: true, mode: 0o100644 });
+      }
+      return git.commit({ fs, dir: '/', message: 'files', author, parent });
+    }
+
+    it('names the path that a file had before the commit', async () => {
+      expect(await provider.previousPath(slug, 'greeting.txt', c3, c2)).toBe('hello.txt');
+    });
+
+    it('names none for a file that was there already, or that is new', async () => {
+      expect(await provider.previousPath(slug, 'hello.txt', c2, c1)).toBeNull();
+      const next = await commit({ 'greeting.txt': 'one\ntwo\n', 'new.txt': 'one\ntwo\n' });
+      expect(await provider.previousPath(slug, 'new.txt', next, c3)).toBeNull(); // a copy
+    });
+
+    // The changed files of a merge are those since its first parent.
+    it('looks at the parent that is asked for', async () => {
+      const text = lines.join('');
+      const base = await commit({ 'old.ts': text, 'other.ts': 'x\n' });
+      const main = await commit({ 'new.ts': text, 'other.ts': 'x\n' }, [base]);
+      const side = await commit({ 'old.ts': `${text}more\n`, 'other.ts': 'x\n' }, [base]);
+      const merge = await commit({ 'new.ts': `${text}more\n`, 'other.ts': 'x\n' }, [main, side]);
+
+      expect(await provider.previousPath(slug, 'new.ts', merge, main)).toBeNull();
+      expect(await provider.previousPath(slug, 'new.ts', merge, side)).toBe('old.ts');
+    });
+
+    it('compares an edited file with all that are gone, however many', async () => {
+      const gone = Object.fromEntries(
+        Array.from({ length: 300 }, (_, i) => [`gone/${i}.js`, `${i}\n`.repeat(20)]),
+      );
+      const before = await commit({ ...gone, 'src/shop.js': lines.join('') });
+      const after = await commit({ 'src/shop.ts': lines.join('').replace('line 3', 'typed 3') });
+
+      expect(await provider.previousPath(slug, 'src/shop.ts', after, before)).toBe('src/shop.js');
+    });
   });
 
   it('reports modified files and recurses into nested subtrees', async () => {

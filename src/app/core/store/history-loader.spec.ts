@@ -188,7 +188,7 @@ describe('HistoryLoader', () => {
 
     expect(await loader.loadWhile('a.ts', always)).toMatchObject({
       status: 'error',
-      error: 'a.ts#3 failed',
+      error: { message: 'a.ts#3 failed', kind: 'network' },
       hasMore: true,
     });
     expect(shas('a.ts')).toEqual(['a1', 'a2', 'a3', 'a4']);
@@ -214,7 +214,8 @@ describe('HistoryLoader', () => {
     await loader.loadMore('a.ts');
 
     // Blame asks again as soon as there is more to work with.
-    expect(await loader.load('a.ts')).toMatchObject({ error: 'a.ts#2 failed', pages: 1 });
+    const error = { message: 'a.ts#2 failed' };
+    expect(await loader.load('a.ts')).toMatchObject({ error, pages: 1 });
     expect(shas('a.ts')).toEqual(['a1', 'a2']);
     expect(requests).toEqual(['a.ts#1', 'a.ts#2']);
   });

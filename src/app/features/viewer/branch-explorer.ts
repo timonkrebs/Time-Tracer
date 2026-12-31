@@ -25,6 +25,7 @@ import {
   CollapsedNode,
   CommitCompare,
   CommitNode,
+  GraphCommit,
   compareCommits,
   layoutBranchGraph,
 } from '../../core/util/branch-graph';
@@ -688,7 +689,7 @@ interface SizeScale {
                               path: file.path,
                               sha: commit.sha,
                               previousPath: file.previousPath,
-                              merge: commit.parentShas.length > 1,
+                              merge: (commit.parentShas?.length ?? 0) > 1,
                             })
                           "
                           [title]="'Open the diff of ' + file.path + ' at this commit'"
@@ -755,9 +756,9 @@ interface SizeScale {
                 {{ size.files }} {{ size.files === 1 ? 'file' : 'files' }}
               </span>
             }
-            @if (commit.parentShas.length > 0) {
+            @if (commit.parentShas?.length) {
               <span class="flex shrink-0 items-center gap-1 text-zinc-500">
-                {{ commit.parentShas.length === 1 ? 'parent' : 'parents' }}
+                {{ commit.parentShas?.length === 1 ? 'parent' : 'parents' }}
                 @for (parent of commit.parentShas; track parent) {
                   @if (isLoaded(parent)) {
                     <button
@@ -944,7 +945,7 @@ export class BranchExplorer {
     let maxMerge = 0;
     for (const [sha, size] of sizes) {
       const value = useLines ? size.additions + size.deletions : size.files;
-      if ((commits.get(sha)?.parentShas.length ?? 0) > 1) {
+      if ((commits.get(sha)?.parentShas?.length ?? 0) > 1) {
         if (value > maxMerge) maxMerge = value;
       } else if (value > maxPlain) {
         maxPlain = value;
@@ -1000,10 +1001,18 @@ export class BranchExplorer {
     return map;
   });
 
+  /** The commits as the layout takes them: one whose parents are not known stands alone. */
+  private readonly graphCommits = computed<readonly GraphCommit[]>(() =>
+    (this.readyState()?.commits ?? []).map((commit) => ({
+      ...commit,
+      parentShas: commit.parentShas ?? [],
+    })),
+  );
+
   private readonly graph = computed<BranchGraph | null>(() => {
     const state = this.readyState();
     if (!state) return null;
-    return layoutBranchGraph(state.commits, state.heads, {
+    return layoutBranchGraph(this.graphCommits(), state.heads, {
       expanded: this.expanded(),
       // Tagged commits keep their chips visible instead of folding into pills.
       pinned: new Set(this.tagsBySha().keys()),
@@ -1152,7 +1161,7 @@ export class BranchExplorer {
     // previous repository/ref must not produce a bogus empty comparison.
     const commits = this.commitsBySha();
     if (!commits.has(from) || !commits.has(to)) return null;
-    return compareCommits(state.commits, from, to);
+    return compareCommits(this.graphCommits(), from, to);
   });
 
   /** Summary for the comparison bar; null while no comparison is complete. */

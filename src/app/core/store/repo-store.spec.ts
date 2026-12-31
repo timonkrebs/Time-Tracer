@@ -4,6 +4,7 @@ import { GIT_PROVIDERS, GitProvider, RepoWebLinks } from '../git/git-provider';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -16,6 +17,7 @@ import {
 } from '../models';
 import { relatedFiles } from '../util/co-change';
 import { AnalysisRunner } from './analysis-runner';
+import { FakePast, commit, inLine, listed } from './fake-past';
 import { RepoStore, SurvivalState } from './repo-store';
 
 const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
@@ -85,7 +87,7 @@ class FakeProvider implements GitProvider {
     perPage?: number;
   }) => Promise<CommitInfo[]> = () => Promise.resolve([]);
   lastChange?: GitProvider['lastChange'];
-  commitResult: (sha: string) => Promise<CommitInfo> = (sha) => Promise.resolve(commit(sha));
+  commitResult: (sha: string) => Promise<FullCommit> = (sha) => Promise.resolve(commit(sha));
 
   source: object | null = null;
   sourceOf(): object | null {
@@ -136,7 +138,7 @@ class FakeProvider implements GitProvider {
     this.listCommitsCalls.push(options);
     return this.listCommitsResult(options);
   }
-  getCommit(_slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  getCommit(_slug: RepoSlug, sha: string): Promise<FullCommit> {
     this.getCommitCalls.push(sha);
     return this.commitResult(sha);
   }
@@ -157,80 +159,13 @@ class FakeProvider implements GitProvider {
   }
 }
 
-function commit(sha: string, parents: string[] = []): CommitInfo {
-  return {
-    sha,
-    message: `commit ${sha}`,
-    summary: `commit ${sha}`,
-    authorName: 'Ada',
-    authorEmail: null,
-    authoredAt: '2026-01-01T00:00:00Z',
-    htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-    parentShas: parents,
-  };
-}
-
-/**
- * A file's past as `[commit, its text there]`, newest first. A provider either
- * simplifies it like `git log -- <path>`, as the hosts do, or names what every
- * branch did, as a local repository does.
- */
-class FilePast {
-  private readonly texts: ReadonlyMap<string, string>;
-  private readonly commits: readonly CommitInfo[];
-
-  constructor(past: readonly (readonly [commit: CommitInfo, text: string])[]) {
-    this.commits = past.map(([entry]) => entry);
-    this.texts = new Map(past.map(([entry, text]) => [entry.sha, text]));
-  }
-
-  textAt = (sha: string): string => this.texts.get(sha)!;
-
-  /** Follows whoever has the same text, else every parent. */
-  private maker(sha: string): CommitInfo {
-    const at = this.commits.find((entry) => entry.sha === sha)!;
-    const same = at.parentShas.find((parent) => this.textAt(parent) === this.textAt(sha));
-    return same === undefined ? at : this.maker(same);
-  }
-
-  simplified = (from: string): CommitInfo[] => {
-    const seen = new Set<CommitInfo>();
-    const visit = (sha: string): void => {
-      const entry = this.maker(sha);
-      if (seen.has(entry)) return;
-      seen.add(entry);
-      entry.parentShas.forEach(visit);
-    };
-    visit(from);
-    return this.commits.filter((entry) => seen.has(entry));
-  };
-
-  /** Serves this past for every file, with `tip` as the head of the branch. */
-  serve(provider: FakeProvider, tip: string, local = false): void {
-    const file = (path: string, ref: string): Promise<RepoFile> => {
-      const text = this.textAt(ref);
-      return Promise.resolve({ kind: 'text', path, sha: `at-${ref}`, size: text.length, text });
-    };
-    provider.fileResult = (entry) => file(entry.path, tip);
-    provider.fileAtRefResult = file;
-    const shaOf = (ref?: string): string => (!ref || ref === 'main' ? tip : ref);
-    provider.listCommitsResult = ({ ref, page = 1, perPage = 30 }) =>
-      Promise.resolve(this.simplified(shaOf(ref)).slice((page - 1) * perPage, page * perPage));
-    if (!local) return;
-    provider.id = 'local';
-    provider.listCommitsResult = () =>
-      Promise.resolve(this.commits.filter((entry) => this.maker(entry.sha) === entry));
-    provider.lastChange = (_slug, _path, ref) => Promise.resolve(this.maker(shaOf(ref)));
-  }
-}
-
 /**
  * Two pull requests branch off b0 and both edit the file: b1 inserts P1, b2 inserts P2.
  * m1 merges b1 (the file is b1's, so the listing skips m1); m2 merges b2 and is listed
  * because it differs from both parents. Date order interleaves the branches:
  * [m2, b2, b1, b0].
  */
-const merged: readonly (readonly [CommitInfo, string])[] = [
+const merged: readonly (readonly [FullCommit, string])[] = [
   [commit('m2', ['m1', 'b2']), 'A\nP1\nB\nP2\nC\n'],
   [commit('m1', ['b0', 'b1']), 'A\nP1\nB\nC\n'],
   [commit('b2', ['b0']), 'A\nB\nP2\nC\n'],
@@ -242,8 +177,8 @@ const merged: readonly (readonly [CommitInfo, string])[] = [
  * Since then, c39 to c0 have each put a line on top, on a single branch. Right before
  * each of them is another commit, x39 to x0, which left the file alone.
  */
-const longSinceMerged = new FilePast([
-  ...Array.from({ length: 40 }, (_, i) => i).flatMap((i): [CommitInfo, string][] => {
+const longSinceMerged = new FakePast([
+  ...Array.from({ length: 40 }, (_, i) => i).flatMap((i): [FullCommit, string][] => {
     const text = (from: number): string =>
       Array.from({ length: 40 - from }, (_, k) => `line of c${from + k}\n`).join('') + merged[0][1];
     return [
@@ -253,6 +188,11 @@ const longSinceMerged = new FilePast([
   }),
   ...merged,
 ]);
+
+/** Takes away what tells a local folder, where blame and traces go all the way at once. */
+function onHost(provider: FakeProvider): void {
+  provider.primeHistories = undefined as never;
+}
 
 /** Has the versions at `shas` be too large to be read. */
 function tooLarge(provider: FakeProvider, ...shas: string[]): void {
@@ -264,7 +204,7 @@ function tooLarge(provider: FakeProvider, ...shas: string[]): void {
 }
 
 /** c3 made a small file large, and c4 made it small again. */
-const swollen = new FilePast([
+const swollen = new FakePast([
   [commit('c5', ['c4']), 'A\nB\nC\nD\nE\n'],
   [commit('c4', ['c3']), 'A\nB\nC\nD\n'],
   [commit('c3', ['c2']), 'A\nB\nC\nD\nmuch\nmore\n'],
@@ -276,7 +216,7 @@ const swollen = new FilePast([
  * The clock of whoever made b0 was ahead: it is listed before c1, which has its lines
  * from there by way of g, a commit that left the file alone.
  */
-const clockAhead = new FilePast([
+const clockAhead = new FakePast([
   [commit('m', ['c1', 's1']), 'S\nA\nB\nC\n'],
   [commit('s1', ['b0']), 'S\nA\nB\n'],
   [commit('b0'), 'A\nB\n'],
@@ -289,7 +229,7 @@ const clockAhead = new FilePast([
  * Just before each one is another commit (x0 to x199), which left the file alone.
  */
 function serveLongPast(provider: FakeProvider): void {
-  provider.primeHistories = undefined as never; // what tells a local folder
+  onHost(provider);
   provider.listCommitsResult = ({ ref, page = 1, perPage = 30 }) => {
     if (ref === 'elsewhere') return Promise.resolve([]);
     const from = ref === 'main' ? 0 : Number(ref!.slice(1));
@@ -634,7 +574,7 @@ describe('RepoStore', () => {
   });
 
   it('keeps a commit that arrives late out of the next repository', async () => {
-    const late = deferred<CommitInfo>();
+    const late = deferred<FullCommit>();
     provider.commitResult = () => late.promise;
     await store.loadRepo(slug);
     const diff = store.loadDiff('README.md', 'c1');
@@ -1094,20 +1034,20 @@ describe('RepoStore', () => {
       });
 
       it.each([
-        ['c170', 'c171', 1],
-        ['x170', 'c170', 0],
-        ['c199', undefined, 1],
-      ])('take at most a request at a version too far back: %s', async (at, before, requests) => {
+        ['c170', 'c171'],
+        ['x170', 'c170'],
+        ['c199', undefined],
+      ])('take no request once a version too far back is on screen: %s', async (at, before) => {
         await follow(at);
         const { length } = provider.listCommitsCalls;
         expect(await older(at)).toBe(before);
-        expect(provider.listCommitsCalls).toHaveLength(length + requests);
+        expect(provider.listCommitsCalls).toHaveLength(length);
       });
 
       it('are found on a host that names no parents, too', async () => {
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = async (options) =>
-          (await answer(options)).map((listed) => ({ ...listed, parentShas: [] }));
+          (await answer(options)).map(({ sha }) => listed(sha));
         expect(await older('c170')).toBe('c171');
       });
 
@@ -1124,14 +1064,13 @@ describe('RepoStore', () => {
           expect(store.viewAtCommit()?.summary).toBe(`commit c${at + 1}`);
           await store.loadHistory('README.md', next!.sha);
         }
-        expect(provider.listCommitsCalls).toHaveLength(length + 3);
+        expect(provider.listCommitsCalls).toHaveLength(length + 2);
         expect(provider.getCommitCalls).toEqual([]);
       });
 
       it.each([
         ['the first page', 'main'],
         ['who made the version', 'c170'],
-        ['what was there before', 'x171'],
       ])('are no matter of the next repository, loaded before %s arrives', async (_, ref) => {
         const answer = provider.listCommitsResult;
         const late = deferred<CommitInfo[]>();
@@ -1153,13 +1092,13 @@ describe('RepoStore', () => {
 
       it('begin with the one that made it also where newer edits were discarded', async () => {
         // m took the file from b1, and x left it alone. Neither is listed, but s1 is.
-        new FilePast([
+        new FakePast([
           [commit('x', ['m']), 'P\nA\n'],
           [commit('m', ['b1', 's1']), 'P\nA\n'],
           [commit('s1', ['b0']), 'A\nQ\n'],
           [commit('b1', ['b0']), 'P\nA\n'],
           [commit('b0'), 'A\n'],
-        ]).serve(provider, 'x', true);
+        ]).serve(provider, 'x', 'local');
         await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
         await store.openFile('README.md', 'x');
 
@@ -1169,13 +1108,12 @@ describe('RepoStore', () => {
       });
 
       it('go back to one that a wrong clock lists before the version', async () => {
-        clockAhead.serve(provider, 'm', true);
+        clockAhead.serve(provider, 'm', 'local');
         const elsewhere = [commit('z')]; // what the branch on screen has
         provider.listCommitsResult = ({ ref }) =>
-          Promise.resolve(ref === 'main' ? elsewhere : clockAhead.simplified(ref!));
+          Promise.resolve(ref === 'main' ? elsewhere : [commit('b0'), commit('c1', ['g'])]);
         await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
 
-        expect(clockAhead.simplified('c1').map(({ sha }) => sha)).toEqual(['b0', 'c1']);
         expect(await older('c1')).toBe('b0');
       });
 
@@ -1492,7 +1430,7 @@ describe('RepoStore', () => {
 
     it('refetches cached commits that lack parents (Azure DevOps lists)', async () => {
       // A history entry without parent ids must not be mistaken for a root.
-      provider.listCommitsResult = () => Promise.resolve([commit('child', [])]);
+      provider.listCommitsResult = () => Promise.resolve([listed('child')]);
       await store.loadHistory('README.md');
       provider.commitResult = (sha) => Promise.resolve(commit(sha, ['parent']));
 
@@ -1561,8 +1499,7 @@ describe('RepoStore', () => {
     }
 
     it('attributes every line to the commit that introduced it', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB2\nC3\n');
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c2' ? 'A\nB2\n' : 'A\n');
@@ -1584,8 +1521,7 @@ describe('RepoStore', () => {
     });
 
     it('blames a historical version from its anchor in the history', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c2' ? 'A\nB2\n' : 'A\n');
 
@@ -1597,7 +1533,7 @@ describe('RepoStore', () => {
     });
 
     it('keeps a moved line attributed to the commit that introduced it', async () => {
-      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nC\nB\n');
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c2' ? 'A\nC\nB\n' : 'A\nB\nC\n');
@@ -1611,11 +1547,13 @@ describe('RepoStore', () => {
     });
 
     it('marks lines beyond the loaded pages as older and extends later', async () => {
+      onHost(provider);
       // A full page of 30 commits ⇒ hasMore. Version at c_i = lines L_i…L_29.
-      const pageOne = Array.from({ length: 30 }, (_, i) => commit(`c${i}`));
+      const all = inLine(...Array.from({ length: 31 }, (_, i) => `c${i}`));
       const textFor = (i: number): string =>
         Array.from({ length: 30 - i }, (_, k) => `L${i + k}`).join('\n') + '\n';
-      provider.listCommitsResult = () => Promise.resolve(pageOne);
+      provider.listCommitsResult = ({ page = 1 }) =>
+        Promise.resolve(all.slice((page - 1) * 30, page * 30));
       provider.fileResult = (entry) => text(entry.path, entry.sha, textFor(0));
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c30' ? textFor(29) : textFor(Number(ref.slice(1))));
@@ -1631,8 +1569,7 @@ describe('RepoStore', () => {
       expect(ownerShas()[29]).toBe('older');
 
       // The next page completes the history; blame extends incrementally.
-      provider.listCommitsResult = () => Promise.resolve([commit('c30')]);
-      await store.blameFurther('README.md', null, () => true);
+      store.blameFurther('README.md', null);
       await store.loadBlame('README.md');
 
       blame = store.selectedBlame();
@@ -1646,8 +1583,7 @@ describe('RepoStore', () => {
       const asked = (): string[] => provider.fileAtRefCalls.map(({ ref }) => ref);
       const versions = (from: number, to: number): string[] =>
         Array.from({ length: to - from + 1 }, (_, i) => `c${from + i}`);
-      const further = (at: string | null = null): Promise<void> =>
-        store.blameFurther('README.md', at, () => true);
+      const further = (at: string | null = null): void => store.blameFurther('README.md', at);
       /** A link to a commit just before c100 has listed 120 of them. */
       const afterLink = async (at: string | null = null, link = 'x100'): Promise<void> => {
         await follow(link);
@@ -1673,7 +1609,7 @@ describe('RepoStore', () => {
         expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
         const requests = provider.listCommitsCalls.length;
 
-        await further(at);
+        further(at);
         await store.loadBlame('README.md', at);
         expect(asked()).toEqual([...first, ...next]);
         expect(provider.listCommitsCalls).toHaveLength(requests); // those commits were there
@@ -1682,19 +1618,19 @@ describe('RepoStore', () => {
       it('a whole one also where the version is the last of its page', async () => {
         await store.openFile('README.md', 'c29');
         await store.loadBlame('README.md', 'c29');
-        expect(asked()).toEqual(['c29']);
+        expect(asked()).toEqual(versions(29, 58));
 
-        await further('c29');
+        further('c29');
         await store.loadBlame('README.md', 'c29');
-        expect(asked()).toEqual(versions(29, 59));
+        expect(asked()).toEqual(versions(29, 88));
       });
 
       it.each([
-        ['while the commits are looked up', () => Promise.all([further(), further()])],
+        ['one after the other', () => [further(), further()]],
         [
           'while it is on its way',
           async () => {
-            await further();
+            further();
             const version = deferred<void>();
             provider.fileAtRefResult = async (path, ref) => {
               await version.promise;
@@ -1702,7 +1638,7 @@ describe('RepoStore', () => {
             };
             const blame = store.loadBlame('README.md');
             await vi.waitFor(() => expect(asked()).toHaveLength(30));
-            await further();
+            further();
             version.resolve();
             await blame;
           },
@@ -1720,40 +1656,32 @@ describe('RepoStore', () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
         expect(ownerShas()).toEqual(['c0']);
-        await further();
+        further();
         await store.loadBlame('README.md', 'c1');
-        expect(asked()).toEqual(versions(1, 29));
+        expect(asked()).toEqual(versions(1, 30));
       });
 
-      it('from a version that the search has not reached, once that is found', async () => {
-        await store.openFile('README.md', 'c170');
-        await store.loadBlame('README.md', 'c170');
-        expect(ownerShas()).toEqual(['older']);
-
-        await further('c170');
-        await store.loadBlame('README.md', 'c170');
-        expect(asked()).toEqual(versions(170, 199));
+      it.each(['c171', 'x171'])('from one far back, without looking for it: %s', async (at) => {
+        await store.openFile('README.md', at);
+        await store.loadBlame('README.md', at);
+        expect(asked()).toEqual([at, ...versions(172, 199)]);
         expect(ownerShas()).toEqual(['c199']);
+        const requests = provider.listCommitsCalls.map(({ ref, page = 1 }) => [ref, page]);
+        expect(requests).toEqual([
+          ['main', 1],
+          [at, 1],
+        ]);
 
         // The way to that version does not count for others.
         await store.openFile('README.md');
         await store.loadBlame('README.md');
-        expect(asked().slice(30)).toEqual(versions(1, 29));
-      });
-
-      it('no further, and says why, for a version that no page lists', async () => {
-        const answer = provider.listCommitsResult;
-        provider.listCommitsResult = async (options) =>
-          (await answer(options)).filter(({ sha }) => options.ref !== 'main' || sha !== 'c170');
-        await store.openFile('README.md', 'c170');
-        await store.loadBlame('README.md', 'c170');
-        await expect(further('c170')).rejects.toThrow('not part of');
+        expect(asked().slice(29)).toEqual(versions(1, 29));
       });
 
       it.each([
-        ['that is found', null],
-        ['that is still looked for', 'c170'],
-      ])('with the page on its way when the reader turns away: a version %s', async (_, at) => {
+        ['the current version', null],
+        ['one far back', 'c100'],
+      ])('with a page on its way when the reader turns away: from %s', async (_, at) => {
         await store.openFile('README.md', at);
         await store.loadBlame('README.md', at);
         provider.fileAtRefCalls.length = 0;
@@ -1764,11 +1692,12 @@ describe('RepoStore', () => {
           return answer(options);
         };
         const { length } = provider.listCommitsCalls;
-        await store.blameFurther('README.md', at, () => waits).catch(() => {});
+        further(at);
+        await store.loadBlame('README.md', at, () => waits);
         expect(provider.listCommitsCalls).toHaveLength(length + 1);
 
         await store.loadBlame('README.md', at); // back again
-        expect(asked()).toEqual(at ? versions(171, 179) : versions(30, 59));
+        expect(asked()).toEqual(at ? versions(130, 159) : versions(30, 59));
       });
 
       it('to the beginning in the end, without another page when all are there', async () => {
@@ -1785,7 +1714,7 @@ describe('RepoStore', () => {
           await version.promise;
           return text(path, ref, 'same\n');
         };
-        await further();
+        further();
         const again = store.loadBlame('README.md');
         await vi.waitFor(() => expect(asked()).toEqual(versions(1, 30)));
         // The mark stays meanwhile, and the view can tell that there is more to come.
@@ -1804,12 +1733,13 @@ describe('RepoStore', () => {
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = () =>
           Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
-        await expect(further()).rejects.toThrow('limit reached');
+        further();
         await store.loadBlame('README.md');
+        expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
         expect(asked()).toEqual(versions(1, 29));
 
         provider.listCommitsResult = answer;
-        await further();
+        further(); // in vain: it is to be tried again
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, 59));
       });
@@ -1866,7 +1796,7 @@ describe('RepoStore', () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
         await store.loadAllHistory(true);
-        await further();
+        further();
         await store.loadBlame('README.md');
         expect(asked()).toEqual(versions(1, 199));
       });
@@ -1877,10 +1807,11 @@ describe('RepoStore', () => {
         const answer = provider.listCommitsResult;
         const page = deferred<CommitInfo[]>();
         provider.listCommitsResult = () => page.promise;
-        const click = further();
+        further();
+        const run = store.loadBlame('README.md');
         await store.loadRepo({ provider: 'github', owner: 'other', repo: 'repo' });
         page.resolve([]);
-        await click.catch(() => {}); // nobody waits for it any more
+        await run;
 
         provider.listCommitsResult = answer;
         await afterLink();
@@ -1964,7 +1895,7 @@ describe('RepoStore', () => {
       it('no further when there is more to go by, but nobody needs it', async () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
-        await further();
+        further();
         await store.loadBlame('README.md', null, () => false);
         expect(asked()).toEqual(versions(1, 29));
       });
@@ -2018,11 +1949,7 @@ describe('RepoStore', () => {
         provider.primeHistories = () => Promise.resolve();
         await afterLink();
         await store.loadBlame('README.md');
-        expect(asked()).toEqual(versions(1, 119));
-
-        await further();
-        await store.loadBlame('README.md');
-        expect(asked()).toEqual(versions(1, 149));
+        expect(asked()).toEqual(versions(1, 199));
       });
 
       it('also along parallel branches', async () => {
@@ -2033,7 +1960,7 @@ describe('RepoStore', () => {
           (await answer(options)).map(({ sha }) => commit(sha, parents(sha)));
         await afterLink();
         await store.loadBlame('README.md');
-        expect(asked()).toEqual(versions(1, 30)); // the last one for the parent of c29
+        expect(asked()).toEqual(versions(1, 29)); // c1 has all lines, so c2 is not read for c0
         expect(ownerShas()).toEqual(['older']);
       });
     });
@@ -2050,7 +1977,7 @@ describe('RepoStore', () => {
     });
 
     it('is unavailable at a commit that has not got the file', async () => {
-      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
       const gone = new RepoProviderError('"README.md" does not exist at c2.', 'not-found');
       provider.fileAtRefResult = () => Promise.reject(gone);
       await store.openFile('README.md', 'c2');
@@ -2060,7 +1987,7 @@ describe('RepoStore', () => {
     });
 
     it('is unavailable for a file that the branch has deleted, or never had', async () => {
-      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
       for (const path of ['deleted.md', 'src']) {
         await store.loadBlame(path);
         expect(store.blameFor(path, null)).toMatchObject({ status: 'unavailable' });
@@ -2068,28 +1995,31 @@ describe('RepoStore', () => {
 
       provider.listCommitsResult = () => Promise.resolve([]);
       await store.loadBlame('elsewhere.md', 'side');
-      const message = 'No commit history found for this file on this branch.';
+      const message = 'No commit history found for this file.';
       expect(store.blameFor('elsewhere.md', 'side')).toMatchObject({
         status: 'unavailable',
         message,
       });
     });
 
-    it('is unavailable when the viewed version is not in the history', async () => {
+    it('blames a version from another branch by its own past', async () => {
       provider.listCommitsResult = ({ ref }) =>
-        Promise.resolve([commit(ref === 'ghost' ? 'elsewhere' : 'c1')]);
+        Promise.resolve(
+          ref === 'main' ? inLine('c2', 'c1') : inLine('s1', 'b0').slice(ref === 'b0' ? 1 : 0),
+        );
+      provider.fileAtRefResult = (path, ref) => text(path, ref, ref === 'b0' ? 'A\n' : 'A\nS\n');
 
-      await store.openFile('README.md', 'ghost');
-      await store.loadBlame('README.md', 'ghost');
+      await store.openFile('README.md', 'side');
+      await store.loadBlame('README.md', 'side');
 
-      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable' });
+      expect(store.selectedBlame()?.status).toBe('ready');
+      expect(ownerShas()).toEqual(['b0', 's1']);
     });
 
     it('attributes a deleted-then-re-added file to the re-add, not a not-found error', async () => {
       // README.md was deleted at c2 and re-added at c3, so its history lists all
       // three commits — but the file is absent from c2's tree.
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
       provider.fileAtRefResult = (path, ref) => {
         if (ref === 'c2') {
@@ -2127,7 +2057,7 @@ describe('RepoStore', () => {
     });
 
     it('asks only once for a version that is not there', async () => {
-      new FilePast([
+      new FakePast([
         [commit('m', ['b2', 's2']), 'A\nB\nC\n'],
         [commit('s2', ['b0']), 'A\nC\n'],
         [commit('b2', ['b0']), 'A\nB\n'],
@@ -2155,8 +2085,7 @@ describe('RepoStore', () => {
     });
 
     it('fails when the host hides the repository instead of taking that for the beginning', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
       provider.fileAtRefResult = (path, ref) => {
         if (ref === 'c2') return text(path, 'blob-c2', 'A\nB\n');
@@ -2175,8 +2104,7 @@ describe('RepoStore', () => {
     it.each(['unauthorized', 'network', 'rate-limited', 'disconnected', 'unknown'] as const)(
       'fails when a version cannot be read (%s) instead of crediting its lines to a newer commit',
       async (kind) => {
-        provider.listCommitsResult = () =>
-          Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+        provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
         provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
         provider.fileAtRefResult = (path, ref) =>
           ref === 'c1'
@@ -2217,17 +2145,17 @@ describe('RepoStore', () => {
       await store.loadBlame('README.md');
       expect(ownerShas()).toEqual(['older']);
 
-      await store.blameFurther('README.md', null, () => true);
+      store.blameFurther('README.md', null);
       await store.loadBlame('README.md');
       expect(ownerShas()).toEqual([null]);
       expect(store.selectedBlame()?.truncated).toBe(false);
     });
 
     describe('with parallel branches', () => {
-      const past = new FilePast(merged);
+      const past = new FakePast(merged);
       // Both branches made the change P: b1 first, and s1, which is newer. On
       // main, u1 left the file alone before b2 added Q; s2 added R.
-      const twins = new FilePast([
+      const twins = new FakePast([
         [commit('m', ['b2', 's2']), 'P\nA\nQ\nB\nR\n'],
         [commit('s2', ['s1']), 'P\nA\nB\nR\n'],
         [commit('b2', ['u1']), 'P\nA\nQ\nB\n'],
@@ -2265,7 +2193,7 @@ describe('RepoStore', () => {
       });
 
       it('does not mind a version too large to be read when others have all the lines', async () => {
-        new FilePast([
+        new FakePast([
           [commit('m2', ['b2', 'b1']), 'P1\nB\n'],
           [commit('b2', ['b0']), 'A\nB\nP2\n'],
           [commit('b1', ['b0']), 'A\nP1\nB\n'],
@@ -2279,7 +2207,7 @@ describe('RepoStore', () => {
         expect(store.selectedBlame()?.message).toBeUndefined();
       });
 
-      it('marks lines whose version lies beyond the loaded pages as older', async () => {
+      it('follows branches that no page has listed yet', async () => {
         const pageOne = [
           commit('m2', ['m1', 'b2']),
           ...Array.from({ length: 29 }, (_, i) => commit(`x${i}`, ['b0'])),
@@ -2291,12 +2219,9 @@ describe('RepoStore', () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
 
-        const blame = store.selectedBlame();
-        expect(blame?.status).toBe('ready');
-        expect(blame?.truncated).toBe(true);
-        // Neither parent version (m1's = b1's, and b2's) belongs to a loaded
-        // commit yet, so every line waits for the next page.
-        expect(ownerShas()).toEqual(['older', 'older', 'older', 'older', 'older']);
+        expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: false });
+        expect(ownerShas()).toEqual(['b0', 'b1', 'b0', 'b2', 'b0']);
+        expect(provider.listCommitsCalls.map(({ ref }) => ref)).toEqual(['main', 'm1', 'b2']);
       });
 
       it('keeps to the branch a version comes from when both made the same change', async () => {
@@ -2309,6 +2234,7 @@ describe('RepoStore', () => {
       });
 
       it('reads nothing again when it finds a merge further back', async () => {
+        onHost(provider);
         longSinceMerged.serve(provider, 'c0');
         await store.openFile('README.md');
         await store.loadBlame('README.md');
@@ -2316,7 +2242,7 @@ describe('RepoStore', () => {
         const asked = provider.listCommitsCalls.length;
         expect(read).toBe(29);
 
-        await store.blameFurther('README.md', null, () => true);
+        store.blameFurther('README.md', null);
         await store.loadBlame('README.md');
         const lines = Array.from({ length: 40 }, (_, i) => `c${i}`);
         expect(ownerShas()).toEqual([...lines, 'b0', 'b1', 'b0', 'b2', 'b0']);
@@ -2328,12 +2254,12 @@ describe('RepoStore', () => {
 
       it('begins a local blame at the commit that made the current version', async () => {
         // The merge has the file from both sides alike; git asks the first.
-        new FilePast([
+        new FakePast([
           [commit('m', ['b1', 's1']), 'P\nA\n'],
           [commit('s1', ['b0']), 'P\nA\n'],
           [commit('b1', ['b0']), 'P\nA\n'],
           [commit('b0'), 'A\n'],
-        ]).serve(provider, 'm', true);
+        ]).serve(provider, 'm', 'local');
         await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
         await store.openFile('README.md');
         await store.loadBlame('README.md');
@@ -2352,7 +2278,7 @@ describe('RepoStore', () => {
 
       it('returns to a commit that a wrong clock listed before one of its children', async () => {
         // b1 kept one of the lines from b0, s1 the other.
-        new FilePast([
+        new FakePast([
           [commit('m', ['b1', 's1']), 'P\nA\nB\nQ\n'],
           [commit('b1', ['b0']), 'P\nA\n'],
           [commit('b0'), 'A\nB\n'],
@@ -2368,7 +2294,7 @@ describe('RepoStore', () => {
         ['on a host', false],
         ['in a local folder', true],
       ])('finds who made a version, however wrong the clock was, %s', async (_, local) => {
-        clockAhead.serve(provider, 'm', local);
+        clockAhead.serve(provider, 'm', local ? 'local' : 'host');
         if (local) await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
         await store.openFile('README.md');
         await store.loadBlame('README.md');
@@ -2382,26 +2308,134 @@ describe('RepoStore', () => {
         await store.openFile('README.md');
         await store.loadBlame('README.md');
 
-        // Whoever made u1's version stays unknown; b2 has the lines from there.
-        expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: false });
-        expect(ownerShas()).toEqual(['b2', 'b2', 'b2', 'b2', 's2']);
+        // Whoever made u1's version stays unknown, and so do the lines from there.
+        expect(store.selectedBlame()).toMatchObject({
+          status: 'ready',
+          truncated: false,
+          message: expect.stringContaining('does not say which commit'),
+        });
+        expect(ownerShas()).toEqual([null, null, 'b2', null, 's2']);
       });
 
       it('reports a lookup that failed, and asks again on the next try', async () => {
         twins.serve(provider, 'm');
         const serve = provider.listCommitsResult;
         provider.listCommitsResult = (options) =>
-          options.ref === 'u1'
+          options.ref === 'b2'
             ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
             : serve(options);
         await store.openFile('README.md');
         await store.loadBlame('README.md');
         expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
-        expect(ownerShas()).toEqual([null, null, 'b2', null, 's2']);
+        expect(ownerShas()).toEqual([]);
 
         provider.listCommitsResult = serve;
         await store.loadBlame('README.md');
         expect(ownerShas()).toEqual(['b1', 'b0', 'b2', 'b0', 's2']);
+      });
+    });
+
+    describe('past a rename', () => {
+      // r has given notes.md the name README.md, and changed a line.
+      const [c2, r, c1, c0] = inLine('c2', 'r', 'c1', 'c0');
+      const renamed = new FakePast([
+        [c2, { 'README.md': 'A\nB\nC2\nD\n' }],
+        [r, { 'README.md': 'A\nB\nC\nD\n' }],
+        [c1, { 'notes.md': 'A\nB\nc\nD\n' }],
+        [c0, { 'notes.md': 'A\nB\n' }],
+      ]);
+      const owners = (): string[] =>
+        store
+          .selectedBlame()!
+          .lines.map((o) => (o && o !== 'older' ? `${o.commit.sha} ${o.path}:${o.line}` : `${o}`));
+
+      it.each(['host', 'azure', 'gitlab', 'local'] as const)(
+        'goes on with the old name: %s',
+        async (as) => {
+          renamed.serve(provider, 'c2', as);
+          if (as === 'local') {
+            await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+          }
+          await store.openFile('README.md');
+          await store.loadBlame('README.md');
+
+          expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: false });
+          expect(owners()).toEqual([
+            'c0 notes.md:1',
+            'c0 notes.md:2',
+            'c2 README.md:3',
+            'c1 notes.md:4',
+          ]);
+        },
+      );
+
+      it.each(['host', 'azure', 'gitlab', 'local'] as const)(
+        'knows the old name itself: %s',
+        async (as) => {
+          renamed.serve(provider, 'c2', as);
+          if (as === 'local') {
+            await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+          }
+          await store.openFile('notes.md', 'c1');
+          await store.loadBlame('notes.md', 'c1');
+
+          expect(store.selectedBlame()?.status).toBe('ready');
+          const added = ['c1 notes.md:3', 'c1 notes.md:4'];
+          expect(owners()).toEqual(['c0 notes.md:1', 'c0 notes.md:2', ...added]);
+          expect((await store.olderCommit('notes.md', 'c1'))?.sha).toBe('c0');
+        },
+      );
+
+      it('takes three more requests on a host, one of them for what r has changed', async () => {
+        renamed.serve(provider, 'c2');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(provider.commitFilesCalls).toEqual(['r']);
+        expect(provider.fileAtRefCalls).toEqual([
+          { path: 'README.md', ref: 'r' },
+          { path: 'notes.md', ref: 'c1' },
+          { path: 'notes.md', ref: 'c0' },
+        ]);
+        expect(provider.listCommitsCalls.map(({ path, ref }) => [path, ref])).toEqual([
+          ['README.md', 'main'],
+          ['notes.md', 'c1'],
+        ]);
+      });
+
+      it('credits what it has found, and says why, when the old name is not to be had', async () => {
+        renamed.serve(provider, 'c2');
+        const answer = provider.commitFilesResult;
+        provider.commitFilesResult = () =>
+          Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
+        expect(owners()).toEqual(['null', 'null', 'c2 README.md:3', 'null']);
+
+        provider.commitFilesResult = answer;
+        await store.loadBlame('README.md');
+        expect(store.selectedBlame()?.status).toBe('ready');
+        expect(owners()[0]).toBe('c0 notes.md:1');
+      });
+
+      it('reads no more versions than of a file that kept its name', async () => {
+        const all = inLine(...Array.from({ length: 80 }, (_, i) => `c${i}`));
+        const file = (i: number): string => (i < 10 ? 'README.md' : 'notes.md');
+        const past = all.map((c, i) => [c, { [file(i)]: 'same\n' + 'x\n'.repeat(i % 2) }] as const);
+        new FakePast(past).serve(provider, 'c0');
+        onHost(provider);
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        expect(provider.fileAtRefCalls).toHaveLength(29);
+        expect(owners()).toEqual(['older']);
+
+        for (const versions of [59, 79]) {
+          store.blameFurther('README.md', null);
+          await store.loadBlame('README.md');
+          expect(provider.fileAtRefCalls).toHaveLength(versions);
+        }
+        expect(owners()).toEqual(['c79 notes.md:1']);
       });
     });
 
@@ -2420,8 +2454,9 @@ describe('RepoStore', () => {
     });
 
     it('keeps what is attributed when the older versions cannot be read', async () => {
+      onHost(provider);
       // Each commit has put one line on top.
-      const all = Array.from({ length: 32 }, (_, i) => commit(`c${i}`));
+      const all = inLine(...Array.from({ length: 32 }, (_, i) => `c${i}`));
       const textFor = (i: number): string =>
         Array.from({ length: 32 - i }, (_, k) => `L${i + k}`).join('\n') + '\n';
       provider.listCommitsResult = ({ page = 1 }) =>
@@ -2464,7 +2499,7 @@ describe('RepoStore', () => {
       expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
 
       // A page more, and it is stopped again.
-      await store.blameFurther('README.md', null, () => true);
+      store.blameFurther('README.md', null);
       let running = true;
       const further = store.loadBlame('README.md').finally(() => (running = false));
       while (running) {
@@ -2483,7 +2518,9 @@ describe('RepoStore', () => {
     });
 
     it('comes to an end when the page after the last commit is empty', async () => {
-      const all = Array.from({ length: 30 }, (_, i) => commit(`c${i}`));
+      onHost(provider);
+      const [, ...all] = inLine(...Array.from({ length: 32 }, (_, i) => `c${i - 1}`));
+      all.pop(); // the parent of c29 has not got the file yet
       provider.listCommitsResult = ({ page = 1 }) => Promise.resolve(page === 1 ? all : []);
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\n');
       provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
@@ -2494,13 +2531,12 @@ describe('RepoStore', () => {
       const blame = store.selectedBlame();
       await store.loadBlame('README.md');
       expect(store.selectedBlame()).toBe(blame); // there is nothing new to go by
-      const shown = store.history();
 
-      await store.loadMoreHistory();
-      expect(store.history()).not.toBe(shown); // or the viewer would not ask for the blame again
+      store.blameFurther('README.md', null);
       await store.loadBlame('README.md');
       expect(store.selectedBlame()?.truncated).toBe(false);
       expect(ownerShas()).toEqual(['c29']);
+      expect(provider.fileAtRefCalls).toHaveLength(29); // nobody asks for it before c29
     });
 
     it('takes in the pages that arrive while it is on its way', async () => {
@@ -2566,45 +2602,19 @@ describe('RepoStore', () => {
       expect(store.selectedOwnership()).toBeNull(); // or the panel would find nothing to attribute
     });
 
-    it.each(['c70', 'x70'])('loads the pages up to an older version: %s', async (at) => {
+    it.each(['c70', 'x70'])('does not load the pages up to an older version: %s', async (at) => {
       serveLongPast(provider);
       await store.openFile('README.md', at);
       await store.loadBlame('README.md', at);
 
       expect(ownerShas()).toEqual(['c70']);
-      expect(store.history()).toHaveLength(90);
+      expect(store.history()).toHaveLength(30);
       expect(provider.fileAtRefCalls.map(({ ref }) => ref)).toEqual([at, 'c71']); // walked once
-    });
-
-    it('names no commit for a version too far back, until that is loaded', async () => {
-      serveLongPast(provider);
-      await store.openFile('README.md', 'c170');
-      await store.loadBlame('README.md', 'c170');
-      expect(store.selectedBlame()).toMatchObject({ status: 'ready', truncated: true });
-      expect(ownerShas()).toEqual(['older']);
-
-      await store.newerCommit('README.md', 'c170', () => true); // a step goes all the way
-      await store.loadBlame('README.md', 'c170');
-      expect(ownerShas()).toEqual(['c170']);
-    });
-
-    it('takes "older" back when the complete history does not list the version', async () => {
-      serveLongPast(provider);
-      const answer = provider.listCommitsResult;
-      provider.listCommitsResult = async (options) =>
-        (await answer(options)).filter(({ sha }) => options.ref !== 'main' || sha !== 'c170');
-      await store.openFile('README.md', 'c170');
-      await store.loadBlame('README.md', 'c170');
-      expect(ownerShas()).toEqual(['older']);
-
-      await store.loadAllHistory();
-      await store.loadBlame('README.md', 'c170');
-      expect(store.selectedBlame()).toMatchObject({ status: 'unavailable', lines: [] });
     });
 
     it.each([
       ['too far back', 'c171', 'ready', undefined],
-      ['that no commit made', 'elsewhere', 'unavailable', expect.stringContaining('not part of')],
+      ['that no commit made', 'elsewhere', 'unavailable', 'No commit history found for this file.'],
     ])('does not take an old refusal for its own: a version %s', async (_, at, status, message) => {
       serveLongPast(provider);
       const answer = provider.listCommitsResult;
@@ -2620,11 +2630,11 @@ describe('RepoStore', () => {
       expect(store.historyError()).toBe('limit reached'); // of the page
     });
 
-    it('says why the page of an older version is missing, and asks for it again', async () => {
+    it('says why it cannot tell who made an older version, and asks again', async () => {
       serveLongPast(provider);
       const answer = provider.listCommitsResult;
       provider.listCommitsResult = (options) =>
-        options.page === 3
+        options.ref === 'c70'
           ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
           : answer(options);
       await store.openFile('README.md', 'c70');
@@ -2658,8 +2668,7 @@ describe('RepoStore', () => {
     }
 
     it('keeps only the commits that changed the traced lines', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       // c1: A B C — c2 appends D (line 2 untouched) — c3 rewrites line 2.
       provider.fileAtRefResult = (path, ref) =>
         text(
@@ -2680,8 +2689,7 @@ describe('RepoStore', () => {
     });
 
     it('follows same-file moved lines back to their previous position', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       // c2 moves line B below C without editing it; c3 edits that moved line.
       provider.fileAtRefResult = (path, ref) =>
         text(
@@ -2695,7 +2703,7 @@ describe('RepoStore', () => {
 
       const state = store.lineTrace();
       expect(state?.status).toBe('ready');
-      expect(state?.origin).toEqual({ sha: 'c1', range: { start: 2, end: 2 } });
+      expect(state?.origin).toEqual({ sha: 'c1', path: 'README.md', range: { start: 2, end: 2 } });
       expect(traceShas()).toEqual(['c3', 'c2', 'c1']);
       expect(traceHits()).toEqual([
         { sha: 'c3', range: { start: 3, end: 3 } },
@@ -2705,8 +2713,7 @@ describe('RepoStore', () => {
     });
 
     it('ends the walk where the traced lines were introduced', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       // c2 inserted lines 2–3; c3 edited line 2. c1 never contained them.
       provider.fileAtRefResult = (path, ref) =>
         text(
@@ -2725,8 +2732,7 @@ describe('RepoStore', () => {
     });
 
     it('keeps a single traced line single across a block rewrite', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1'), commit('c0')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1', 'c0'));
       // c0 has six lines; c1 edits line 4 (d→D); c2 rewrites the whole middle
       // block (b,c,D,e) into P,Q; c3 edits the first of those (P→P2). Tracing
       // line 2 must keep following a single line — not balloon to the whole
@@ -2749,7 +2755,7 @@ describe('RepoStore', () => {
 
       const state = store.lineTrace();
       expect(state?.status).toBe('ready');
-      expect(state?.origin).toEqual({ sha: 'c0', range: { start: 2, end: 2 } });
+      expect(state?.origin).toEqual({ sha: 'c0', path: 'README.md', range: { start: 2, end: 2 } });
       // c1 only touched line 4 — it stays out, and every hit is one line.
       expect(traceShas()).toEqual(['c3', 'c2', 'c0']);
       expect(traceHits()).toEqual([
@@ -2760,8 +2766,7 @@ describe('RepoStore', () => {
     });
 
     it('keeps a multi-line range its size across a block rewrite', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c2'), commit('c1'), commit('c0')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1', 'c0'));
       // c1 introduces a four-line block (b,c,d,e); c2 rewrites it into X,Y.
       // Tracing the two-line selection X,Y follows two lines back (2..3), not
       // the block's whole old extent (2..5): a selection keeps its size as it
@@ -2778,7 +2783,7 @@ describe('RepoStore', () => {
 
       const state = store.lineTrace();
       expect(state?.status).toBe('ready');
-      expect(state?.origin).toEqual({ sha: 'c1', range: { start: 2, end: 3 } });
+      expect(state?.origin).toEqual({ sha: 'c1', path: 'README.md', range: { start: 2, end: 3 } });
       expect(traceShas()).toEqual(['c2', 'c1']);
       expect(traceHits()).toEqual([
         { sha: 'c2', range: { start: 2, end: 3 } },
@@ -2787,8 +2792,7 @@ describe('RepoStore', () => {
     });
 
     it('does not balloon a multi-line range across a near-whole-file rewrite', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c2'), commit('c1'), commit('c0')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1', 'c0'));
       // c0 already has the lines; c1 rewrites the whole top block (a..g →
       // A..G) — the degenerate diff that broke MemoizR's ReactionBase.cs in
       // issue #9; c2 edits one line inside it (C → C2). Tracing the two-line
@@ -2828,7 +2832,7 @@ describe('RepoStore', () => {
       await store.openFile('README.md', 'c2');
       void store.loadHistory('README.md'); // sent by the viewer on opening the file
       const trace = store.startLineTrace('README.md', 'c2', { start: 2, end: 2 });
-      page.resolve([commit('c2'), commit('c1')]);
+      page.resolve(inLine('c2', 'c1'));
       await trace;
 
       expect(store.lineTrace()?.status).toBe('ready');
@@ -2851,12 +2855,14 @@ describe('RepoStore', () => {
       const second = deferred<CommitInfo[]>();
       provider.listCommitsResult = (options) =>
         options.page === 2 ? second.promise : answer(options);
-      await store.openFile('README.md', 'c170');
-      const trace = store.startLineTrace('README.md', 'c170', { start: 1, end: 1 });
+      await store.openFile('README.md', 'c100');
+      await store.startLineTrace('README.md', 'c100', { start: 1, end: 1 });
+      expect(store.lineTrace()).toMatchObject({ truncated: true, scanned: 29 });
+      const trace = store.extendLineTrace();
       await vi.waitFor(() => expect(provider.listCommitsCalls.at(-1)?.page).toBe(2));
       store.clearLineTrace();
       if (what === 'fails') second.reject(new RepoProviderError('boom', 'network'));
-      else second.resolve(await answer({ ref: 'main', page: 2 }));
+      else second.resolve(await answer({ ref: 'c100', page: 2 }));
       await trace;
 
       expect(provider.listCommitsCalls.at(-1)?.page).toBe(2);
@@ -2876,11 +2882,12 @@ describe('RepoStore', () => {
     });
 
     it('can be tried again when older commits could not be loaded', async () => {
-      const pageOne = Array.from({ length: 30 }, (_, i) => commit(`c${i}`));
+      onHost(provider);
+      const all = inLine(...Array.from({ length: 31 }, (_, i) => `c${i}`));
       provider.listCommitsResult = ({ page }) =>
         page === 2
           ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
-          : Promise.resolve(pageOne);
+          : Promise.resolve(all.slice(0, 30));
       provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
       await store.openFile('README.md', 'c0');
       await store.startLineTrace('README.md', 'c0', { start: 1, end: 1 });
@@ -2895,10 +2902,11 @@ describe('RepoStore', () => {
     });
 
     it('goes on with a page that is already on its way', async () => {
+      onHost(provider);
       const older = deferred<CommitInfo[]>();
-      const pageOne = Array.from({ length: 30 }, (_, i) => commit(`c${i}`));
+      const all = inLine(...Array.from({ length: 31 }, (_, i) => `c${i}`));
       provider.listCommitsResult = ({ page }) =>
-        page === 2 ? older.promise : Promise.resolve(pageOne);
+        page === 2 ? older.promise : Promise.resolve(all.slice(0, 30));
       provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
       await store.openFile('README.md', 'c0');
       await store.startLineTrace('README.md', 'c0', { start: 1, end: 1 });
@@ -2914,10 +2922,11 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls).toHaveLength(2);
     });
 
-    it('pauses at the end of the loaded pages and continues on demand', async () => {
+    it('pauses after a page of versions and continues on demand', async () => {
+      onHost(provider);
       // One full page ⇒ hasMore. Nothing in it touches line 1.
-      const pageOne = Array.from({ length: 30 }, (_, i) => commit(`c${i}`));
-      provider.listCommitsResult = () => Promise.resolve(pageOne);
+      const all = inLine(...Array.from({ length: 31 }, (_, i) => `c${i}`));
+      provider.listCommitsResult = () => Promise.resolve(all.slice(0, 30));
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c30' ? 'A\n' : 'A\nB\n');
 
@@ -2941,23 +2950,30 @@ describe('RepoStore', () => {
       expect(traceShas()).toEqual(['c30']);
     });
 
-    it('errors when the anchor is not part of the history', async () => {
+    it('follows a version from another branch by its own past', async () => {
       provider.listCommitsResult = ({ ref }) =>
-        Promise.resolve([commit(ref === 'ghost' ? 'elsewhere' : 'c1')]);
+        Promise.resolve(ref === 'main' ? inLine('c2', 'c1') : inLine('s1', 'b0'));
+      provider.fileAtRefResult = (path, ref) => text(path, ref, ref === 'b0' ? 'A\n' : 'A\nS\n');
 
-      await store.openFile('README.md', 'ghost');
+      await store.openFile('README.md', 'side');
+      await store.startLineTrace('README.md', 'side', { start: 1, end: 2 });
+
+      expect(traceShas()).toEqual(['s1', 'b0']);
+    });
+
+    it('errors when no commit made the version', async () => {
+      provider.listCommitsResult = () => Promise.resolve([]);
       await store.startLineTrace('README.md', 'ghost', { start: 1, end: 1 });
 
       expect(store.lineTrace()).toMatchObject({
         status: 'error',
-        message: 'This version is not part of the history of the file on this branch.',
+        message: 'No commit history found for this file.',
       });
     });
 
     it('ends the trail at the re-add when the file is absent before it', async () => {
       // README.md was deleted at c2 and re-added at c3 (history lists all three).
-      provider.listCommitsResult = () =>
-        Promise.resolve([commit('c3'), commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileAtRefResult = (path, ref) => {
         if (ref === 'c2') {
           return Promise.reject(
@@ -2977,12 +2993,12 @@ describe('RepoStore', () => {
       // The gap at c2 ends the trail at the re-add (c3) instead of erroring.
       expect(state?.status).toBe('ready');
       expect(state?.truncated).toBe(false);
-      expect(state?.origin).toEqual({ sha: 'c3', range: { start: 1, end: 1 } });
+      expect(state?.origin).toEqual({ sha: 'c3', path: 'README.md', range: { start: 1, end: 1 } });
       expect(traceShas()).toEqual(['c3']);
     });
 
     it('survives time travel within the file but not a file switch', async () => {
-      provider.listCommitsResult = () => Promise.resolve([commit('c2'), commit('c1')]);
+      provider.listCommitsResult = () => Promise.resolve(inLine('c2', 'c1'));
       provider.fileAtRefResult = (path, ref) =>
         text(path, `blob-${ref}`, ref === 'c2' ? 'A\nB\n' : 'A\n');
 
@@ -3023,8 +3039,43 @@ describe('RepoStore', () => {
       expect(trace?.commits.map(({ sha }) => sha)).toEqual(['c5']);
     });
 
+    it.each(['host', 'azure', 'gitlab', 'local'] as const)(
+      'goes on past a rename: %s',
+      async (as) => {
+        const [c3, r, c1, c0] = inLine('c3', 'r', 'c1', 'c0');
+        new FakePast([
+          [c3, { 'README.md': 'new\nA\nB2\nC\n' }],
+          [r, { 'README.md': 'A\nB2\nC\n' }],
+          [c1, { 'notes.md': 'A\nB\nC\n' }],
+          [c0, { 'notes.md': 'A\n' }],
+        ]).serve(provider, 'c3', as);
+        if (as === 'local') {
+          await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+        }
+        await store.openFile('README.md', 'c3');
+        await store.startLineTrace('README.md', 'c3', { start: 3, end: 3 });
+
+        const line2 = { start: 2, end: 2 };
+        expect(store.lineTrace()).toMatchObject({
+          status: 'ready',
+          hits: [
+            { commit: { sha: 'r' }, path: 'README.md', range: line2 },
+            { commit: { sha: 'c1' }, path: 'notes.md', range: line2 },
+          ],
+          origin: { sha: 'c1', path: 'notes.md', range: line2 },
+        });
+
+        // It stays while the reader goes through what it has found, under either name.
+        await store.openFile('notes.md', 'c1');
+        await store.openFile('README.md', 'r');
+        expect(store.lineTrace()?.status).toBe('ready');
+        await store.openFile('src/deep/main.ts');
+        expect(store.lineTrace()).toBeNull();
+      },
+    );
+
     describe('with parallel branches', () => {
-      beforeEach(() => new FilePast(merged).serve(provider, 'm2'));
+      beforeEach(() => new FakePast(merged).serve(provider, 'm2'));
 
       it.each([
         ['names no origin that only a version too large to be read can tell', 'b2', null],
@@ -3040,31 +3091,32 @@ describe('RepoStore', () => {
         expect(trace?.message?.includes('too large') ?? false).toBe(origin === null);
       });
 
-      it('follows them when they are loaded only while it is on its way', async () => {
+      it('follows them beyond the page it began with', async () => {
+        onHost(provider);
         // The first page, n1 … n30, is a straight line.
         const newer = Array.from({ length: 30 }, (_, i) => `n${i + 1}`);
-        new FilePast([
-          ...newer.map((sha, i): [CommitInfo, string] => [
+        new FakePast([
+          ...newer.map((sha, i): [FullCommit, string] => [
             commit(sha, [newer[i + 1] ?? 'm2']),
             `A\nP1\nB\nP2\nC\nedited by ${sha}\n`,
           ]),
           ...merged,
         ]).serve(provider, 'n1');
-        const { fileAtRefResult } = provider;
-        provider.fileAtRefResult = async (path, ref) => {
-          if (ref === 'n9') await store.loadAllHistory();
-          return fileAtRefResult(path, ref);
-        };
-
         await store.openFile('README.md', 'n1');
         await store.startLineTrace('README.md', 'n1', { start: 2, end: 2 });
+        expect(store.lineTrace()).toMatchObject({ truncated: true, commits: [] });
 
-        expect(store.history()).toHaveLength(34);
+        await store.extendLineTrace();
         expect(traceShas()).toEqual(['b1']);
-        expect(store.lineTrace()?.origin).toEqual({ sha: 'b1', range: { start: 2, end: 2 } });
+        expect(store.lineTrace()?.origin).toEqual({
+          sha: 'b1',
+          path: 'README.md',
+          range: { start: 2, end: 2 },
+        });
       });
 
       it('reads no version and no commit twice on the way to them', async () => {
+        onHost(provider);
         longSinceMerged.serve(provider, 'c0');
         await store.openFile('README.md');
         await store.loadBlame('README.md'); // c1 to c29
@@ -3088,7 +3140,11 @@ describe('RepoStore', () => {
         expect(state?.status).toBe('ready');
         // Pairing m2 with b2 would have reported the merge as the origin.
         expect(traceShas()).toEqual(['b1']);
-        expect(state?.origin).toEqual({ sha: 'b1', range: { start: 2, end: 2 } });
+        expect(state?.origin).toEqual({
+          sha: 'b1',
+          path: 'README.md',
+          range: { start: 2, end: 2 },
+        });
       });
 
       it('follows a line from the merged branch through the second parent', async () => {
@@ -3098,11 +3154,15 @@ describe('RepoStore', () => {
         const state = store.lineTrace();
         expect(state?.status).toBe('ready');
         expect(traceShas()).toEqual(['b2']);
-        expect(state?.origin).toEqual({ sha: 'b2', range: { start: 3, end: 3 } });
+        expect(state?.origin).toEqual({
+          sha: 'b2',
+          path: 'README.md',
+          range: { start: 3, end: 3 },
+        });
       });
 
       it('keeps to the branch a version comes from when both made the same change', async () => {
-        new FilePast([
+        new FakePast([
           [commit('m', ['b2', 's2']), 'P\nA\nQ\nB\nR\n'],
           [commit('s2', ['s1']), 'P\nA\nB\nR\n'],
           [commit('b2', ['u1']), 'P\nA\nQ\nB\n'],
@@ -3114,7 +3174,11 @@ describe('RepoStore', () => {
         await store.startLineTrace('README.md', 'm', { start: 1, end: 1 });
 
         expect(traceShas()).toEqual(['b1']);
-        expect(store.lineTrace()?.origin).toEqual({ sha: 'b1', range: { start: 1, end: 1 } });
+        expect(store.lineTrace()?.origin).toEqual({
+          sha: 'b1',
+          path: 'README.md',
+          range: { start: 1, end: 1 },
+        });
       });
 
       it('finds who made a version, however wrong the clock was', async () => {
@@ -3122,7 +3186,11 @@ describe('RepoStore', () => {
         await store.startLineTrace('README.md', 'm', { start: 2, end: 2 });
 
         expect(traceShas()).toEqual(['b0']);
-        expect(store.lineTrace()?.origin).toEqual({ sha: 'b0', range: { start: 1, end: 1 } });
+        expect(store.lineTrace()?.origin).toEqual({
+          sha: 'b0',
+          path: 'README.md',
+          range: { start: 1, end: 1 },
+        });
       });
 
       it('comes to an end when a host names a newer commit for an older version', async () => {
@@ -3130,9 +3198,12 @@ describe('RepoStore', () => {
         provider.listCommitsResult = () => Promise.resolve(clockAhead.simplified('m'));
         await store.startLineTrace('README.md', 'm', { start: 2, end: 2 });
 
-        // Whoever made g's version stays unknown; c1 has the line from there.
-        expect(store.lineTrace()).toMatchObject({ status: 'ready', truncated: false });
-        expect(traceShas()).toEqual(['c1']);
+        // Whoever made g's version stays unknown, and with it the origin of the line.
+        expect(store.lineTrace()).toMatchObject({
+          status: 'error',
+          origin: null,
+          message: expect.stringContaining('does not say which commit'),
+        });
       });
     });
   });
@@ -3299,6 +3370,26 @@ describe('RepoStore', () => {
       });
     });
 
+    it('begins at the name that the file had then', async () => {
+      const [r, c1, c0] = inLine('r', 'c1', 'c0');
+      const block = 'alpha block line\nbeta block line\n';
+      new FakePast([
+        [r, { 'README.md': `A\nB\nC\n${block}` }],
+        [c1, { 'notes.md': `A\nB\nC\n${block}`, 'src/old.ts': 'x\n' }],
+        [c0, { 'notes.md': 'A\nB\nC\n', 'src/old.ts': `x\n${block}` }],
+      ]).serve(provider, 'r');
+      await store.openFile('README.md', 'r');
+      await store.startLineTrace('README.md', 'r', { start: 4, end: 5 });
+      expect(store.lineTrace()?.origin).toMatchObject({ sha: 'c1', path: 'notes.md' });
+
+      await store.searchTraceOrigins('commit');
+      expect(store.traceOrigins()).toMatchObject({
+        status: 'ready',
+        candidates: [{ path: 'src/old.ts', line: 2, score: 1 }],
+        total: 1, // notes.md is what was traced
+      });
+    });
+
     it('does not count a file it could not read as one without a match', async () => {
       await traceIntroducedBlock();
       provider.commitFilesResult = () =>
@@ -3332,7 +3423,7 @@ describe('RepoStore', () => {
       provider.fileAtRefResult = (path, ref) => text(path, `blob-${ref}`, 'A\n');
       await store.openFile('README.md', 'c1');
       await store.startLineTrace('README.md', 'c1', { start: 1, end: 1 });
-      expect(store.lineTrace()?.origin).toEqual({ sha: 'c1', range: { start: 1, end: 1 } });
+      expect(store.lineTrace()?.origin).toMatchObject({ sha: 'c1', path: 'README.md' });
 
       await store.searchTraceOrigins('commit');
 
@@ -3463,7 +3554,7 @@ describe('RepoStore', () => {
 
     it('resolves parents the history listing omitted before calling it a root commit', async () => {
       // Azure DevOps commit lists carry no parents; the full commit does.
-      provider.listCommitsResult = () => Promise.resolve([commit('create', [])]);
+      provider.listCommitsResult = () => Promise.resolve([listed('create')]);
       provider.commitResult = (sha) => Promise.resolve(commit(sha, ['parent']));
       await store.loadRepo(slug, undefined, { force: true });
       await store.openFile('README.md');
@@ -3549,7 +3640,7 @@ describe('RepoStore', () => {
 
   it('asks for a commit once, whether it is there or not', async () => {
     await store.loadRepo(slug);
-    const answer = deferred<CommitInfo>();
+    const answer = deferred<FullCommit>();
     provider.commitResult = () => answer.promise;
     const both = [store.fullSha('c1'), store.loadDiff('README.md', 'c1')];
     answer.resolve(commit('c1')); // the first commit: it has no parents to wait for
@@ -3589,7 +3680,7 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls.at(-1)).toEqual({
         ref: 'parent',
         path: 'docs/renamed-from.md',
-        perPage: 1,
+        perPage: 30,
       });
     });
 
@@ -3628,7 +3719,7 @@ describe('RepoStore', () => {
       const { length } = provider.listCommitsCalls;
 
       late.reject(new Error('too late'));
-      await expect(last).rejects.toThrow('too late');
+      await last;
       await store.lastTouch('README.md', 'g1');
       expect(provider.listCommitsCalls).toHaveLength(length);
     });
@@ -3782,9 +3873,10 @@ describe('RepoStore', () => {
     });
 
     it('stops at a file whose older versions it cannot read, annotated before or not', async () => {
-      const newer = Array.from({ length: 30 }, (_, i) => commit(`n${i + 1}`)); // one page
+      const newer = Array.from({ length: 30 }, (_, i) => `n${i + 1}`); // one page
+      const all = inLine(...newer, 'oldest');
       provider.listCommitsResult = ({ page = 1 }) =>
-        Promise.resolve(page === 1 ? newer : [commit('oldest')]);
+        Promise.resolve(all.slice((page - 1) * 30, page * 30));
       const { fileAtRefResult } = provider;
       provider.fileAtRefResult = (path, ref) =>
         ref === 'oldest'
@@ -3794,8 +3886,6 @@ describe('RepoStore', () => {
       for (const path of ['README.md', 'src/deep/main.ts']) {
         await store.openFile(path);
         await store.loadHistory(path);
-        await store.loadBlame(path);
-        await store.blameFurther(path, null, () => true);
         await store.loadBlame(path);
         expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
       }
@@ -4095,7 +4185,7 @@ describe('RepoStore', () => {
     it('flags a listing without parents and resolves them commit by commit', async () => {
       await store.loadRepo(slug);
       // Azure DevOps style: the bulk listing reports no parents at all.
-      answer({ main: [[commit('m2'), commit('m1')]] });
+      answer({ main: [[listed('m2'), listed('m1')]] });
       await store.loadBranchGraph();
       let graph = store.branchGraph();
       expect(graph?.status === 'ready' && graph.parentsMissing).toBe(true);
@@ -4113,7 +4203,7 @@ describe('RepoStore', () => {
     it('keeps offering parent resolution while unresolved commits remain', async () => {
       await store.loadRepo(slug);
       // Azure DevOps style: the bulk listing reports no parents anywhere.
-      answer({ main: [[commit('m3'), commit('m2'), commit('m1')]] });
+      answer({ main: [[listed('m3'), listed('m2'), listed('m1')]] });
       await store.loadBranchGraph();
 
       // The first resolution run fails part-way: only m3 gets its parents.
@@ -4752,7 +4842,7 @@ describe('RepoStore', () => {
 
       it('does not learn where a file went from a change that was only looked at', async () => {
         // util.ts became text.ts, came back, changed with README.md, and moved again.
-        const dated = (sha: string, day: number): CommitInfo => ({
+        const dated = (sha: string, day: number): FullCommit => ({
           ...commit(sha, ['parent']),
           authoredAt: `2026-01-0${day}T00:00:00Z`,
         });

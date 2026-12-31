@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -57,6 +58,8 @@ interface GitlabFileResponse {
   size: number;
   encoding: string;
   content: string;
+  /** The same as the first commit of `git log <ref> -- <path>`. */
+  last_commit_id: string;
 }
 
 interface GitlabCommitResponse {
@@ -90,6 +93,7 @@ interface GitlabDiffItem {
 export class GitlabProvider implements GitProvider {
   readonly id = 'gitlab';
   readonly label = 'GitLab';
+  readonly namesMaker = true;
 
   private readonly tokens = inject(AccessTokens);
 
@@ -180,13 +184,8 @@ export class GitlabProvider implements GitProvider {
     return { entries, truncated };
   }
 
-  async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {
-    const data = await this.request<GitlabFileResponse>(
-      slug,
-      `/projects/${projectId(slug)}/repository/blobs/${encodeURIComponent(entry.sha)}`,
-      { notFound: `File "${entry.path}" was not found.` },
-    );
-    return this.decodeBlob(entry.path, entry.sha, data);
+  getFile(slug: RepoSlug, { path }: TreeEntry, ref: string): Promise<RepoFile> {
+    return this.getFileAtRef(slug, path, ref); // a blob alone does not say who made it
   }
 
   async getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
@@ -197,21 +196,14 @@ export class GitlabProvider implements GitProvider {
         notFound: `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`,
       },
     );
-    return this.decodeBlob(path, data.blob_id, data);
-  }
-
-  private decodeBlob(path: string, sha: string, data: GitlabFileResponse): RepoFile {
-    if (data.size > MAX_FILE_SIZE_BYTES) {
-      return { kind: 'too-large', path, sha, size: data.size };
-    }
+    const facts = { path, sha: data.blob_id, size: data.size, maker: data.last_commit_id };
+    if (data.size > MAX_FILE_SIZE_BYTES) return { kind: 'too-large', ...facts };
     if (data.encoding !== 'base64') {
       throw new RepoProviderError(`Unexpected encoding "${data.encoding}" for ${path}.`, 'unknown');
     }
     const bytes = base64ToBytes(data.content);
-    if (isProbablyBinary(bytes)) {
-      return { kind: 'binary', path, sha, size: data.size };
-    }
-    return { kind: 'text', path, sha, size: data.size, text: bytesToUtf8(bytes) };
+    if (isProbablyBinary(bytes)) return { kind: 'binary', ...facts };
+    return { kind: 'text', ...facts, text: bytesToUtf8(bytes) };
   }
 
   async listCommits(
@@ -220,7 +212,12 @@ export class GitlabProvider implements GitProvider {
   ): Promise<CommitInfo[]> {
     const params = new URLSearchParams();
     if (options.ref) params.set('ref_name', options.ref);
-    if (options.path) params.set('path', options.path);
+    if (options.path) {
+      params.set('path', options.path);
+      // It would go on under older names otherwise, and leave out all merges. Servers from
+      // before 18.10 do not know the parameter: what they list is no line of ancestors.
+      params.set('follow', 'false');
+    }
     params.set('per_page', String(options.perPage ?? 30));
     if (options.page) params.set('page', String(options.page));
 
@@ -232,7 +229,7 @@ export class GitlabProvider implements GitProvider {
     return data.map(mapCommit);
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const data = await this.request<GitlabCommitResponse>(
       slug,
       `/projects/${projectId(slug)}/repository/commits/${encodeURIComponent(sha)}`,
@@ -241,36 +238,47 @@ export class GitlabProvider implements GitProvider {
     return mapCommit(data);
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
-    // The diff endpoint is paginated (default page size 20) — without paging,
-    // any commit touching more than one page of files is silently truncated,
-    // quietly skewing every analysis built on changed-file lists (co-change,
-    // hotspots).
-    const changes: CommitFileChange[] = [];
-    for (let page = 1; ; page++) {
-      const data = await this.request<GitlabDiffItem[]>(
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
+    const repository = `/projects/${projectId(slug)}/repository`;
+    const notFound = `Commit ${sha.slice(0, 7)} was not found in this project.`;
+    const items: GitlabDiffItem[] = [];
+    if (parent) {
+      // All files in one answer, also of commits of which the list below leaves some out.
+      const between = `from=${encodeURIComponent(parent)}&to=${encodeURIComponent(sha)}`;
+      const { diffs } = await this.request<{ diffs: GitlabDiffItem[] }>(
         slug,
-        `/projects/${projectId(slug)}/repository/commits/${encodeURIComponent(sha)}/diff?per_page=100&page=${page}`,
-        { notFound: `Commit ${sha.slice(0, 7)} was not found in this project.` },
+        `${repository}/compare?${between}&straight=true`,
+        { notFound },
       );
-      for (const item of data) {
-        changes.push({
-          path: item.new_path,
-          status: item.new_file
-            ? 'added'
-            : item.deleted_file
-              ? 'removed'
-              : item.renamed_file
-                ? 'renamed'
-                : 'modified',
-          ...(item.renamed_file && item.old_path !== item.new_path
-            ? { previousPath: item.old_path }
-            : {}),
-        });
+      items.push(...diffs);
+    } else {
+      // The diff endpoint is paginated (default page size 20) — without paging,
+      // any commit touching more than one page of files is silently truncated,
+      // quietly skewing every analysis built on changed-file lists (co-change,
+      // hotspots).
+      for (let page = 1; ; page++) {
+        const batch = await this.request<GitlabDiffItem[]>(
+          slug,
+          `${repository}/commits/${encodeURIComponent(sha)}/diff?per_page=100&page=${page}`,
+          { notFound },
+        );
+        items.push(...batch);
+        if (batch.length < 100) break;
       }
-      if (data.length < 100) break;
     }
-    return changes;
+    return items.map((item) => ({
+      path: item.new_path,
+      status: item.new_file
+        ? 'added'
+        : item.deleted_file
+          ? 'removed'
+          : item.renamed_file
+            ? 'renamed'
+            : 'modified',
+      ...(item.renamed_file && item.old_path !== item.new_path
+        ? { previousPath: item.old_path }
+        : {}),
+    }));
   }
 
   webLinks(slug: RepoSlug, ref: string, path?: string): RepoWebLinks {
@@ -342,7 +350,7 @@ function projectId(slug: RepoSlug): string {
   return encodeURIComponent(`${slug.owner}/${slug.repo}`);
 }
 
-function mapCommit(item: GitlabCommitResponse): CommitInfo {
+function mapCommit(item: GitlabCommitResponse): FullCommit {
   return {
     sha: item.id,
     message: item.message,

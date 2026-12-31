@@ -16,7 +16,7 @@ import { FileState } from '../../core/models';
 import { BlameState } from '../../core/store/repo-store';
 import { LineRange, formatRangeLabel } from '../../core/util/line-range';
 import { plural } from '../../core/util/plural';
-import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
+import { AnnotationCell, LineOrigin, buildAnnotationCells } from './blame-annotation';
 import { NoticeBar } from './notice-bar';
 
 /** Line height of code rows (`leading-6`), used for scroll/highlight maths. */
@@ -345,7 +345,7 @@ export class FileView {
   readonly historyToggle = output<void>();
   readonly blameToggle = output<void>();
   /** A clicked annotation: the commit plus the line's position at it. */
-  readonly blameSelect = output<{ sha: string; line: number }>();
+  readonly blameSelect = output<LineOrigin>();
   /** The mark of a line from further back, or the notice about it: the path to go on with. */
   readonly blameOlder = output<string>();
   /** "Trace selection": follow a chosen gutter line range back through history. */
@@ -494,8 +494,8 @@ export class FileView {
   });
 
   /** Opens the commit that a line comes from, or has blame look for it further back. */
-  protected openCell({ sha, lineAtCommit }: AnnotationCell, path: string): void {
-    if (sha) this.blameSelect.emit({ sha, line: lineAtCommit });
+  protected openCell({ origin }: AnnotationCell, path: string): void {
+    if (origin) this.blameSelect.emit(origin);
     else this.blameOlder.emit(path);
   }
 

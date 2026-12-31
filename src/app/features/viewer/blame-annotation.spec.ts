@@ -18,19 +18,18 @@ function commit(sha: string, authoredAt: string, authorName = 'Ada'): CommitInfo
   };
 }
 
-function owner(sha: string, authoredAt: string, line = 1): { commit: CommitInfo; line: number } {
-  return { commit: commit(sha, authoredAt), line };
+function owner(sha: string, authoredAt: string, line = 1): Exclude<BlameOwner, string | null> {
+  return { commit: commit(sha, authoredAt), path: 'a.ts', line };
 }
 
 function ready(lines: readonly BlameOwner[]): BlameState {
-  return { status: 'ready', lines, truncated: false, place: 0, processed: lines.length };
+  return { status: 'ready', lines, truncated: false, reach: 30 };
 }
 
 describe('buildAnnotationCells', () => {
   it('labels each line with date and author and keeps the commit position', () => {
     const cells = buildAnnotationCells(ready([owner('abc', '2020-01-01T00:00:00Z', 7)]), 1);
-    expect(cells[0].sha).toBe('abc');
-    expect(cells[0].lineAtCommit).toBe(7);
+    expect(cells[0].origin).toEqual({ sha: 'abc', path: 'a.ts', line: 7 });
     expect(cells[0].label).toBe('01.01.2020 Ada');
     expect(cells[0].pending).toBe(false);
   });
@@ -59,7 +58,7 @@ describe('buildAnnotationCells', () => {
 
   it('dims continuation lines of a same-commit block', () => {
     const first = owner('c1', '2020-01-01T00:00:00Z');
-    const cells = buildAnnotationCells(ready([first, { commit: first.commit, line: 2 }]), 2);
+    const cells = buildAnnotationCells(ready([first, { ...first, line: 2 }]), 2);
     expect(cells[0].labelClass).not.toContain('opacity-60'); // block start
     expect(cells[1].labelClass).toContain('opacity-60'); // continuation: same colour, dimmed
     expect(cells[1].labelClass.startsWith(cells[0].labelClass)).toBe(true);
@@ -67,7 +66,7 @@ describe('buildAnnotationCells', () => {
 
   it('marks lines from further back, none of them dimmed: a click goes on from there', () => {
     const cells = buildAnnotationCells(ready(['older', 'older']), 2);
-    expect(cells[0].sha).toBeNull();
+    expect(cells[0].origin).toBeNull();
     expect(cells[0].label).toBe('· · ·');
     expect(cells[1].labelClass).toBe(cells[0].labelClass);
   });
@@ -77,7 +76,7 @@ describe('buildAnnotationCells', () => {
       ...commit('c1', '2020-01-01T00:00:00Z'),
       message: 'subject\n\n' + 'x'.repeat(5000),
     };
-    const cells = buildAnnotationCells(ready([{ commit: verbose, line: 1 }]), 1);
+    const cells = buildAnnotationCells(ready([{ commit: verbose, path: 'a.ts', line: 1 }]), 1);
     expect(cells[0].title.length).toBeLessThan(300);
     expect(cells[0].title).toContain('subject');
     expect(cells[0].title).toContain('…');
@@ -85,7 +84,7 @@ describe('buildAnnotationCells', () => {
 
   it('shares one tooltip string across every line of a commit', () => {
     const first = owner('c1', '2020-01-01T00:00:00Z');
-    const cells = buildAnnotationCells(ready([first, { commit: first.commit, line: 2 }]), 2);
+    const cells = buildAnnotationCells(ready([first, { ...first, line: 2 }]), 2);
     expect(cells[1].title).toBe(cells[0].title);
   });
 
@@ -94,8 +93,7 @@ describe('buildAnnotationCells', () => {
       status: 'computing',
       lines: [],
       truncated: false,
-      place: -1,
-      processed: 0,
+      reach: 30,
     };
     expect(buildAnnotationCells(computing, 1)[0].pending).toBe(true);
 

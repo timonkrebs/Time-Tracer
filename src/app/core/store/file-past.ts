@@ -1,0 +1,269 @@
+import { GitProvider } from '../git/git-provider';
+import {
+  CommitFileChange,
+  CommitInfo,
+  FullCommit,
+  RepoFile,
+  RepoSlug,
+  TreeEntry,
+  isFull,
+} from '../models';
+import { isRemoval, renamedFrom } from '../util/history-dataset';
+import { findRenames } from '../util/renames';
+import { HistoryLoader, PathHistory } from './history-loader';
+
+/** A file as a commit has made it. */
+export interface FileVersion {
+  readonly path: string;
+  readonly text: string;
+  /** The last commit up to there that changed the file. */
+  readonly maker: CommitInfo;
+}
+
+/** A version that another one was made from. */
+export interface EarlierVersion {
+  readonly path: string;
+  readonly text: string;
+  /** Looks up who made it; null when nobody can say. */
+  readonly maker: () => Promise<CommitInfo | null>;
+}
+
+/** That there may be such a version, and why it cannot be had, for the reader. */
+export interface UnknownVersion {
+  readonly unknown: string;
+}
+
+const TOO_LARGE: UnknownVersion = {
+  unknown: 'An older version of this file is too large to be read here.',
+};
+const NAME_NOT_LISTED: UnknownVersion = {
+  unknown:
+    'An older commit has changed so many files that the host does not say what this one was called before.',
+};
+
+/** Where the past of files is read from. Whatever cannot be had rejects. */
+export interface PastSource {
+  readonly histories: HistoryLoader;
+  readonly repo: () => { slug: RepoSlug; provider: GitProvider };
+  /** The name of the snapshot on screen. */
+  readonly ref: () => string | null;
+  readonly commit: (sha: string) => Promise<FullCommit>;
+  /** The same commit with its parents, if those are known by now. */
+  readonly known: (commit: CommitInfo) => CommitInfo;
+  /** The file as a commit has it, null when it has none at that path. */
+  readonly file: (path: string, sha: string) => Promise<RepoFile | null>;
+  /** What the commit has changed, compared with its first parent or the one that is given. */
+  readonly changes: (sha: string, parent?: string) => Promise<readonly CommitFileChange[]>;
+  /** All files at a commit. */
+  readonly tree: (sha: string) => Promise<readonly TreeEntry[]>;
+}
+
+/** Files that are compared at most to find out which of them has moved. */
+const MAX_COMPARED = 3;
+
+/** Whether somebody still waits for the answer. */
+type Wanted = () => boolean;
+
+/**
+ * The past of single files: who made a version, and which versions that one was made
+ * from, under whatever name. Blame and traces find their way with it.
+ */
+export class FilePast {
+  constructor(private readonly source: PastSource) {}
+
+  /**
+   * The commit that made the version `path` has at `ref` (see {@link GitProvider.lastChange}).
+   * Neither the next entry of the path's listing nor the next with the same content will do:
+   * with parallel branches it can be another branch's, which `ref` does not have in its
+   * history. Null when there is none.
+   */
+  async maker(path: string, ref: string): Promise<CommitInfo | null> {
+    const { slug, provider } = this.source.repo();
+    if (provider.lastChange) return provider.lastChange(slug, path, ref);
+    if (provider.namesMaker) {
+      const file = await this.source.file(path, ref); // most often it was read already
+      if (file?.maker) return this.source.commit(file.maker);
+    }
+    const listed = this.listed(path, ref);
+    if (listed) return listed;
+    const { commits } = await this.listing(path, ref === this.source.ref() ? null : ref);
+    return commits[0] ?? null;
+  }
+
+  /**
+   * The versions that `version` was made from: one for each parent of its maker that has
+   * the file, in the order of the parents. On a host each is a request or more, so whoever
+   * has found what they look for should not ask for the next one. Ends early, asking for
+   * nothing more, once nobody waits for it.
+   */
+  async *before(
+    { path, text, maker }: FileVersion,
+    wanted: Wanted,
+  ): AsyncGenerator<EarlierVersion | UnknownVersion> {
+    const commit = isFull(maker) ? maker : await this.source.commit(maker.sha);
+    const found: (EarlierVersion | UnknownVersion)[] = [];
+    for (const parent of commit.parentShas) {
+      const earlier = wanted() ? await this.earlier(path, commit, parent, wanted) : null;
+      if (earlier && this.isHost()) yield earlier;
+      else if (earlier) found.push(earlier);
+    }
+    // Like git: whoever has the very same content is where all of it comes from.
+    const same = found.find((earlier) => 'text' in earlier && earlier.text === text);
+    yield* same ? [same] : found;
+  }
+
+  /** What `commit` found at its `parent` for the file it has at `path`. */
+  private async earlier(
+    path: string,
+    commit: FullCommit,
+    parent: string,
+    wanted: Wanted,
+  ): Promise<EarlierVersion | UnknownVersion | null> {
+    const isInLine = this.isHost() && commit.parentShas.length === 1;
+    const last = isInLine ? await this.previous(path, commit, parent, wanted) : undefined;
+    if (!wanted()) return null;
+    // Null: with this commit the path begins.
+    const file = last === null ? null : await this.source.file(path, last?.sha ?? parent);
+    if (file) return earlierVersion(path, file, async () => last ?? this.maker(path, parent));
+    if (!wanted()) return null;
+    const { slug, provider } = this.source.repo();
+    const name = provider.previousPath
+      ? await provider.previousPath(slug, path, commit.sha, parent)
+      : await this.previousName(path, commit, parent, wanted);
+    if (name === undefined) return NAME_NOT_LISTED;
+    if (name === null || !wanted()) return null;
+    const moved = await this.source.file(name, parent);
+    return moved && earlierVersion(name, moved, () => this.maker(name, parent));
+  }
+
+  /**
+   * On a host, the commit that made the version before that of `commit`, which has only one
+   * `parent`; null when there is none, for the path begins there. A host lists a path like
+   * `git log <start> -- <path>`, passing over what made no difference. Up to the first merge
+   * in it, such a listing is a single line, in which each commit has changed the version of
+   * the next one. Behind a merge the branches are mixed; from there on, it takes a listing
+   * that starts at the commit itself. Undefined when the host has none, and when it says who
+   * made the version of the parent along with that.
+   */
+  private async previous(
+    path: string,
+    { sha }: FullCommit,
+    parent: string,
+    wanted: Wanted,
+  ): Promise<CommitInfo | null | undefined> {
+    const { histories } = this.source;
+    const isInLine = ({ commits }: PathHistory): boolean => {
+      const place = commits.findIndex((entry) => entry.sha === sha);
+      const newer = commits.slice(0, Math.max(place, 0)).map(this.source.known);
+      return place !== -1 && newer.every(({ parentShas }) => parentShas?.length === 1);
+    };
+    const inLine = histories.listings(path).find(([, listing]) => isInLine(listing));
+    if (this.source.repo().provider.namesMaker) {
+      const isLast = inLine && !inLine[1].hasMore && inLine[1].commits.at(-1)?.sha === sha;
+      return isLast ? null : undefined;
+    }
+    const listed = this.listed(path, parent);
+    if (listed) return listed; // it has changed the file, so it made the version it has
+    const start = inLine ? inLine[0] : sha;
+    let history = await this.listing(path, start);
+    if (!isInLine(history)) return undefined;
+    const next = history.commits.findIndex((entry) => entry.sha === sha) + 1;
+    while (next >= history.commits.length && history.hasMore && wanted()) {
+      history = await histories.loadMore(path, start);
+      if (history.error) throw history.error;
+    }
+    return history.commits[next] ?? null;
+  }
+
+  /**
+   * On a host, the path that the file at `path` in the commit had at a `parent` which seems
+   * to have none there; null when it has not been there at all, undefined when that cannot
+   * be told. The commit has changed the path, so a list without it is not complete. Naming
+   * the parent helps with some hosts, as it takes another list.
+   */
+  private async previousName(
+    path: string,
+    { sha, parentShas }: FullCommit,
+    parent: string,
+    wanted: Wanted,
+  ): Promise<string | null | undefined> {
+    const name = nameOf(path);
+    for (const from of parent === parentShas[0] ? [undefined, parent] : [parent]) {
+      const changes = await this.source.changes(sha, from);
+      if (!wanted()) return null;
+      const change = changes.find((entry) => entry.path === path);
+      if (!change) continue;
+      // Older GitLab servers list no merges, not even the one that a path begins with.
+      if (change.status === 'modified') return path;
+      const source = renamedFrom(change);
+      if (source !== null) return source;
+      // Of a very large commit, a host may say so of each file that was edited as well.
+      const gone = changes.filter((entry) => isRemoval(entry) && nameOf(entry.path) === name);
+      return (await this.likest(path, sha, gone, parent)) ?? null;
+    }
+    const [before, after] = await Promise.all([parent, sha].map(this.source.tree));
+    const file = after.find((entry) => entry.path === path);
+    const left = new Set(after.map((entry) => entry.path));
+    const gone = before.filter((entry) => entry.kind === 'file' && !left.has(entry.path));
+    // Hardly any, say, when all of the code came in at once: then that settles it.
+    if (gone.length <= MAX_COMPARED) return (await this.likest(path, sha, gone, parent)) ?? null;
+    // Where that many files have moved, most have kept their content or their names.
+    const likely = gone.filter((entry) => entry.sha === file?.sha || nameOf(entry.path) === name);
+    return this.likest(path, sha, likely, parent);
+  }
+
+  /**
+   * Which of the files that are `gone` since `parent` the one at `path` was before `sha`,
+   * going by their content. Undefined when it is like none of them, or when there are too
+   * many to compare: each is a request.
+   */
+  private async likest(
+    path: string,
+    sha: string,
+    gone: readonly { readonly path: string }[],
+    parent: string,
+  ): Promise<string | undefined> {
+    if (gone.length === 0 || gone.length > MAX_COMPARED) return undefined;
+    const old = gone.map((entry) => ({ path: entry.path, oid: entry.path }));
+    const read = async (id: string): Promise<string | null> => {
+      const file = await this.source.file(id || path, id ? parent : sha);
+      return file?.kind === 'text' ? file.text : null;
+    };
+    return (await findRenames(old, [{ path, oid: '' }], read)).get(path);
+  }
+
+  /** The commit `sha`, if it is listed among those that have changed `path`. */
+  private listed(path: string, sha: string): CommitInfo | undefined {
+    for (const [, { commits }] of this.source.histories.listings(path)) {
+      const listed = commits.find((commit) => commit.sha === sha);
+      if (listed) return listed;
+    }
+    return undefined;
+  }
+
+  private async listing(path: string, from: string | null): Promise<PathHistory> {
+    const history = await this.source.histories.load(path, from);
+    if (history.pages === 0 && history.error) throw history.error;
+    return history;
+  }
+
+  /** Whether it takes requests to look around, and only simplified listings are to be had. */
+  private isHost(): boolean {
+    return this.source.repo().provider.lastChange === undefined;
+  }
+}
+
+/** The name of a file without its folders, and without a difference between A and a. */
+function nameOf(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+}
+
+/** Null for a binary version: none of the lines of a text can come from there. */
+function earlierVersion(
+  path: string,
+  file: RepoFile,
+  maker: EarlierVersion['maker'],
+): EarlierVersion | UnknownVersion | null {
+  if (file.kind === 'text') return { path, text: file.text, maker };
+  return file.kind === 'too-large' ? TOO_LARGE : null;
+}

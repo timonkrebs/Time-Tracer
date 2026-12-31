@@ -5,6 +5,9 @@ test('credits the lines in a local folder like git blame', async ({ page, reposi
   await openFolder(page, repository);
   await openFile(page, 'bread.md');
   await expectBlameOf(page, repository, 'bread.md');
+  await openFile(page, 'notes');
+  await openFile(page, 'kitchen.md');
+  await expectBlameOf(page, repository, 'notes/kitchen.md');
 });
 
 test('credits the lines in a repository on GitHub like git blame', async ({ page, repository }) => {
@@ -14,6 +17,20 @@ test('credits the lines in a repository on GitHub like git blame', async ({ page
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await openFile(page, 'bread.md');
   await expectBlameOf(page, repository, 'bread.md');
+});
+
+test('credits the lines of a renamed file like git blame, and leads to its old name', async ({
+  page,
+  repository,
+}) => {
+  await serveAsGitHub(page, repository);
+  await page.goto('/r/acme/recipes?path=notes/kitchen.md');
+  await expectBlameOf(page, repository, 'notes/kitchen.md');
+
+  await page.getByRole('button', { name: '06.03.2023 Ada' }).click();
+  await expect(page.getByText('Viewing at')).toContainText('Bake bread');
+  await expect(page.locator('app-diff-view')).toContainText('notes/oven.md');
+  await expect(page.locator('app-diff-view')).toContainText('It takes ten minutes to heat up.');
 });
 
 test('steps back and forth through the versions of a file', async ({ page, repository }) => {

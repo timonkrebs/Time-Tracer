@@ -165,6 +165,20 @@ const PAGED_COMMITS = Array.from({ length: 31 }, (_, i) => ({
 }));
 const pagedTextFor = (i: number): string =>
   Array.from({ length: 31 - i }, (_, k) => `L${k}`).join('\n') + '\n';
+/** The contents of a file that the same commits have changed. */
+const pagedFile = (path: string, textFor: (i: number) => string) => (url: URL) => {
+  const i = PAGED_COMMITS.findIndex((c) => c.sha === url.searchParams.get('ref'));
+  if (i === -1) return undefined;
+  const text = textFor(i);
+  return {
+    type: 'file',
+    path,
+    sha: `blob-paged-${i}`,
+    size: text.length,
+    content: btoa(text),
+    encoding: 'base64',
+  };
+};
 
 @Component({ template: '' })
 class StartPage {}
@@ -250,25 +264,15 @@ describe('ViewerPage (integration)', () => {
       if (path === 'src/gap.ts')
         return ref === GAP_GHOST_SHA ? [GAP_OLD_COMMIT] : from(GAP_NEW_COMMIT, GAP_OLD_COMMIT);
       if (path === 'NOTES.md') return [OLD_COMMIT];
-      if (path === 'PAGED.md') {
+      if (path === 'PAGED.md' || path === 'STAMP.md') {
         const page = Number(url.searchParams.get('page') ?? '1');
         return from(...PAGED_COMMITS).slice((page - 1) * 30, page * 30);
       }
       return from(NEW_COMMIT, OLD_COMMIT);
     },
-    '/repos/acme/rocket/contents/PAGED.md': (url: URL) => {
-      const i = PAGED_COMMITS.findIndex((c) => c.sha === url.searchParams.get('ref'));
-      if (i === -1) return undefined;
-      const text = pagedTextFor(i);
-      return {
-        type: 'file',
-        path: 'PAGED.md',
-        sha: `blob-paged-${i}`,
-        size: text.length,
-        content: btoa(text),
-        encoding: 'base64',
-      };
-    },
+    '/repos/acme/rocket/contents/PAGED.md': pagedFile('PAGED.md', pagedTextFor),
+    // Its second line is new in each version, right below the oldest one.
+    '/repos/acme/rocket/contents/STAMP.md': pagedFile('STAMP.md', (i) => `L0\nversion ${i}\n`),
     '/repos/acme/rocket/contents/README.md': (url: URL) => {
       const ref = url.searchParams.get('ref');
       const text =
@@ -365,10 +369,10 @@ describe('ViewerPage (integration)', () => {
         encoding: 'base64',
       };
     },
+    ...Object.fromEntries(
+      PAGED_COMMITS.map((entry) => [`/repos/acme/rocket/commits/${entry.sha}`, entry]),
+    ),
     // The README change also deleted NOTES.md — the traced lines' source.
-    [`/repos/acme/rocket/commits/${pagedSha(28)}`]: PAGED_COMMITS[28],
-    [`/repos/acme/rocket/commits/${pagedSha(29)}`]: PAGED_COMMITS[29],
-    [`/repos/acme/rocket/commits/${pagedSha(30)}`]: PAGED_COMMITS[30],
     [`/repos/acme/rocket/commits/${NEW_SHA}`]: {
       ...NEW_COMMIT,
       files: [
@@ -1278,7 +1282,7 @@ describe('ViewerPage (integration)', () => {
     await settled(true);
     press('ArrowLeft');
     await harness.fixture.whenStable();
-    expect(asked).toEqual(['1', '2']);
+    expect(asked).toEqual(['30']);
     expect(router.url).toBe(link + side);
 
     TestBed.inject(RepoStore).retry(); // it may hold more than before
@@ -1338,12 +1342,11 @@ describe('ViewerPage (integration)', () => {
   });
 
   it.each([
-    ['the notice', 'file', 'Look further back'],
-    ['the mark of a line', 'file', '· · ·'],
-    ['the mark of a line among the changes', 'diff', '· · ·'],
-  ])('goes further back from %s, or says why it cannot', async (_, view, label) => {
+    ['the notice', 'Look further back'],
+    ['the mark of a line', '· · ·'],
+  ])('goes further back from %s, or says why it cannot', async (_, label) => {
     localStorage.setItem('time-tracer.history-open', '0');
-    const link = `/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=${view}`;
+    const link = `/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&view=file`;
     await harness.navigateByUrl(link);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('· · ·'));
     const answerAgain = refuse((url) => url.searchParams.get('page') === '2');
@@ -1394,12 +1397,16 @@ describe('ViewerPage (integration)', () => {
   });
 
   it('goes further back on both sides of the changes, for one may have come to its end', async () => {
-    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=diff`);
+    await harness.navigateByUrl(`/r/acme/rocket?path=STAMP.md&at=${pagedSha(0)}&view=diff`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('· · ·'));
     const further = vi.spyOn(TestBed.inject(RepoStore), 'blameFurther');
     clickButton('· · ·');
-    const versions = further.mock.calls.map(([path, at]) => [path, at]);
-    expect(versions).toEqual([28, 29].map((i) => ['PAGED.md', pagedSha(i)]));
+    expect(further.mock.calls).toEqual([0, 1].map((i) => ['STAMP.md', pagedSha(i)]));
+    await vi.waitFor(async () => {
+      const text = await textOnScreen();
+      expect(text.split('01.01.2020 Zoe')).toHaveLength(3); // on both sides
+      expect(text).not.toContain('· · ·');
+    });
   });
 
   describe('"Load older commits" in the History panel', () => {
@@ -1466,14 +1473,15 @@ describe('ViewerPage (integration)', () => {
       expect(requests).toBe(1);
     });
 
-    it('goes on with the blame of a version that "Search older commits" of a trace brings', async () => {
-      await harness.navigateByUrl(tip.replace(pagedSha(0), pagedSha(1)));
-      await shown('Look further back');
+    it('is no matter of a trace, which has its own "Search older commits"', async () => {
+      await harness.navigateByUrl(`${tip}&blame=0`);
+      await shown('Load older commits');
       const view = harness.fixture.debugElement.query(By.directive(FileView));
       (view.componentInstance as FileView).trace.emit({ start: 1, end: 1 });
       await shown('Search older commits');
+      expect(await textOnScreen()).not.toContain('paged commit 30');
       clickButton('Search older commits');
-      await shown('01.01.2020 Zoe');
+      await shown('paged commit 30');
     });
 
     it.each([
@@ -1500,9 +1508,8 @@ describe('ViewerPage (integration)', () => {
 
     it('does not stop the reader who has taken a step meanwhile', async () => {
       const release = hold((url) => url.searchParams.get('page') === '2');
-      await harness.navigateByUrl(tip.replace(pagedSha(0), pagedSha(29)));
+      await harness.navigateByUrl(`${tip.replace(pagedSha(0), pagedSha(29))}&blame=0`);
       await shown('Load older commits');
-      await shown('Look further back');
       clickButton('Load older commits');
       press('ArrowLeft');
       release();
@@ -1510,12 +1517,10 @@ describe('ViewerPage (integration)', () => {
     });
 
     it('does not stop a step that is on its way already', async () => {
-      const release = hold((url) => url.searchParams.get('per_page') === '1');
       await harness.navigateByUrl(tip);
       await shown('Load older commits');
       press('ArrowLeft');
       clickButton('Load older commits');
-      release();
       await vi.waitFor(() => expect(router.url).toContain(`at=${pagedSha(1)}`));
     });
   });
@@ -1554,9 +1559,7 @@ describe('ViewerPage (integration)', () => {
 
   it('goes further back from the Owners panel, where the lines show no annotations', async () => {
     localStorage.setItem('time-tracer.owners-open', '1');
-    await harness.navigateByUrl(
-      `/r/acme/rocket?path=PAGED.md&at=${pagedSha(28)}&view=diff&blame=0`,
-    );
+    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(0)}&view=diff&blame=0`);
     const panel = () => harness.routeNativeElement!.querySelector('app-ownership-panel');
     const wait = (text: string) =>
       vi.waitFor(async () => {
@@ -1569,7 +1572,7 @@ describe('ViewerPage (integration)', () => {
     await wait('Zoe');
     // Only that version was looked into, not the one before, which nobody sees annotated.
     const store = TestBed.inject(RepoStore);
-    expect(store.blameFor('PAGED.md', pagedSha(29))).toBeNull();
+    expect(store.blameFor('PAGED.md', pagedSha(1))).toBeNull();
   });
 
   it('toggles the Owners panel, persists it, and folds blame even with blame display off', async () => {
@@ -2032,7 +2035,9 @@ describe('ViewerPage (integration)', () => {
 
   it('does not take a step whose page arrives after the reader has moved on', async () => {
     const release = hold((url) => url.searchParams.get('page') === '2');
-    await harness.navigateByUrl(`/r/acme/rocket?path=PAGED.md&at=${pagedSha(29)}&view=file`);
+    await harness.navigateByUrl(
+      `/r/acme/rocket?path=PAGED.md&at=${pagedSha(29)}&view=file&blame=0`,
+    );
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('Load all'));
 
     press('ArrowLeft'); // has to wait for page 2

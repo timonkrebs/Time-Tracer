@@ -34,6 +34,7 @@ import { plural } from '../../core/util/plural';
 import { relativeTime, shortSha } from '../../core/util/relative-time';
 import { readStorage, writeStorage } from '../../core/util/storage';
 import { ThemeToggle } from '../shared/theme-toggle';
+import { LineOrigin } from './blame-annotation';
 import { BranchExplorer } from './branch-explorer';
 import { BranchPicker } from './branch-picker';
 import { DiffView } from './diff-view';
@@ -1487,7 +1488,7 @@ export class ViewerPage {
    */
   protected goToCommit(
     sha: string | null,
-    options?: { view?: 'file' | 'diff'; line?: number; blame?: '1' },
+    options?: { path?: string; view?: 'file' | 'diff'; line?: number; blame?: '1' },
   ): void {
     const queryParams: Record<string, string | null> = {
       at: sha,
@@ -1496,6 +1497,7 @@ export class ViewerPage {
       // A comparison base belongs to one commit's changes; stepping drops it.
       base: null,
     };
+    if (options?.path) queryParams['path'] = options.path;
     if (options?.blame) queryParams['blame'] = options.blame;
     void this.router.navigate([], {
       relativeTo: this.route,
@@ -1505,8 +1507,8 @@ export class ViewerPage {
   }
 
   /** A blame annotation was clicked: show that commit's diff at the line. */
-  protected onBlameSelect(event: { sha: string; line: number }): void {
-    this.goToCommit(event.sha, { view: 'diff', line: event.line });
+  protected onBlameSelect({ sha, path, line }: LineOrigin): void {
+    this.goToCommit(sha, { path, view: 'diff', line });
   }
 
   /** A filtered trace commit was clicked: open it at the matched range. */
@@ -1736,7 +1738,7 @@ export class ViewerPage {
    * at that commit's parent becomes the old side (set via `base`), so the lines
    * the two share line up as context while everything else reads as +/−. The
    * introduced range is highlighted on the new side. The trace and its origin
-   * list survive (the path is unchanged), so other candidates stay one click
+   * list survive (it has been at that path), so other candidates stay one click
    * away.
    */
   protected onOriginDiff(candidate: HunkOriginCandidate): void {
@@ -1745,7 +1747,7 @@ export class ViewerPage {
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
-        path: trace.path,
+        path: trace.origin.path,
         at: trace.origin.sha,
         view: 'diff',
         base: candidate.path,
@@ -1919,11 +1921,10 @@ export class ViewerPage {
 
   /** Has the blame on screen go further back in the history of `path`. */
   protected onBlameOlder(path: string): void {
-    const shas = this.versionsToBlame().map(({ sha }) => sha);
-    void this.step(
-      (wanted) => Promise.all(shas.map((sha) => this.store.blameFurther(path, sha, wanted))),
-      () => this.loadBlames(),
-    );
+    for (const shown of this.versionsToBlame()) {
+      if (shown.path === path) this.store.blameFurther(path, shown.sha);
+    }
+    this.loadBlames();
   }
 
   /** Lists the next commits, or all of them. The blame on screen goes on with them. */

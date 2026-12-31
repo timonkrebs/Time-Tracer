@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -126,8 +127,8 @@ interface CommitLogCache {
 /** What the walk over the whole history of a ref has found out. */
 interface PrimedWalk {
   /** The commit the ref names. */
-  readonly tip: CommitInfo;
-  readonly commits: ReadonlyMap<string, CommitInfo>;
+  readonly tip: FullCommit;
+  readonly commits: ReadonlyMap<string, FullCommit>;
   /**
    * Per commit, the paths that differ from its first parent: null for a change
    * of its own, else the parent a merge has that version from.
@@ -740,7 +741,7 @@ export class LocalGitProvider implements GitProvider {
    */
   async lastChange(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null> {
     const walk = await this.walkWith(this.fs(slug), ref);
-    let at: CommitInfo | undefined = walk.commits.get(ref) ?? walk.tip;
+    let at: FullCommit | undefined = walk.commits.get(ref) ?? walk.tip;
     while (at) {
       const source = walk.sources.get(at.sha)?.get(path);
       if (source === null) return at;
@@ -927,16 +928,16 @@ export class LocalGitProvider implements GitProvider {
   }
 
   /** Also takes a shortened id, as the hosts do. */
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const fs = this.fs(slug);
     const oid = SHA_PATTERN.test(sha) ? sha : await this.expand(fs, sha);
     return mapCommit(await this.commitAt(fs, oid));
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
+  async getCommitFiles(slug: RepoSlug, sha: string, from?: string): Promise<CommitFileChange[]> {
     const fs = this.fs(slug);
     const { commit } = await this.commitAt(fs, sha);
-    const parentOid = commit.parent[0];
+    const parentOid = from ?? commit.parent[0];
     // Diff the two root trees with oid pruning (identical subtrees are skipped),
     // so the cost is proportional to what the commit changed — not to the whole
     // tree, as a full `git.walk` of both trees would be. This is the per-commit
@@ -946,7 +947,39 @@ export class LocalGitProvider implements GitProvider {
     const changes: TreeChange[] = [];
     await this.diffTrees(fs, parentTree, commit.tree, '', changes);
 
-    const renames = await findRenames(
+    const renames = await this.renamesIn(fs, changes);
+    const vacated = new Set(renames.values());
+    return changes
+      .filter(({ path, status }) => status !== 'removed' || !vacated.has(path))
+      .map(({ path, status }) => {
+        const previousPath = renames.get(path);
+        return previousPath ? { path, status: 'renamed', previousPath } : { path, status };
+      });
+  }
+
+  async previousPath(
+    slug: RepoSlug,
+    path: string,
+    sha: string,
+    parent: string,
+  ): Promise<string | null> {
+    const fs = this.fs(slug);
+    const before = await this.commitIfCloned(fs, parent);
+    if (!before) return null;
+    const { commit } = await this.commitAt(fs, sha);
+    const changes: TreeChange[] = [];
+    await this.diffTrees(fs, before.commit.tree, commit.tree, '', changes);
+    const isOfInterest = (change: TreeChange): boolean =>
+      change.status === 'removed' || change.path === path;
+    return (await this.renamesIn(fs, changes.filter(isOfInterest))).get(path) ?? null;
+  }
+
+  /** The files that are there under a new path, each with its old one. */
+  private renamesIn(
+    fs: FsLike,
+    changes: readonly TreeChange[],
+  ): Promise<ReadonlyMap<string, string>> {
+    return findRenames(
       changes.filter(({ status }) => status === 'removed'),
       changes.filter(({ status }) => status === 'added'),
       async (oid) => {
@@ -955,13 +988,6 @@ export class LocalGitProvider implements GitProvider {
         return comparable ? bytesToUtf8(blob) : null;
       },
     );
-    const vacated = new Set(renames.values());
-    return changes
-      .filter(({ path, status }) => status !== 'removed' || !vacated.has(path))
-      .map(({ path, status }) => {
-        const previousPath = renames.get(path);
-        return previousPath ? { path, status: 'renamed', previousPath } : { path, status };
-      });
   }
 
   /** Local repositories have no web pendant. */
@@ -990,7 +1016,7 @@ function gitError(error: unknown, notFound?: string): RepoProviderError {
 /** Those of `commits` that `start` has in its history, itself included. */
 function reachableFrom(
   start: string,
-  commits: ReadonlyMap<string, CommitInfo>,
+  commits: ReadonlyMap<string, FullCommit>,
 ): ReadonlySet<string> {
   const reachable = new Set<string>();
   const open = [start];
@@ -1004,7 +1030,7 @@ function reachableFrom(
   return reachable;
 }
 
-function mapCommit(result: ReadCommitResult): CommitInfo {
+function mapCommit(result: ReadCommitResult): FullCommit {
   const message = result.commit.message;
   return {
     sha: result.oid,

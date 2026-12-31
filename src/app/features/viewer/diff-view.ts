@@ -13,7 +13,7 @@ import {
 import { BlameState, DiffState } from '../../core/store/repo-store';
 import { ChangeRun, LineRange, formatRangeLabel, hunkChangeRuns } from '../../core/util/line-range';
 import { shortSha } from '../../core/util/relative-time';
-import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
+import { AnnotationCell, LineOrigin, buildAnnotationCells } from './blame-annotation';
 import { NoticeBar } from './notice-bar';
 
 /** Line height of diff rows (`leading-6`), used for scroll/highlight maths. */
@@ -584,7 +584,7 @@ export class DiffView {
   readonly traceDeletion = output<LineRange>();
   readonly blameToggle = output<void>();
   /** A clicked annotation: the commit plus the line's position at it. */
-  readonly blameSelect = output<{ sha: string; line: number }>();
+  readonly blameSelect = output<LineOrigin>();
   /** A clicked mark of a line from further back: the path whose blame is to go on. */
   readonly blameOlder = output<string>();
   /** Clears a predecessor comparison, back to the commit's own changes. */
@@ -641,8 +641,8 @@ export class DiffView {
   });
 
   /** Opens the commit that a line comes from, or has blame look for it further back. */
-  protected openCell({ sha, lineAtCommit }: AnnotationCell, path: string): void {
-    if (sha) this.blameSelect.emit({ sha, line: lineAtCommit });
+  protected openCell({ origin }: AnnotationCell, path: string): void {
+    if (origin) this.blameSelect.emit(origin);
     else this.blameOlder.emit(path);
   }
 

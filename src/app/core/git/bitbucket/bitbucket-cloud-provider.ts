@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -393,7 +394,7 @@ export class BitbucketCloudProvider implements GitProvider {
     });
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const data = await this.getJson<BbCommit>(
       slug,
       `${repoApi(slug)}/commit/${encodeURIComponent(sha)}`,
@@ -404,9 +405,11 @@ export class BitbucketCloudProvider implements GitProvider {
     return mapCommit(data, slug);
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
     const files: CommitFileChange[] = [];
-    let url = `${repoApi(slug)}/diffstat/${encodeURIComponent(sha)}?pagelen=100`;
+    // The other way round than in git: the changes that the first one has.
+    const spec = [sha, ...(parent ? [parent] : [])].map(encodeURIComponent).join('..');
+    let url = `${repoApi(slug)}/diffstat/${spec}?pagelen=500`;
     for (let page = 1; ; page++) {
       const data = await this.getJson<BbPaged<BbDiffStat>>(slug, url, {
         notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.`,
@@ -505,7 +508,7 @@ function repoApi(slug: RepoSlug): string {
   return `${API_BASE}/repositories/${encodeURIComponent(slug.owner)}/${encodeURIComponent(slug.repo)}`;
 }
 
-function mapCommit(item: BbCommit, slug: RepoSlug): CommitInfo {
+function mapCommit(item: BbCommit, slug: RepoSlug): FullCommit {
   const message = item.message ?? '';
   const { name, email } = parseAuthor(item);
   return {

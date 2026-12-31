@@ -59,4 +59,21 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
           .map((parent) => ({ sha: parent })),
       }));
   });
+  await answer(`${API}/commits/*`, (url) => {
+    const sha = after('commits', url);
+    const changes = repository.git('show', '--format=', '--name-status', '--find-renames', sha);
+    const status = { A: 'added', D: 'removed', M: 'modified', R: 'renamed' };
+    return {
+      sha,
+      files: changes
+        .trim()
+        .split('\n')
+        .map((line) => line.split('\t'))
+        .map(([letter, ...paths]) => ({
+          filename: paths.pop(),
+          status: status[letter[0] as keyof typeof status],
+          previous_filename: paths.pop(),
+        })),
+    };
+  });
 }

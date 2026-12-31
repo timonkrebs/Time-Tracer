@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RefResolution,
   RepoBranchList,
@@ -37,14 +38,7 @@ const MAX_BRANCH_PAGES = 10;
  */
 const MAX_TAG_PAGES = 5;
 
-/**
- * A commit's `files` array pages like any list endpoint once `per_page` is
- * passed, but its *implicit* page size is unreliable (the docs' parameter
- * table says 30, a prose note says 300) — so the size is always requested
- * explicitly, at the API's documented maximum. GitHub lists at most 3000
- * files per commit, so thirty pages exhaust everything it can report.
- */
-const COMMIT_FILES_PAGE_SIZE = 100;
+/** GitHub lists at most 3000 files per commit, on ten pages: this only is to end for certain. */
 const MAX_COMMIT_FILE_PAGES = 30;
 
 interface GithubRepoResponse {
@@ -108,14 +102,25 @@ interface GithubCommitResponse {
     author: { name?: string; email?: string; date?: string } | null;
   };
   parents: { sha: string }[];
-  /** Only present on the single-commit endpoint. */
-  files?: {
-    filename: string;
-    status: string;
-    previous_filename?: string;
-    additions?: number;
-    deletions?: number;
-  }[];
+}
+
+interface GithubChangedFile {
+  filename: string;
+  status: string;
+  previous_filename?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+/** What a single commit and a comparison have in common; a comparison names 300 files at most. */
+interface GithubFiles {
+  files?: GithubChangedFile[];
+}
+
+/** What to say when there is no such thing. */
+interface Messages {
+  notFound: string;
+  notFoundKind?: 'not-found' | 'invalid-ref';
 }
 
 /**
@@ -318,7 +323,7 @@ export class GithubProvider implements GitProvider {
     return data.map(mapCommit);
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const data = await this.request<GithubCommitResponse>(
       slug,
       `/repos/${enc(slug.owner)}/${enc(slug.repo)}/commits/${enc(sha)}`,
@@ -327,27 +332,26 @@ export class GithubProvider implements GitProvider {
     return mapCommit(data);
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
-    const files: CommitFileChange[] = [];
-    for (let page = 1; page <= MAX_COMMIT_FILE_PAGES; page++) {
-      const data = await this.request<GithubCommitResponse>(
-        slug,
-        `/repos/${enc(slug.owner)}/${enc(slug.repo)}/commits/${enc(sha)}?per_page=${COMMIT_FILES_PAGE_SIZE}&page=${page}`,
-        { notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.` },
-      );
-      const batch = data.files ?? [];
-      files.push(
-        ...batch.map((file) => ({
-          path: file.filename,
-          status: file.status,
-          ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
-          ...(file.additions !== undefined ? { additions: file.additions } : {}),
-          ...(file.deletions !== undefined ? { deletions: file.deletions } : {}),
-        })),
-      );
-      if (batch.length < COMMIT_FILES_PAGE_SIZE) break;
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
+    const repo = `/repos/${enc(slug.owner)}/${enc(slug.repo)}`;
+    const notFound = `Commit ${sha.slice(0, 7)} was not found in this repository.`;
+    const files: GithubChangedFile[] = [];
+    // Without a size, a page has 300 files instead of 100 at most. A comparison pages the
+    // commits in between instead, and has files on the first page only.
+    const address = parent ? `/compare/${enc(parent)}...${enc(sha)}` : `/commits/${enc(sha)}`;
+    let query: string | undefined = parent ? '?per_page=1' : '';
+    for (let page = 1; query !== undefined && page <= MAX_COMMIT_FILE_PAGES; page++) {
+      const response = await this.fetchOk(slug, repo + address + query, { notFound });
+      files.push(...(((await response.json()) as GithubFiles).files ?? []));
+      query = parent ? undefined : nextQuery(response);
     }
-    return files;
+    return files.map((file) => ({
+      path: file.filename,
+      status: file.status,
+      ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
+      ...(file.additions !== undefined ? { additions: file.additions } : {}),
+      ...(file.deletions !== undefined ? { deletions: file.deletions } : {}),
+    }));
   }
 
   webLinks(slug: RepoSlug, ref: string, path?: string): RepoWebLinks {
@@ -367,11 +371,12 @@ export class GithubProvider implements GitProvider {
     };
   }
 
-  private async request<T>(
-    slug: RepoSlug,
-    apiPath: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<T> {
+  private async request<T>(slug: RepoSlug, apiPath: string, messages: Messages): Promise<T> {
+    const response = await this.fetchOk(slug, apiPath, messages);
+    return (await response.json()) as T;
+  }
+
+  private async fetchOk(slug: RepoSlug, apiPath: string, messages: Messages): Promise<Response> {
     const token = this.tokens.tokenForSlug(slug);
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
@@ -389,9 +394,7 @@ export class GithubProvider implements GitProvider {
       );
     }
 
-    if (response.ok) {
-      return (await response.json()) as T;
-    }
+    if (response.ok) return response;
 
     if (
       (response.status === 403 || response.status === 429) &&
@@ -435,6 +438,12 @@ export class GithubProvider implements GitProvider {
   }
 }
 
+/** The query for the next page, if the response says that there is one. */
+function nextQuery(response: Response): string | undefined {
+  const next = /<([^>]+)>; rel="next"/.exec(response.headers.get('link') ?? '');
+  return next ? new URL(next[1]).search : undefined;
+}
+
 function rateLimitReset(response: Response): Date | undefined {
   const reset = Number(response.headers.get('x-ratelimit-reset'));
   return Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000) : undefined;
@@ -452,7 +461,7 @@ function enc(segment: string): string {
   return encodeURIComponent(segment);
 }
 
-function mapCommit(item: GithubCommitResponse): CommitInfo {
+function mapCommit(item: GithubCommitResponse): FullCommit {
   return {
     sha: item.sha,
     message: item.commit.message,

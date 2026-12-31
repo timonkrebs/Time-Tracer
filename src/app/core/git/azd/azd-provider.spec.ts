@@ -151,7 +151,13 @@ describe('AzdProvider', () => {
   it('fetches historical files in two steps: item metadata, then the blob', async () => {
     fetchMock
       .mockResolvedValueOnce(
-        jsonResponse({ path: '/src/main.ts', objectId: 'blob9', gitObjectType: 'blob', size: 6 }),
+        jsonResponse({
+          path: '/src/main.ts',
+          objectId: 'blob9',
+          gitObjectType: 'blob',
+          size: 6,
+          latestProcessedChange: { commitId: 'c1' },
+        }),
       )
       .mockResolvedValueOnce(
         new Response(new TextEncoder().encode('hello\n'), {
@@ -163,8 +169,9 @@ describe('AzdProvider', () => {
     const file = await provider.getFileAtRef(slug, 'src/main.ts', 'b'.repeat(40));
 
     expect(fetchMock.mock.calls[0][0]).toContain('items?path=%2Fsrc%2Fmain.ts');
+    expect(fetchMock.mock.calls[0][0]).toContain('latestProcessedChange=true');
     expect(fetchMock.mock.calls[1][0]).toContain('/blobs/blob9?$format=octetStream');
-    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'blob9' });
+    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'blob9', maker: 'c1' });
   });
 
   it('lists commits with itemPath and paging criteria (parents unknown)', async () => {
@@ -191,7 +198,7 @@ describe('AzdProvider', () => {
     expect(url).toContain('searchCriteria.itemPath=%2Fsrc%2Fmain.ts');
     expect(url).toContain('searchCriteria.%24top=10');
     expect(url).toContain('searchCriteria.%24skip=10');
-    expect(commits[0]).toMatchObject({ sha: 'c1', authorName: 'Kay', parentShas: [] });
+    expect(commits[0]).toMatchObject({ sha: 'c1', authorName: 'Kay', parentShas: null });
   });
 
   it('resolves single commits including parents', async () => {
@@ -217,7 +224,14 @@ describe('AzdProvider', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('maps commit changes including renames', async () => {
+  it.each([
+    ['its first parent', undefined, `/commits/c1?changeCount=100000`],
+    [
+      'another parent',
+      'p2',
+      '/diffs/commits?baseVersion=p2&baseVersionType=commit&targetVersion=c1&targetVersionType=commit&$top=100000',
+    ],
+  ])('maps the changes of a commit since %s', async (_, parent, address) => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         changes: [
@@ -232,12 +246,14 @@ describe('AzdProvider', () => {
       }),
     );
 
-    const files = await provider.getCommitFiles(slug, 'c1');
+    const files = await provider.getCommitFiles(slug, 'c1', parent);
 
     expect(files).toEqual([
       { path: 'new/name.ts', status: 'renamed', previousPath: 'old/name.ts' },
       { path: 'README.md', status: 'modified' },
     ]);
+    // Not from `commits/c1/changes`, which takes a sign-in even in public projects.
+    expect(fetchMock.mock.calls[0][0]).toContain(address);
   });
 
   it('explains anonymous access to private projects (sign-in answer)', async () => {

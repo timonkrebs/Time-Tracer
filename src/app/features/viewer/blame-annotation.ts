@@ -11,12 +11,20 @@ const AGE_CLASSES = [
   'text-emerald-300/90',
 ];
 
+/** A line as of the commit that introduced it. */
+export interface LineOrigin {
+  readonly sha: string;
+  readonly path: string;
+  readonly line: number;
+}
+
 /** One rendered blame gutter cell. */
 export interface AnnotationCell {
-  /** The introducing commit; null while it is not known, or lies further back. */
-  readonly sha: string | null;
-  /** Position of the line in the file as of the introducing commit. */
-  readonly lineAtCommit: number;
+  /**
+   * Where the line comes from: the introducing commit, and there the path of the file
+   * and the line's position. Null while it is not known, or lies further back.
+   */
+  readonly origin: LineOrigin | null;
   /** `dd.mm.yyyy author`, shown on every line (IDE style); '' while pending. */
   readonly label: string;
   readonly title: string;
@@ -28,8 +36,7 @@ export interface AnnotationCell {
 
 /** Of a line whose commit is not known. */
 const EMPTY_CELL: AnnotationCell = {
-  sha: null,
-  lineAtCommit: 0,
+  origin: null,
   label: '',
   title: '',
   labelClass: '',
@@ -115,8 +122,7 @@ export function buildAnnotationCells(
     const commit = owner.commit;
     const color = colorFor(Date.parse(commit.authoredAt) || 0);
     return {
-      sha: commit.sha,
-      lineAtCommit: owner.line,
+      origin: { sha: commit.sha, path: owner.path, line: owner.line },
       label: `${shortDate(commit.authoredAt)} ${commit.authorName}`,
       title: titleFor(commit),
       labelClass: blockStart ? color : `${color} opacity-60`,

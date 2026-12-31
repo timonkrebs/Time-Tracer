@@ -3,6 +3,7 @@ import { InjectionToken, Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RefResolution,
   RepoBranchList,
@@ -82,8 +83,8 @@ export interface GitProvider {
   /** Full recursive tree at `ref` (branch, tag or commit sha). */
   getTree(slug: RepoSlug, ref: string): Promise<RepoTree>;
 
-  /** Content of one tree entry; implementations apply a size guard. */
-  getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile>;
+  /** Content of one entry of the tree at `ref`; implementations apply a size guard. */
+  getFile(slug: RepoSlug, entry: TreeEntry, ref: string): Promise<RepoFile>;
 
   /**
    * Content of `path` as it was at `ref` (typically a historical commit sha).
@@ -93,6 +94,12 @@ export interface GitProvider {
    * whole repository is it `not-found`, too; `RepoStore` checks for that.)
    */
   getFileAtRef(slug: RepoSlug, path: string, ref: string): Promise<RepoFile>;
+
+  /**
+   * Whether {@link getFileAtRef} says which commit made the version ({@link RepoFile.maker}),
+   * that is what {@link lastChange} would say. Where it does not, that takes a listing.
+   */
+  readonly namesMaker?: boolean;
 
   /**
    * Commits reachable from `ref`, optionally limited to those touching `path`.
@@ -113,8 +120,20 @@ export interface GitProvider {
    */
   lastChange?(slug: RepoSlug, path: string, ref: string): Promise<CommitInfo | null>;
 
-  /** A single commit by sha, which may be shortened where the host knows such ones. */
-  getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo>;
+  /**
+   * The path that the file at `path` in the commit `sha` had at `parent`, if the commit has
+   * renamed or moved it since. Looked for the way `git blame` does: among all files that the
+   * commit has not got any more, the one with the same content, else the most similar one if
+   * at least half of it is the same. Implemented by providers that can compare a commit with
+   * all files of each of its parents; the others leave it to {@link getCommitFiles}.
+   */
+  previousPath?(slug: RepoSlug, path: string, sha: string, parent: string): Promise<string | null>;
+
+  /**
+   * A single commit, with its parents, by a sha that may be shortened where the host
+   * knows such ones.
+   */
+  getCommit(slug: RepoSlug, sha: string): Promise<FullCommit>;
 
   /**
    * Optional bulk optimisation: precompute every path's commit history in one
@@ -128,10 +147,10 @@ export interface GitProvider {
 
   /**
    * Files touched by a commit, including provider-side rename detection
-   * (`previousPath`). Powers the rename-candidate search where a file's
-   * history ends.
+   * (`previousPath`): what is different from its `parent`, the first one if none is
+   * given. Hosts leave out files of a very large commit, and most do not say so.
    */
-  getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]>;
+  getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]>;
 
   /** Outbound web links, or null when the provider has no web pendant. */
   webLinks(slug: RepoSlug, ref: string, path?: string): RepoWebLinks | null;

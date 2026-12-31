@@ -357,6 +357,17 @@ describe('BitbucketCloudProvider', () => {
     expect(String(fetchMock.mock.calls[2][0])).toBe('https://api.bitbucket.org/next-2');
   });
 
+  it('compares a commit with the parent it is given, which Bitbucket wants last', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ values: [{ status: 'added', old: null, new: { path: 'new.ts' } }] }),
+    );
+
+    const files = await provider.getCommitFiles(slug, 'c1', 'p2');
+
+    expect(files).toEqual([{ path: 'new.ts', status: 'added' }]);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/diffstat/c1..p2?');
+  });
+
   it('maps a commit diffstat including renames', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

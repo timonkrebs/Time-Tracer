@@ -25,7 +25,7 @@ describe('FileHistory', () => {
     hits: [{ commit, range, path: 'a.md' }],
     scanned: 1,
     truncated: false,
-    origin: { sha: commit.sha, range },
+    origin: { sha: commit.sha, path: 'a.md', range },
   };
   let fixture: ComponentFixture<FileHistory>;
 

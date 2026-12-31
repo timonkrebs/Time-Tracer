@@ -101,16 +101,19 @@ Bake it for 45 minutes.
   const withYeast = bread.replace('10 g salt', '10 g salt\n5 g yeast');
   const brown = withYeast.replace('45 minutes', '40 minutes at 230 °C, until it is brown');
   const bigger = brown.replace('500 g', '600 g').replace('350 g', '420 g');
+  const oven = 'It takes ten minutes to heat up.\n';
   const shops = Array.from({ length: 3000 }, (_, index) => `Shop ${index + 1}\n`).join('');
 
   repository.commit('2023-03-06', 'Ada', 'Bake bread', {
     'bread.md': bread,
-    'notes/oven.md': 'It takes ten minutes to heat up.\n',
+    'notes/oven.md': oven,
   });
   repository.commit('2023-09-11', 'Ben', 'Use yeast', { 'bread.md': withYeast });
   repository.commit('2024-02-05', 'Cleo', 'Bake it until it is brown', { 'bread.md': brown });
   repository.git('mv', 'notes/oven.md', 'notes/kitchen.md');
-  repository.commit('2024-07-15', 'Ada', 'Take notes on the whole kitchen');
+  repository.commit('2024-07-15', 'Ben', 'Take notes on the whole kitchen', {
+    'notes/kitchen.md': `${oven}The fridge is too small.\n`,
+  });
   repository.commit('2024-11-04', 'Cleo', 'List the shops', { 'notes/shops.txt': shops });
   // What is there by now goes into a pack, as in a clone. What comes later does not.
   repository.git('gc', '--quiet');

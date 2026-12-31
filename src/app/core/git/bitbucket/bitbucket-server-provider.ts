@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -258,7 +259,7 @@ export class BitbucketServerProvider implements GitProvider {
     return commits;
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const data = await this.getJson<BbsCommit>(
       slug,
       `${repoApi(slug)}/commits/${encodeURIComponent(sha)}`,
@@ -269,13 +270,14 @@ export class BitbucketServerProvider implements GitProvider {
     return mapCommit(data, slug);
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
     const files: CommitFileChange[] = [];
+    const since = parent ? `&since=${encodeURIComponent(parent)}` : '';
     let start = 0;
     for (let page = 1; ; page++) {
       const data = await this.getJson<BbsPaged<BbsChange>>(
         slug,
-        `${repoApi(slug)}/commits/${encodeURIComponent(sha)}/changes?limit=1000&start=${start}`,
+        `${repoApi(slug)}/commits/${encodeURIComponent(sha)}/changes?limit=1000&start=${start}${since}`,
         { notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.` },
       );
       for (const change of data.values ?? []) {
@@ -392,7 +394,7 @@ function webBase(slug: RepoSlug): string {
   return (slug.host ?? '').replace(/\/+$/, '');
 }
 
-function mapCommit(item: BbsCommit, slug: RepoSlug): CommitInfo {
+function mapCommit(item: BbsCommit, slug: RepoSlug): FullCommit {
   const message = item.message ?? '';
   return {
     sha: item.id,

@@ -107,13 +107,14 @@ describe('GitlabProvider', () => {
     await expect(provider.getTree(slug, 'master')).rejects.toMatchObject({ kind: 'empty-repo' });
   });
 
-  it('fetches historical file content with an encoded path', async () => {
-    fetchMock.mockResolvedValue(
+  it('fetches file content with an encoded path, and learns who made that version', async () => {
+    fetchMock.mockImplementation(async () =>
       jsonResponse({
         blob_id: 'b1',
         size: 6,
         encoding: 'base64',
         content: btoa('hello\n'),
+        last_commit_id: 'c1',
       }),
     );
 
@@ -122,7 +123,12 @@ describe('GitlabProvider', () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       'https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab/repository/files/docs%2Fmy%20file.md?ref=abc',
     );
-    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'b1' });
+    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'b1', maker: 'c1' });
+
+    // The same for a file of the tree: its blob would not say that.
+    const entry = { path: 'docs/my file.md', name: 'my file.md', kind: 'file', sha: 'b1' } as const;
+    expect(await provider.getFile(slug, entry, 'abc')).toEqual(file);
+    expect(fetchMock.mock.calls[1][0]).toBe(fetchMock.mock.calls[0][0]);
   });
 
   it('lists commits with ref and path filters', async () => {
@@ -146,35 +152,45 @@ describe('GitlabProvider', () => {
     const url = new URL(fetchMock.mock.calls[0][0] as string);
     expect(url.searchParams.get('ref_name')).toBe('master');
     expect(url.searchParams.get('path')).toBe('README.md');
+    expect(url.searchParams.get('follow')).toBe('false');
     expect(commits[0]).toMatchObject({ sha: 'c1', summary: 'feat: x', parentShas: ['p1'] });
   });
 
-  it('maps commit diffs including rename detection', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse([
-        {
-          old_path: 'src/old.ts',
-          new_path: 'src/new.ts',
-          new_file: false,
-          renamed_file: true,
-          deleted_file: false,
-        },
-        {
-          old_path: 'README.md',
-          new_path: 'README.md',
-          new_file: false,
-          renamed_file: false,
-          deleted_file: false,
-        },
-      ]),
-    );
-
-    const files = await provider.getCommitFiles(slug, 'c1');
-
-    expect(files).toEqual([
+  describe('getCommitFiles', () => {
+    const items = [
+      {
+        old_path: 'src/old.ts',
+        new_path: 'src/new.ts',
+        new_file: false,
+        renamed_file: true,
+        deleted_file: false,
+      },
+      {
+        old_path: 'README.md',
+        new_path: 'README.md',
+        new_file: false,
+        renamed_file: false,
+        deleted_file: false,
+      },
+    ];
+    const changes = [
       { path: 'src/new.ts', status: 'renamed', previousPath: 'src/old.ts' },
       { path: 'README.md', status: 'modified' },
-    ]);
+    ];
+
+    it('maps commit diffs including rename detection', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(items));
+
+      expect(await provider.getCommitFiles(slug, 'c1')).toEqual(changes);
+    });
+
+    it('compares with the parent it is given', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ commits: [], diffs: items }));
+
+      expect(await provider.getCommitFiles(slug, 'c1', 'p2')).toEqual(changes);
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toContain('/repository/compare?from=p2&to=c1&straight=true');
+    });
   });
 
   it('builds GitLab web links', () => {

@@ -105,27 +105,18 @@ export interface RepoTree {
 }
 
 /** Decoded content of a single file. */
-export type RepoFile =
-  | {
-      readonly kind: 'text';
-      readonly path: string;
-      readonly sha: string;
-      readonly size: number;
-      readonly text: string;
-    }
-  | {
-      readonly kind: 'binary';
-      readonly path: string;
-      readonly sha: string;
-      readonly size: number;
-    }
-  | {
-      /** Files above the provider's/our size guard are not fetched. */
-      readonly kind: 'too-large';
-      readonly path: string;
-      readonly sha: string;
-      readonly size: number;
-    };
+export type RepoFile = {
+  readonly path: string;
+  readonly sha: string;
+  readonly size: number;
+  /** The commit that made this version, if the host says so (see `GitProvider.namesMaker`). */
+  readonly maker?: string;
+} & (
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'binary' }
+  /** Files above the provider's/our size guard are not fetched. */
+  | { readonly kind: 'too-large' }
+);
 
 /** A single commit. */
 export interface CommitInfo {
@@ -138,7 +129,20 @@ export interface CommitInfo {
   /** ISO 8601 author date. */
   readonly authoredAt: string;
   readonly htmlUrl: string;
+  /**
+   * The commits it was made from: none for a first commit, several for a merge. Null when
+   * the host has not said, as Azure DevOps does wherever it lists commits.
+   */
+  readonly parentShas: readonly string[] | null;
+}
+
+/** A commit whose parents are known. */
+export interface FullCommit extends CommitInfo {
   readonly parentShas: readonly string[];
+}
+
+export function isFull(commit: CommitInfo): commit is FullCommit {
+  return commit.parentShas !== null;
 }
 
 /** One file touched by a commit, as reported by the provider. */

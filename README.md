@@ -16,9 +16,9 @@ The end goal is an interactive **git blame explorer** in the spirit of IntelliJ'
 
 - Annotate a file and step **backwards in time hunk by hunk** — select a hunk, jump to the state
   of the file _before_ the commit that introduced it, and keep digging recursively.
-- **Don't stop at renames.** Where `git blame` normally ends at a rename or content move, Time
-  Tracer will present a ranked list of **candidate predecessor files** so the journey back in time
-  can continue across renames and code moves.
+- **Don't stop at renames.** Follow a renamed file into its past, as `git blame` does, and where
+  that ends as well, because the content came from other files, present a ranked list of
+  **candidate predecessor files** so the journey back in time can continue across code moves.
 
 Both halves of that vision are now in place: hunk-level time travel (◂ Before, blame chains and
 the per-hunk _Trace_ history filter) and rename candidates that continue the journey across
@@ -179,8 +179,8 @@ renames — see the feature list and roadmap below for what's done and what's ne
   in time you are and a one-click way back to the tip. The ← Older / Newer → steppers are always
   visible (only the dead direction is disabled) and work straight from the current version or from
   any commit in a link (`at=`, in full or shortened), auto-loading more history when you walk past
-  the loaded pages. Like `git log -- <path>`, history currently stops at renames — continuing past
-  them is a later milestone.
+  the loaded pages. Like `git log -- <path>`, the list of commits stops at renames; the **rename
+  candidates** below lead on from there.
 - **Changes view (default)**: picking a commit opens what that commit changed in the file — a
   unified diff against its first parent, computed client-side with a minimal Myers diff (dual
   line-number gutter, hunk headers, +added/−removed stats, root/merge commits handled). Switch to
@@ -191,13 +191,15 @@ renames — see the feature list and roadmap below for what's done and what's ne
   only the lines in view are in the DOM and a 10k-line file scrolls smoothly. In the changes view it switches to a **split
   view** — the version _before_ the commit on the left, _after_ on the right, removes/adds
   aligned side by side, and **both sides carry their own blame gutters**. Attribution is computed
-  client-side by walking the file's history with the minimal diff, streams in progressively, and
-  works at any historical version. It goes back up to 30 commits of the file at first, because on a
-  host every version it reads is a request. Lines from further back are marked; **Look further
-  back**, a click on such a mark, or "Load older commits" and "Load all" in the History panel go on
-  from there.
+  client-side by walking the file's history with the minimal diff, through merges and renames like
+  `git blame`, streams in progressively, and works at any historical version. In a local folder it
+  goes all the way back. On a host every version it reads is a request, so it stops after 30 of
+  them: lines from further back are marked, and **Look further back**, a click on such a mark, or
+  "Load older commits" and "Load all" in the History panel go on from there. Hosts leave files out
+  of the list of a very large commit; where that hides the old name of a file, its lines stay
+  without an author and a message says why.
 - **Recursive time travel, hunk by hunk**: clicking a blame annotation opens the introducing
-  commit's diff _scrolled to that exact line_; every hunk in a diff offers **◂ Before** — jump to
+  commit's diff _scrolled to that exact line_, under the name that the file had then; every hunk in a diff offers **◂ Before** — jump to
   the parent version, annotated, at the hunk's old position. Blame → commit → before → blame
   chains indefinitely, each step deep-linked (`line=` highlights and scrolls).
 - **Per-hunk history filter ("Trace")**: every hunk offers **Trace**, and the file view's blame
@@ -207,11 +209,11 @@ renames — see the feature list and roadmap below for what's done and what's ne
   browser. The hunk's line range is followed backwards through every version with the same minimal diff
   blame uses (client-side, so it works for all providers): edits above shift the range and each edge
   follows its own line one step at a time through a rewrite, so the selection keeps its size instead of
-  ballooning over a rewritten block — a single line stays a single line — and the walk stops
-  at the commit that introduced the lines. The traced range lives in the URL (`line=18` or
+  ballooning over a rewritten block — a single line stays a single line — and the walk goes on
+  through merges and renames until the commit that introduced the lines. The traced range lives in the URL (`line=18` or
   `line=18-19`), so it is shareable and survives reloads and view switches.
-  Matches stream in as they are found, the walk pauses at the end of the
-  loaded history pages ("Search older commits" continues it), and a banner shows the traced
+  Matches stream in as they are found, on a host the walk pauses after 30 versions or
+  as many as the panel lists ("Search older commits" continues it), and a banner shows the traced
   range with a one-click way back to the full history. Clicking a filtered commit time-travels
   as usual — stepping through exactly the commits that shaped those lines. Where the trace ends,
   **"Where did these lines come from?"** hunts for the block's origin: the introducing commit's
@@ -261,9 +263,10 @@ renames — see the feature list and roadmap below for what's done and what's ne
 
 > GitHub's unauthenticated API allows **60 requests/hour per IP** (5,000/hour with a personal
 > access token). Time Tracer uses one request
-> for metadata, one for the full tree, one per opened file (cached), one per history page and one
-> per time-travel hop (cached per commit), so normal browsing stays well within the budget. Blame
-> and Trace walk the same per-version cache, so annotating and filtering revisit versions for free.
+> for metadata, one for the full tree, one per history page and one per version of a file (cached,
+> so blame, traces and time travel revisit versions for free). Blame reads up to 30 versions of an
+> opened file by itself, at one or two requests each: without a token, one or two files with a long
+> history use up the budget. Then add a token, or switch _Blame_ off.
 
 ## Tech stack
 
@@ -294,6 +297,8 @@ src/app/
 │   │   ├── repo-store.ts    # signals store: load lifecycle, tree, selection, file
 │   │   │                    # cache, time-travel (viewAt) state
 │   │   ├── history-loader.ts # commit listings per file, shared by panel, blame and traces
+│   │   ├── file-past.ts     # who made a version of a file, and from which ones: past merges
+│   │   │                    # and renames, for blame and traces
 │   │   └── recent-repos.ts  # localStorage-backed recents
 │   └── util/                # pure helpers: tree building, diffing, line tracking, similarity
 └── features/
@@ -306,8 +311,10 @@ Design decisions that matter for what's next:
 - `GitProvider` is an injection-token-based abstraction — new hosts drop in without touching the
   UI. A provider derives its API base and token from the `RepoSlug`, which carries an optional
   `host` (instance origin); that one field is what lets the GitHub and GitLab readers serve both
-  the public host and self-hosted instances. `listCommits` and `getFileAtRef` are the primitives
-  blame, diff and trace all traverse with.
+  the public host and self-hosted instances. `listCommits`, `getFileAtRef` and, where a path
+  begins, `getCommitFiles` are the primitives blame and trace traverse with. GitLab and Azure DevOps
+  save a request per version, as they name the commit along with a file (`namesMaker`), and a local
+  folder needs none: it has `lastChange` and `previousPath`.
 - Historical file versions are fetched with **one request per hop** (the contents API at a commit
   sha) and cached per `<sha, path>`, so walking back through time is cheap and revisits are free.
 - The `RepoStore` guards every async flow with a load sequence number — stale responses from

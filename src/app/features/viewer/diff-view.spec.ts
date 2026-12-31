@@ -1,13 +1,13 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { CommitInfo } from '../../core/models';
+import { FullCommit } from '../../core/models';
 import { DiffState } from '../../core/store/repo-store';
 import { FileDiff } from '../../core/util/diff';
 import { LineRange } from '../../core/util/line-range';
 import { DiffView } from './diff-view';
 
-const COMMIT: CommitInfo = {
+const COMMIT: FullCommit = {
   sha: 'a'.repeat(40),
   message: 'change things',
   summary: 'change things',
@@ -160,7 +160,7 @@ describe('DiffView split scrolling', () => {
     const blame = {
       status: 'ready',
       truncated: true,
-      lines: ['older', { commit: COMMIT, line: 7 }],
+      lines: ['older', { commit: COMMIT, path: 'old.ts', line: 7 }],
     };
     fixture.componentRef.setInput('state', { ...readyState(), basePath: 'before.ts' });
     fixture.componentRef.setInput('leftBlame', blame);
@@ -170,8 +170,8 @@ describe('DiffView split scrolling', () => {
       for (const cell of pane.querySelectorAll<HTMLElement>('.blame-tooltip')) cell.click();
     }
 
-    const commit = { sha: COMMIT.sha, line: 7 };
-    expect(clicks).toEqual(['before.ts', commit, 'f.ts', commit]);
+    const origin = { sha: COMMIT.sha, path: 'old.ts', line: 7 };
+    expect(clicks).toEqual(['before.ts', origin, 'f.ts', origin]);
   });
 
   it('says why a side has no annotations', async () => {
@@ -179,8 +179,7 @@ describe('DiffView split scrolling', () => {
       status,
       lines: [],
       truncated: false,
-      place: -1,
-      processed: 0,
+      reach: 30,
       message,
     });
     const alert = (): HTMLElement | null => fixture.nativeElement.querySelector('[role="alert"]');

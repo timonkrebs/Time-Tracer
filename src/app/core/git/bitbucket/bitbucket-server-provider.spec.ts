@@ -221,6 +221,19 @@ describe('BitbucketServerProvider', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('compares a commit with the parent it is given', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ isLastPage: true, values: [{ type: 'ADD', path: { toString: 'new.ts' } }] }),
+    );
+
+    const files = await provider.getCommitFiles(slug, 'c1', 'p2');
+
+    expect(files).toEqual([{ path: 'new.ts', status: 'added' }]);
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toMatch(/\/commits\/c1\/changes$/);
+    expect(url.searchParams.get('since')).toBe('p2');
+  });
+
   it('maps commit changes including renames', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
