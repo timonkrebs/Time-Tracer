@@ -2090,15 +2090,21 @@ describe('RepoStore', () => {
       });
     });
 
-    it.each<['host' | 'local', string]>([
-      ['host', 'keeps the older versions of a host'],
-      ['local', 'reads those of a local folder again, for all of them would fill the memory'],
-    ])('%s: %s', async (as) => {
+    it.each<[string, 'host' | 'local', number, boolean]>([
+      ['keeps the older versions of a host', 'host', 2, true],
+      ['keeps those of a local folder', 'local', 2, true],
+      ['unless they would fill the memory', 'local', 100_000_000, false],
+    ])('%s', async (_, as, size, isKept) => {
       new FakePast([
         [commit('c2', ['c1']), 'A\nB2\n'],
         [commit('c1', ['c0']), 'A\nB1\n'],
         [commit('c0'), 'A\n'],
       ]).serve(provider, 'c2', as);
+      const { fileAtRefResult } = provider;
+      provider.fileAtRefResult = async (path, ref) => ({
+        ...(await fileAtRefResult(path, ref)),
+        size,
+      });
       await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
       await store.openFile('README.md');
       await store.loadBlame('README.md');
@@ -2107,7 +2113,7 @@ describe('RepoStore', () => {
       provider.fileAtRefCalls.length = 0;
       await store.startLineTrace('README.md', 'c2', { start: 2, end: 2 });
       expect(store.lineTrace()?.hits.map(({ commit }) => commit.sha)).toEqual(['c2', 'c1']);
-      expect(provider.fileAtRefCalls.some(({ ref }) => ref === 'c1')).toBe(as === 'local');
+      expect(provider.fileAtRefCalls.some(({ ref }) => ref === 'c1')).toBe(!isKept);
     });
 
     it('is unavailable for binary files', async () => {
@@ -2526,6 +2532,21 @@ describe('RepoStore', () => {
         await store.loadBlame('README.md', 'r');
         const names = store.selectedBlame()!.lines.map((o) => o && o !== 'older' && o.previousPath);
         expect(names).toEqual([undefined, undefined, 'notes.md', undefined]);
+      });
+
+      it('tells no name before when only another parent than the first has it', async () => {
+        const merged = new FakePast([
+          [commit('m', ['a1', 'b1']), { 'README.md': 'A\nB\nC!\n' }],
+          [commit('a1'), { 'README.md': 'x\n' }],
+          [commit('b1'), { 'notes.md': 'A\nB\nC\n' }],
+        ]);
+        merged.serve(provider, 'm', 'local');
+        await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+
+        expect(owners()).toEqual(['b1 notes.md:1', 'b1 notes.md:2', 'm README.md:3']);
+        expect(store.selectedBlame()!.lines[2]).not.toHaveProperty('previousPath', 'notes.md');
       });
 
       it('takes three more requests on a host, one of them for what r has changed', async () => {

@@ -44,6 +44,18 @@ describe('summarizeOwnership', () => {
     expect(s.authors[1]).toMatchObject({ name: 'Bob', lines: 1, share: 0.25 });
   });
 
+  it('counts all lines of a commit', () => {
+    const ada = line('Ada', '2020-01-01T00:00:00Z');
+    const bob = line('Bob', '2021-01-01T00:00:00Z');
+    const later = line('Ada', '2022-01-01T00:00:00Z');
+    const s = summarizeOwnership([ada, ada, bob, bob, bob, bob, later, later, later], PEOPLE);
+    expect(s.authors.map(({ name, lines }) => [name, lines])).toEqual([
+      ['Ada', 5],
+      ['Bob', 4],
+    ]);
+    expect(s.attributedLines).toBe(9);
+  });
+
   it('counts older and pending lines separately from attributed ones', () => {
     const s = summarizeOwnership(
       [line('Ada', '2020-01-01T00:00:00Z'), 'older', null, null],
@@ -178,8 +190,9 @@ describe('computeOwnershipRisk', () => {
   const NOW = Date.parse('2026-06-14T00:00:00Z');
   const ago = (days: number): string => new Date(NOW - days * DAY).toISOString();
   const ln = (author: string, days: number): OwnedLine => line(author, ago(days));
+  /** Lines of a single commit. */
   const lines = (author: string, days: number, count: number): OwnedLine[] =>
-    Array.from({ length: count }, () => ln(author, days));
+    Array<OwnedLine>(count).fill(ln(author, days));
 
   it('ranks a small file of ancient code above a big file of recent code', () => {
     const risks = computeOwnershipRisk(
@@ -222,12 +235,12 @@ describe('computeOwnershipRisk', () => {
   });
 
   it('names the primary line owner and when they last touched it', () => {
-    const risks = computeOwnershipRisk(
-      [{ path: 'x.ts', lines: [ln('Gone', 3000), ln('Gone', 3200), ln('Other', 3100)] }],
-      PEOPLE,
-      { now: NOW },
-    );
-    expect(risks[0].owner?.name).toBe('Gone'); // 2 lines vs Other's 1
+    const other = [3104, 3103, 3102, 3101].map((days) => ln('Other', days));
+    const gone = [...lines('Gone', 3200, 3), ...lines('Gone', 3000, 2)];
+    const risks = computeOwnershipRisk([{ path: 'x.ts', lines: [...other, ...gone] }], PEOPLE, {
+      now: NOW,
+    });
+    expect(risks[0].owner?.name).toBe('Gone'); // 5 lines vs Other's 4
     expect(risks[0].owner?.lastAuthoredAt).toBe(ago(3000)); // their most recent line
   });
 

@@ -222,8 +222,8 @@ describe('OwnershipPanel', () => {
       // Author shares cover only attributed lines; the remainder must be visible
       // in the export, not silently dropped.
       expect(csv).toContain('(unattributed: from commits further back),2');
-      expect(csv).toContain('(unattributed: an older version is too large to be read),1');
-      expect(JSON.parse(json)).toMatchObject({ olderLines: 2, unreadableLines: 1 });
+      expect(csv).toContain('(unattributed: their commit is not known),1');
+      expect(JSON.parse(json)).toMatchObject({ olderLines: 2, unknownLines: 1 });
 
       fixture.componentRef.setInput('fileSummary', FILE_SUMMARY); // every line has an author
       await fixture.whenStable();

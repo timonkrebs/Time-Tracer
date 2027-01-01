@@ -5,8 +5,8 @@
  * (middle-snake / divide & conquer) variant, producing a *minimal* edit
  * script. Minimality matters here: blame attributes lines to commits via
  * these diffs, and a sloppy diff would mis-blame lines that never actually
- * changed. For a text that was largely rewritten this would take too long, so
- * that one is divided at the lines that occur only once ("patience diff").
+ * changed. For a long text that was largely rewritten this would take too long,
+ * so that one is divided at the lines that occur only once ("patience diff").
  */
 
 export type DiffOp =

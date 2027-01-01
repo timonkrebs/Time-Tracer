@@ -35,6 +35,7 @@ import {
 import { FileMetric, computeFileMetric } from '../util/hotspots';
 import { AuthorIndex, resolveAuthors } from '../util/identity';
 import { isGeneratedFile } from '../util/ignore';
+import { LimitedCache } from '../util/limited-cache';
 import { LineRange, movedLinePairs } from '../util/line-range';
 import { EMPTY_MAILMAP, Mailmap } from '../util/mailmap';
 import {
@@ -110,6 +111,8 @@ const ORIGIN_COMMIT_CAP = 20;
 const ORIGIN_SNAPSHOT_CAP = 30;
 /** Hunk-origin candidates kept after ranking. */
 const ORIGIN_RESULT_CAP = 8;
+/** Total size of the older versions of local files that are kept: some 500 of a very long one. */
+const OLD_VERSIONS_LIMIT = 100_000_000;
 /** Files blamed for a per-folder ownership summary (it is request-heavy). */
 export const FOLDER_OWNERSHIP_CAP = 30;
 /** Minimum gap between two steps that scan shows. */
@@ -144,8 +147,6 @@ const SURVIVAL_REPORT_PAUSE = 10;
 const SURVIVAL_RENAME_PAIR_LIMIT = 200;
 /** Minimum content similarity (0..1) to treat an unflagged remove+add as a rename. */
 const SURVIVAL_RENAME_SIMILARITY = 0.5;
-
-/** Why blame or a trace ends before the lines do. */
 
 /** Walk steps between yields to the renderer (see {@link yieldToBrowser}). */
 const WALK_YIELD_EVERY = 16;
@@ -399,7 +400,7 @@ export interface HunkOriginState {
 /**
  * Async state of the per-folder ownership scan: blame is computed for the
  * folder's files (up to {@link FOLDER_OWNERSHIP_CAP}) and their attribution
- * aggregated into one summary, streaming as each file is added.
+ * aggregated into one summary, streaming as files are added.
  */
 export interface FolderOwnershipState {
   readonly status: 'computing' | 'ready' | 'error';
@@ -511,6 +512,8 @@ export class RepoStore {
   private lastLoadedRef: string | null = null;
   /** In-flight file fetches keyed like {@link fileKey}, to dedupe callers. */
   private readonly inflight = new Map<string, Promise<SettledFile>>();
+  /** Older versions of local files, keyed like that; see {@link pastFile}. */
+  private readonly oldVersions = new LimitedCache<SettledFile>(OLD_VERSIONS_LIMIT);
 
   private readonly _phase = signal<RepoLoadPhase>('idle');
   private readonly _error = signal<RepoProviderError | null>(null);
@@ -2090,10 +2093,10 @@ export class RepoStore {
 
   /**
    * Blames every file under `folderPath` (capped — this is request-heavy) and
-   * folds their attribution into one authorship summary, publishing after each
-   * file so the panel fills in progressively. Reuses the per-file blame cache,
-   * so files already annotated are free, and is cancelled by navigation or a
-   * superseding scan via the run/sequence guards.
+   * folds their attribution into one authorship summary, publishing twice a
+   * second at most, so the panel fills in progressively. Reuses the per-file
+   * blame cache, so files already annotated are free, and is cancelled by
+   * navigation or a superseding scan via the run/sequence guards.
    */
   async computeFolderOwnership(folderPath: string, options?: { all?: boolean }): Promise<void> {
     if (this._phase() !== 'ready') return;
@@ -3358,14 +3361,20 @@ export class RepoStore {
 
   /**
    * {@link ensureFile} for a walk through the past: what a commit has not got, it never will.
-   * An older version of a local file is not kept. It is quick to read again, and blame goes
-   * through all of them, which would fill the memory.
+   * Blame reads all versions of a local file, and each step and trace the same ones again. So
+   * they are kept, but only up to a limit: those of a whole folder would fill the memory.
    */
   private async pastFile(path: string, sha: string | null): Promise<SettledFile> {
-    const known = this._files().get(fileKey(path, sha));
+    const key = fileKey(path, sha);
+    const known = this._files().get(key) ?? this.oldVersions.get(key);
     if (known?.status === 'ready') return known;
     if (known?.status === 'error' && known.kind === 'not-found') return known;
-    return sha && this.hasLocalData() ? this.readFile(path, sha) : this.ensureFile(path, sha);
+    if (!sha || !this.hasLocalData()) return this.ensureFile(path, sha);
+    const read = await this.readFile(path, sha);
+    if (read.status === 'ready' && read.file.kind === 'text') {
+      this.oldVersions.add(key, read, read.file.size);
+    }
+    return read;
   }
 
   private async fetchFile(path: string, at: string | null, key: string): Promise<SettledFile> {

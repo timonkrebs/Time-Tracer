@@ -56,7 +56,7 @@ export interface OwnershipSummary {
   readonly attributedLines: number;
   /** Lines from further back than blame has gone. */
   readonly olderLines: number;
-  /** Lines not yet attributed, or never: from before a version that is too large to be read. */
+  /** Lines not yet attributed, or never, where nobody can say which commit they come from. */
   readonly pendingLines: number;
   /** Authors, most lines first (ties broken by name). */
   readonly authors: readonly AuthorShare[];

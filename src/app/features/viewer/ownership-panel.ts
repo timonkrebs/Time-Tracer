@@ -575,7 +575,7 @@ function ownersToCsv(summary: OwnershipSummary): string {
   // cover only attributed lines, so name the remainder.
   const remainder = [
     ['from commits further back', summary.olderLines],
-    ['an older version is too large to be read', summary.pendingLines],
+    ['their commit is not known', summary.pendingLines],
   ] as const;
   for (const [reason, lines] of remainder) {
     if (lines > 0) rows.push([`(unattributed: ${reason})`, lines, '', '', '']);
@@ -587,10 +587,10 @@ function ownersToCsv(summary: OwnershipSummary): string {
 function ownersToJson(summary: OwnershipSummary) {
   return {
     attributedLines: summary.attributedLines,
-    // Author shares exclude lines from commits further back, and those whose author is
-    // hidden behind a version that is too large to be read.
+    // Author shares exclude lines from commits further back, and those whose commit is
+    // not known.
     olderLines: summary.olderLines,
-    unreadableLines: summary.pendingLines,
+    unknownLines: summary.pendingLines,
     totalLines: summary.totalLines,
     busFactor: summary.busFactor,
     latest: summary.latest,
