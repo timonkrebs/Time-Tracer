@@ -80,7 +80,7 @@ describe('FilePast', () => {
         return list(await note(request, provider.commitFilesResult(sha, parent)), parent);
       },
       tree: async (sha) =>
-        note(`tree of ${sha}`, isCut ? null : (await provider.treeResult!(sha)).entries),
+        note(`tree of ${sha}`, isCut ? null : (await provider.treeResult(sha)).entries),
     });
   }
 

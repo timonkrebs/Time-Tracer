@@ -31,15 +31,6 @@ export interface EarlierVersion {
   readonly maker: () => Promise<CommitInfo | null>;
 }
 
-/** A version that comes later, which may have another name. */
-export interface LaterVersion {
-  /** The commit that made it, null for the current one. */
-  readonly sha: string | null;
-  readonly path: string;
-  /** The name before, to compare with, if this commit has changed it. */
-  readonly base?: string;
-}
-
 /** That there may be such a version, and why it cannot be had, for the reader. */
 export interface UnknownVersion {
   readonly unknown: string;
@@ -95,23 +86,7 @@ type Wanted = () => boolean;
  * from, under whatever name. Blame and traces find their way with it.
  */
 export class FilePast {
-  /** Where files go on under a new name, by the commit before and the name there. */
-  private readonly renamed = new Map<string, LaterVersion>();
-
   constructor(private readonly source: PastSource) {}
-
-  /**
-   * Where the file goes on under a new name after `sha`, which has made the last version at
-   * `path` or taken it away: with that very commit or with a merge. That is known once
-   * {@link before} has come across it. Not every host lists it.
-   */
-  renamedTo(path: string, sha: string): LaterVersion | undefined {
-    return this.renamed.get(`${sha} ${path}`);
-  }
-
-  clear(): void {
-    this.renamed.clear();
-  }
 
   /**
    * The commit that made the version `path` has at `ref` (see {@link GitProvider.lastChange}).
@@ -181,15 +156,8 @@ export class FilePast {
       };
     }
     if (name === null || !wanted()) return null;
-    const next = { sha: commit.sha, path, ...(isFirst && { base: name }) };
-    this.renamed.set(`${commit.sha} ${name}`, next);
     const moved = await this.source.file(name, parent);
-    if (!moved) return null;
-    return earlierVersion(name, moved, isFirst, async () => {
-      const maker = await this.maker(name, parent);
-      if (maker) this.renamed.set(`${maker.sha} ${name}`, next);
-      return maker;
-    });
+    return moved && earlierVersion(name, moved, isFirst, () => this.maker(name, parent));
   }
 
   /**

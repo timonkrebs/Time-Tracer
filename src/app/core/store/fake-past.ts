@@ -60,8 +60,7 @@ interface FakeProvider extends Pick<GitProvider, 'lastChange' | 'previousPath' |
   }) => Promise<CommitInfo[]>;
   commitResult: (sha: string) => Promise<FullCommit>;
   commitFilesResult: (sha: string, parent?: string) => Promise<CommitFileChange[]>;
-  /** The files at a commit; {@link FakePast} leaves it to the test to answer with them. */
-  treeResult?: (ref: string) => Promise<RepoTree>;
+  treeResult: (ref: string) => Promise<RepoTree>;
 }
 
 /**

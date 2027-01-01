@@ -62,7 +62,6 @@ import {
   EarlierVersion,
   FilePast,
   FileVersion,
-  LaterVersion,
   NO_MAKER,
   Way,
   isOnWay,
@@ -315,6 +314,15 @@ export interface BlameState {
 /** What has come of asking for a file. */
 type SettledFile = Exclude<FileState, { status: 'loading' }>;
 
+/** A version that comes later, which may have another name. */
+export interface LaterVersion {
+  /** The commit that made it, null for the current one. */
+  readonly sha: string | null;
+  readonly path: string;
+  /** The name before, to compare with, if this commit has changed it. */
+  readonly base?: string;
+}
+
 /** Blame of one version, on its way for all who need it. */
 interface BlameRun {
   readonly needed: (() => boolean)[];
@@ -556,6 +564,12 @@ export class RepoStore {
   private readonly _blames = signal<ReadonlyMap<string, BlameState>>(new Map());
   /** Blame computations currently running, by the same key. */
   private readonly blameRuns = new Map<string, BlameRun>();
+  /**
+   * Where the former names of a file end, as far as its blame has gone back. For the file and
+   * such a name, it holds the commit that made the last version and the one that then took the
+   * name away, each with what comes after it.
+   */
+  private readonly nameEnds = new Map<string, Map<string, LaterVersion>>();
   /** For each path, how many versions blame may read on a host, if more than at first. */
   private readonly blameReach = new Map<string, number>();
   /** The commits that touched a path, for every path whose history was needed. */
@@ -951,7 +965,7 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
-    this.past.clear();
+    this.nameEnds.clear();
     this.blameReach.clear();
     this.commitFilesCache.clear();
     this.commitLookups.clear();
@@ -1303,7 +1317,7 @@ export class RepoStore {
     if (!live()) return;
     if (shown.status === 'error') {
       // A commit that has not got the file never will have it. Nor will the loaded tree.
-      const listed = at === null && this.entriesByPath().get(path)?.kind === 'file';
+      const listed = at === null && this.isToday(path);
       const absent = shown.kind === 'not-found' && !listed;
       return fail(absent ? 'unavailable' : 'error', shown.message);
     }
@@ -1346,7 +1360,8 @@ export class RepoStore {
 
   /**
    * The walk of blame: fills in the `owners` of the lines of `version`, and calls `publish`
-   * after every step. Rejects when something it takes could not be read.
+   * after every step. Notes where former names end. Rejects when something it takes could not
+   * be read.
    */
   private async walkBlame(
     version: FileVersion,
@@ -1358,6 +1373,7 @@ export class RepoStore {
     let message: string | undefined;
     const examined = new Set<string>();
     const waiting = new Map<string, OpenVersion>();
+    const file = version.path;
     const start = versionKey(version);
     waiting.set(start, {
       version,
@@ -1422,6 +1438,12 @@ export class RepoStore {
         if (!key || (examined.has(key) && isOnWay(way, key))) {
           message = NO_MAKER.unknown;
           continue;
+        }
+        if (earlier.path !== at.path) {
+          const next = { sha: at.maker.sha, path: at.path, base: previousPath };
+          const name = nameKey(file, earlier.path);
+          const ends = this.nameEnds.get(name) ?? new Map<string, LaterVersion>();
+          this.nameEnds.set(name, ends.set(version.maker.sha, next).set(next.sha, next));
         }
         const known = waiting.get(key);
         if (known) for (const [j, position] of lines) known.lines.set(j, position);
@@ -1572,43 +1594,42 @@ export class RepoStore {
    */
   async newerCommit(path: string, at: string, wanted: () => boolean): Promise<LaterVersion> {
     const { commits } = await this.histories.load(path);
-    // Where the list goes on, hardly any commit has taken the name away. So nobody has to wait
-    // there for a version that is still on its way.
-    const goesOn = commits.findIndex(({ sha }) => sha === at) > 0;
-    const shown = goesOn ? this._files().get(fileKey(path, at)) : await this.pastFile(path, at);
-    const isMissing = shown?.status === 'error';
-    if (!goesOn || (isMissing && shown.kind === 'not-found')) {
-      const renamed = await this.renamedAfter(path, at, isMissing);
+    const ends = this.nameEnds.get(nameKey(this.openedFile ?? path, path));
+    const next = ends?.get(at);
+    const from = commits.findIndex(({ sha }) => sha === at);
+    // Whether the list leads on to a place where the name ends. Other commits may come first.
+    const leadsOn = commits.some(({ sha }, i) => i < from && ends?.has(sha));
+    if (next && (next.sha === at || !leadsOn)) return next;
+    // The open file goes on as itself. A former name can have ended with this commit, even if
+    // its list goes on, for another file had it later. Only blame knows that in advance.
+    const isItself = path === this.openedFile && this.isToday(path);
+    if (!isItself && !leadsOn) {
+      const { status } = await this.pastFile(path, at);
+      const renamed = status === 'error' && (await this.renamedBy(at, path));
       if (renamed) return renamed;
     }
     const { history, place } = await this.historyTo(path, at, wanted);
     if (place === 0) return { sha: null, path };
     const { sha } = history.commits[place - 1];
-    const isLast = place === 1 && !this.entriesByPath().has(path);
-    const renamed = await this.renamedAfter(path, sha, isLast);
-    return renamed?.sha === sha ? renamed : { sha, path };
+    const end = ends?.get(sha);
+    if (end?.sha === sha) return end;
+    const isLast = place === 1 && !this.isToday(path);
+    return (isLast && (await this.renamedBy(sha, path))) || { sha, path };
   }
 
-  /**
-   * How the file at `path` goes on under a new name after `sha`, as far as blame has come across
-   * that. If `mayAsk`, the changes of that commit tell as well whether it has renamed the file.
-   */
-  private async renamedAfter(
-    path: string,
-    sha: string,
-    mayAsk: boolean,
-  ): Promise<LaterVersion | undefined> {
-    const known = this.past.renamedTo(path, sha);
-    const changes = mayAsk && !known ? await this.changedFiles(this._slug()!, sha) : [];
+  /** The new name that `sha` has given `path`, as far as the changes of that commit tell. */
+  private async renamedBy(sha: string, path: string): Promise<LaterVersion | undefined> {
+    const changes = await this.changedFiles(this._slug()!, sha);
+    const isOpen = ({ status, path: added }: CommitFileChange): boolean =>
+      status === 'added' && added === this.openedFile && added !== path;
     // Where a file was split, only one part counts as renamed. That need not be the open one.
-    const heir =
-      changes.find((change) => change.status === 'added' && change.path === this.openedFile) ??
-      changes.find((change) => renamedFrom(change) === path);
-    const renamed = known ?? (heir && { sha, path: heir.path, base: path });
-    // The open file goes on as itself if it is there today, beside what was made from it.
-    const today = this.entriesByPath();
-    const isItself = path === this.openedFile && today.has(path);
-    return renamed && isItself && today.has(renamed.path) ? undefined : renamed;
+    const heir = changes.find(isOpen) ?? changes.find((change) => renamedFrom(change) === path);
+    return heir && { sha, path: heir.path, base: path };
+  }
+
+  /** Whether the tree on screen has a file there. By now it may be a folder. */
+  private isToday(path: string): boolean {
+    return this.entriesByPath().get(path)?.kind === 'file';
   }
 
   /**
@@ -3706,6 +3727,11 @@ function extensionOf(path: string): string {
  */
 function fileKey(path: string, at: string | null): string {
   return `${at ?? 'tip'}::${path}`;
+}
+
+/** Map key for a former `name` of a file. */
+function nameKey(file: string, name: string): string {
+  return `${file}\0${name}`;
 }
 
 /**

@@ -1084,9 +1084,9 @@ describe('RepoStore', () => {
         expect(await walk('a.md', 'c0', 'c.md')).toEqual([...way, 'now c.md']);
         // Only the commits that a name ends with were asked what they have changed.
         expect(provider.commitFilesCalls.filter((sha) => sha !== 'c2' && sha !== 'c4')).toEqual([]);
-        // Also for somebody who does not know the present name, or is at the rename already.
-        expect(await walk('a.md', 'c0')).toEqual([...way, 'now c.md']);
-        expect(await walk('a.md', 'c2')).toEqual([...way.slice(1), 'now c.md']);
+        // Also by a link that does not know the present name, or to the commit that took it away.
+        expect(await walk('a.md', 'c0', 'a.md')).toEqual([...way, 'now c.md']);
+        expect(await walk('a.md', 'c2', 'a.md')).toEqual([...way.slice(1), 'now c.md']);
       });
 
       it.each(everywhere)('goes on under a name that only blame has found out (%s)', async (as) => {
@@ -1120,10 +1120,15 @@ describe('RepoStore', () => {
             [c0, { 'all.md': 'A\nB\n' }],
           ]);
           await load(split, 'c3', as);
-          const rest = ['c2 rest.md was all.md', 'c3 rest.md', 'now rest.md'];
-          expect(await walk('all.md', 'c0', 'rest.md')).toEqual(['c1 all.md', ...rest]);
-          const first = ['c2 first.md was all.md', 'now first.md'];
-          expect(await walk('all.md', 'c0', 'first.md')).toEqual(['c1 all.md', ...first]);
+          const rest = ['c1 all.md', 'c2 rest.md was all.md', 'c3 rest.md', 'now rest.md'];
+          const first = ['c1 all.md', 'c2 first.md was all.md', 'now first.md'];
+          expect(await walk('all.md', 'c0', 'rest.md')).toEqual(rest);
+          expect(await walk('all.md', 'c0', 'first.md')).toEqual(first);
+          // What blame finds out about one of them does not lead the other one astray.
+          await store.loadBlame('first.md');
+          expect(await walk('all.md', 'c0', 'rest.md')).toEqual(rest);
+          await store.loadBlame('rest.md');
+          expect(await walk('all.md', 'c0', 'first.md')).toEqual(first);
         },
       );
 
@@ -1167,7 +1172,6 @@ describe('RepoStore', () => {
           const [own, rest] = as === 'local' ? [['c1 a.md'], way] : [[], way.slice(1)];
           expect(await walk('a.md', 'c0')).toEqual([...own, ...way]);
           expect(await walk('a.md', 'c1')).toEqual(rest);
-          expect(await walk('a.md', 'c1', 'a.md')).toEqual(rest); // by a link with that name
         },
       );
 
@@ -1192,20 +1196,75 @@ describe('RepoStore', () => {
         'does not go to another file that was given the old name later (%s)',
         async (as) => {
           const reused = new FakePast([
-            [c4, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\nC\n' }],
+            [c4, { 'a.md': 'X\nY\n', 'c.md': 'A\nB\nC\n' }],
             [c3, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\n' }],
             [c2, { 'a.md': 'X\n', 'b.md': 'A\nB\n' }],
             [c1, { 'b.md': 'A\nB\n' }],
             [c0, { 'a.md': 'A\nB\n' }],
           ]);
           await load(reused, 'c4', as);
-          const way = ['c1 a.md', 'c1 b.md was a.md', 'c4 b.md', 'now b.md'];
-          expect(await walk('a.md', 'c0', 'b.md')).toEqual(way);
+          const way = ['c1 b.md was a.md', 'c4 c.md was b.md', 'now c.md'];
+          expect(await walk('a.md', 'c0', 'c.md')).toEqual(['c1 a.md', ...way]);
           // From the other file, "Older" leads there as well, and this is the way back.
           const back = ['c1 a.md', 'c2 a.md', 'c3 a.md', 'now a.md'];
           expect(await walk('a.md', 'c0', 'a.md')).toEqual(back);
+          await store.loadBlame('a.md');
+          await store.loadBlame('c.md'); // after that, it is known beforehand
+          expect(await walk('a.md', 'c0', 'c.md')).toEqual(way);
+          expect(await walk('a.md', 'c0', 'a.md')).toEqual(back);
+
+          // Nor does a key press before it is known that the file is gone from there.
+          await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+          const { fileAtRefResult } = provider;
+          provider.fileAtRefResult = async (path, ref) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return fileAtRefResult(path, ref);
+          };
+          void store.openFile('a.md', 'c1', 'c.md');
+          const renamed = { sha: 'c1', path: 'b.md', base: 'a.md' };
+          expect(await store.newerCommit('a.md', 'c1', () => true)).toEqual(renamed);
         },
       );
+
+      it('goes on under the old name as long as a branch had it', async () => {
+        const merged = new FakePast([
+          [commit('m', ['c1', 'c2']), { 'b.md': 'A\nB\nC\n' }], // as it was on the branch
+          [commit('c2', ['c0']), { 'a.md': 'A\nB\nC\n' }],
+          [commit('c1', ['c0']), { 'b.md': 'A\nB\n' }],
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(merged, 'm', 'local');
+        await store.loadBlame('b.md');
+        const way = ['c1 a.md', 'c2 a.md', 'm b.md', 'now b.md'];
+        expect(await walk('a.md', 'c0', 'b.md')).toEqual(way);
+      });
+
+      it('goes on under the new name where it was given, although a branch kept the old one', async () => {
+        const merged = new FakePast([
+          [commit('m', ['c1', 'c2']), { 'b.md': 'A\nB\nC\nD\n' }], // what both have added
+          [commit('c2', ['c0']), { 'a.md': 'A\nB\nC\n' }],
+          [commit('c1', ['c0']), { 'b.md': 'A\nB\nD\n' }],
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(merged, 'm', 'local');
+        await store.loadBlame('b.md');
+        const way = ['c1 b.md was a.md', 'm b.md', 'now b.md'];
+        expect(await walk('a.md', 'c1', 'b.md')).toEqual(way);
+      });
+
+      it('does not take a folder for the file that had its name before', async () => {
+        const moved = new FakePast([
+          [c1, { 'setup/main.sh': 'A\nB\n' }],
+          [c0, { setup: 'A\nB\n' }],
+        ]);
+        moved.serve(provider, 'c1', 'host');
+        const { entries } = await provider.treeResult('c1');
+        const setup: TreeEntry = { path: 'setup', name: 'setup', kind: 'dir', sha: 'tree' };
+        provider.treeResult = async () => ({ entries: [setup, ...entries], truncated: false });
+        await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+        const way = ['c1 setup/main.sh was setup', 'now setup/main.sh'];
+        expect(await walk('setup', 'c0', 'setup')).toEqual(way); // by a link with that name
+      });
 
       it.each(everywhere)('goes with a file that has moved away and back (%s)', async (as) => {
         const back = new FakePast([
@@ -1215,10 +1274,60 @@ describe('RepoStore', () => {
           [c0, { 'a.md': 'A\nB\n' }],
         ]);
         await load(back, 'c3', as);
+        // Blame knows the way. Without it, the list of its present name leads on.
+        const listed = as === 'gitlab' ? ['c1 a.md', 'c2 a.md', 'c3 a.md'] : ['c1 a.md', 'c3 a.md'];
+        expect(await walk('a.md', 'c0', 'a.md')).toEqual([...listed, 'now a.md']);
+        await store.loadBlame('a.md');
         const way = ['c1 b.md was a.md', 'c2 b.md', 'c3 a.md was b.md', 'now a.md'];
-        expect(await walk('a.md', 'c0', 'a.md')).toEqual(['c1 a.md', ...way]);
-        await store.loadBlame('a.md'); // after that, it is known beforehand
         expect(await walk('a.md', 'c0', 'a.md')).toEqual(way);
+      });
+
+      it.each(everywhere.filter((as) => as !== 'gitlab'))(
+        'compares with the old name where a merge has renamed the file itself (%s)',
+        async (as) => {
+          const merged = new FakePast([
+            [commit('m', ['c2', 'c1']), { 'b.md': 'A\nB\nC\nD\nE\n' }],
+            [commit('c2', ['c0']), { 'a.md': 'A\nB\nC\nE\n' }],
+            [commit('c1', ['c0']), { 'a.md': 'A\nB\nC\nD\n' }],
+            [c0, { 'a.md': 'A\nB\nC\n' }],
+          ]);
+          await load(merged, 'm', as);
+          const way = ['m b.md was a.md', 'now b.md'];
+          expect(await walk('a.md', 'c2', 'b.md')).toEqual(way);
+          await store.loadBlame('b.md', 'm');
+          expect(await walk('a.md', 'c2', 'b.md')).toEqual(way);
+        },
+      );
+
+      it('forgets what blame finds out after another branch was opened', async () => {
+        await load(twice, 'c5', 'local');
+        const { lastChange } = provider;
+        let arrive = (): void => {};
+        const late = new Promise<void>((resolve) => (arrive = resolve));
+        provider.lastChange = vi.fn<NonNullable<typeof lastChange>>(async (...asked) => {
+          if (asked[1] === 'a.md') await late;
+          return lastChange!(...asked);
+        });
+        await store.openFile('c.md');
+        const blame = store.loadBlame('c.md');
+        const asked = expect.objectContaining({ provider: 'local' });
+        await vi.waitFor(() => expect(provider.lastChange).toBeCalledWith(asked, 'a.md', 'c1'));
+        await store.loadRepo({ ...slug, provider: provider.id }, 'c1');
+        arrive();
+        await blame;
+        expect(await walk('a.md', 'c1')).toEqual(['now a.md']);
+      });
+
+      it('does not take a file for its own successor', async () => {
+        const branch = new FakePast([
+          [c1, { 'a.md': 'A\n', 'b.md': 'B\n' }],
+          [c0, { 'a.md': 'A\n' }],
+        ]);
+        await load(branch, 'c0', 'host');
+        provider.fileAtRefResult = () => Promise.reject(new RepoProviderError('Down', 'network'));
+        await store.openFile('b.md', 'c1'); // on a branch that is not merged
+        const newer = store.newerCommit('b.md', 'c1', () => true);
+        await expect(newer).rejects.toThrow('This version is not listed');
       });
 
       it.each(everywhere)('ends where the file was deleted (%s)', async (as) => {
@@ -1229,6 +1338,18 @@ describe('RepoStore', () => {
         await load(deleted, 'c1', as);
         expect(await walk('a.md', 'c0')).toEqual(['c1 a.md', 'now a.md']);
       });
+
+      it.each(everywhere)(
+        'ends there also if that commit has changed the open file (%s)',
+        async (as) => {
+          const beside = new FakePast([
+            [c1, { 'b.md': 'X\nY\nA\nB\n' }],
+            [c0, { 'a.md': 'A\nB\n', 'b.md': 'X\nY\n' }],
+          ]);
+          await load(beside, 'c1', as);
+          expect(await walk('a.md', 'c0', 'b.md')).toEqual(['c1 a.md', 'now a.md']);
+        },
+      );
     });
 
     describe('the commits next to a version', () => {
