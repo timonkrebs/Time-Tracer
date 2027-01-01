@@ -223,7 +223,12 @@ import { CopyButton } from './copy-button';
               </button>
             } @else {
               <div class="border-t border-zinc-800/50 px-3 py-2">
-                @if (t.origin) {
+                @if (t.origin; as origin) {
+                  @if (beginnings() > 1) {
+                    <p class="mb-1.5 text-[11px] leading-4 text-zinc-500">
+                      For {{ rangeLabel(origin.range) }} at {{ abbrev(origin.sha) }}:
+                    </p>
+                  }
                   @if (origins(); as o) {
                     @switch (o.status) {
                       @case ('searching') {
@@ -318,7 +323,7 @@ import { CopyButton } from './copy-button';
                   } @else {
                     <button
                       type="button"
-                      class="mt-1.5 rounded border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200 transition hover:bg-indigo-500/20"
+                      class="rounded border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200 transition hover:bg-indigo-500/20"
                       title="Search the commit's other files for where this block may have moved from"
                       (click)="searchOrigins.emit('commit')"
                     >
@@ -506,6 +511,11 @@ export class FileHistory {
   readonly origins = input<HunkOriginState | null>(null);
   /** Files coupled to this one (from the co-change analysis); empty until run. */
   readonly related = input<readonly RelatedFile[]>([]);
+
+  /** With how many commits the traced lines begin. Only those of one are looked for elsewhere. */
+  protected readonly beginnings = computed(
+    () => this.trace()?.hits.filter(({ isOrigin }) => isOrigin).length ?? 0,
+  );
 
   /** The viewed commit (null: the current version), or undefined while it is not listed. */
   private readonly listedSha = computed(() => {

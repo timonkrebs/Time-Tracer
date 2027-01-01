@@ -78,6 +78,23 @@ describe('FileHistory', () => {
     expect(entries.map((text) => text.includes('Introduced these lines'))).toEqual([true, false]);
   });
 
+  it('says which lines it looks for elsewhere, if they begin in several commits', async () => {
+    const cem = { ...commit, sha: 'c'.repeat(40), authorName: 'Cem' };
+    const hits = [trace.hits[0], { ...trace.hits[0], commit: cem }];
+    const shown = async (state: LineTraceState) => {
+      fixture.componentRef.setInput('trace', state);
+      await fixture.whenStable();
+      return fixture.nativeElement.textContent.replace(/\s+/g, ' ');
+    };
+    const origin = { sha: commit.sha, path: 'a.md', range: { start: 3, end: 8 } };
+    const about = `For lines 3–8 at ${commit.sha.slice(0, 7)}: Where did these lines come from?`;
+    expect(await shown({ ...trace, hits, origin })).toContain(about);
+    const later = { ...trace.hits[0], commit: cem, isOrigin: false };
+    expect(await shown({ ...trace, hits: [later, trace.hits[0]], origin })).not.toContain(
+      'For lines',
+    );
+  });
+
   it.each([
     ['Search older commits', undefined],
     ['Try again', 'limit reached'],

@@ -127,7 +127,7 @@ describe('TraceWalk', () => {
     expect(beginnings(walk)).toEqual(['base']); // although it is not the last one listed
   });
 
-  it('marks all commits with which some of the lines begin, and looks for most of them', async () => {
+  it('marks each commit with which some lines begin; the one with most of them is the origin', async () => {
     versions = {
       m: [5, PATH, 'carrots\nleeks\napples\n', 'a', 'b'],
       a: [4, PATH, 'carrots\nleeks\n'],

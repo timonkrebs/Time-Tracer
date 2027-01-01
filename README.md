@@ -94,7 +94,7 @@ renames — see the feature list and roadmap below for what's done and what's ne
   selected file — share by author, bus factor and who last touched it ("who do I ask about
   this?") — for free from the blame already computed. An opt-in folder scan blames the files under
   the folder (subfolders included) — largest first and capped, with the scanned files listed on
-  hover and a one-click option to load them all — and aggregates them, streaming as each is added.
+  hover and a one-click option to load them all — and aggregates them, streaming as they are added.
   Whenever the blame the chart needs is **already in cache** — the folder's files were browsed, or a
   scan ran earlier — the "Folder · …" chart shows straight away with no "Scan this folder" click, for
   hosted repositories too (it costs no requests, it is just data already on hand). For **local
@@ -213,19 +213,20 @@ renames — see the feature list and roadmap below for what's done and what's ne
   blame uses (client-side, so it works for all providers): edits above shift the range and each edge
   follows its own line one step at a time through a rewrite, so the selection keeps its size instead of
   ballooning over a rewritten block — a single line stays a single line — and the walk goes on
-  through renames, and into every branch of a merge that has some of the lines, until the commit
-  that introduced them. The traced range lives in the URL (`line=18` or `line=18-19`), so it is
-  shareable and survives reloads and view switches.
+  through renames, and into every branch of a merge that has some of the lines, until the commits
+  that introduced them, which are marked. The traced range lives in the URL (`line=18` or
+  `line=18-19`), so it is shareable and survives reloads and view switches.
   Matches stream in as they are found, on a host the walk pauses after as many versions as blame
   may read or the panel lists ("Search older commits" continues it), and a banner shows the traced
   range with a one-click way back to the full history. Clicking a filtered commit time-travels
   as usual — stepping through exactly the commits that shaped those lines. Where the trace ends,
-  **"Where did these lines come from?"** hunts for the block's origin: the introducing commit's
-  other files (deleted ones are prime suspects) — or, on demand, the whole snapshot just before
-  it — are searched with a line-level local alignment (exact lines anchor, edited lines score by
-  per-line Levenshtein), and each ranked hit either jumps straight to the matching file and line in
-  the predecessor's own timeline or, via **Diff**, lines the introduced block up against that source
-  side by side (their shared lines fall to context, the rest reads as +/−).
+  **"Where did these lines come from?"** hunts for the block's origin: the other files of the
+  commit that introduced most of it (deleted ones are prime suspects) — or, on demand, the whole
+  snapshot just before that commit — are searched with a line-level local alignment (exact lines
+  anchor, edited lines score by per-line Levenshtein), and each ranked hit either jumps straight
+  to the matching file and line in the predecessor's own timeline or, via **Diff**, lines the
+  introduced block up against that source side by side (their shared lines fall to context, the
+  rest reads as +/−).
 - **Rename candidates**: where a file's recorded history ends, the History panel can search the
   commit just before it for likely predecessors — GitHub's own rename detection, files the
   creating commit _deleted_ (prime rename suspects, content-compared one by one), identical blobs
