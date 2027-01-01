@@ -11,15 +11,15 @@ but was not triggered.
 ## The short version
 
 The foundation is good: strict TypeScript without a single `any` or `ts-ignore`, no circular imports,
-more than 1,700 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
+more than 1,800 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
 
 The complexity sits in three files:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,664 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,745 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,209 lines |
-| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,024 lines |
+| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,039 lines |
 
 Together they hold 35 % of the production code, and two thirds of all commits to `src` change at least
 one of them. Most findings below come from four causes:
@@ -53,8 +53,8 @@ one of them. Most findings below come from four causes:
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 207 members, 11 cancellation counters and 31 signals.
-  `loadRepo` resets 36 things by hand; `computeSurvival` alone is 410 lines.
+- **Where:** `repo-store.ts`: one class with 212 members, 11 cancellation counters and 31 signals.
+  `loadRepo` resets 38 things by hand; `computeSurvival` alone is 410 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
 - **Do, in this order:** ~~one history loader~~, ~~one way through the past of a file for blame and
@@ -178,9 +178,9 @@ one of them. Most findings below come from four causes:
 - [ ] **N11 — `localhost.` passes the address check** ✅ `host-url.ts:59` does not strip a trailing dot.
 - [ ] **N13 — Hosts without folders or sizes** ✅ Bitbucket Server lists no folders, so the header shows
       "0 folders". It and GitLab report no file sizes, so all treemap tiles are equally large.
-- [ ] **N1 — Unused code** ❓ `hunkChangedRange` and `riskLevel` are used only by their tests,
-      `selectedFileMetric` in the store by nobody. Delete them, or keep the first for the planned symbol
-      history?
+- [ ] **N1 — Unused code** ❓ `hunkChangeRanges`, `hunkChangedRange` and `riskLevel` are used only by their
+      tests, `selectedFileMetric` in the store by nobody. Delete them, or keep the first two for the planned
+      symbol history?
 - [ ] **N2 — Copy button** ✅ Announces neither success nor failure.
 - [ ] **N3 — Heat explanation** ✅ Opens only by hovering, not by keyboard or touch.
 - [ ] **N5 — Project data** ✅ Package name and version, `.nvmrc`.
@@ -206,7 +206,7 @@ one of them. Most findings below come from four causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3205`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3274`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       In a shallow clone, older lines are credited to its oldest commit as in `git blame`, but not marked as
       there. In a clone without large files (`--filter=blob:limit`), the ownership of a folder stops at the
@@ -227,14 +227,19 @@ one of them. Most findings below come from four causes:
       current branch in vain, and "Newer" goes on through the rest of them (reproduced). Blame and traces
       follow the version's own history by now. **Do:** ask first whether the branch contains the commit.
 - [ ] **N26 — Notices that do not quite fit** ✅ "Try again" is offered for a file that the viewed commit does
-      not have. "Select a file" stands below the notice that a commit could not be looked up. With blame off,
-      nothing says that the history of an old version could not be loaded (all reproduced).
+      not have, and on Azure DevOps in the History panel under a name that has only lived on a merged branch.
+      That file "may have been added later or deleted by this commit", it says, even where the commit has renamed
+      it. "Select a file" stands below the notice that a commit could not be looked up. With blame off, nothing
+      says that the history of an old version could not be loaded (all reproduced).
 - [ ] **N27 — No room for the file on a phone** ⚠️ At 390 px, the file tree and the History panel, which opens
       by itself for a link to a commit, leave the file 0 px, and its notices with it (reproduced). **Do:** open
       neither by itself on a narrow screen (tried, works); a layout for phones is missing in general.
 - [ ] **N28 — Rough edges of steps and blame** ✅ Going further back at one version makes blame go as far at
       every other version of the file. In a local folder, "Newer" can lead to an edit that a merge has
-      discarded, which "Older" passes over (both reproduced).
+      discarded, which "Older" passes over. Where a merge has kept a file under its old and its new name, it
+      also shows what was done to the other one. Without blame, it passes over the versions of a file that was
+      moved away and back (all reproduced). It crosses a rename, and "Older" stops there. After a link to a
+      version with a former name, a key press counts only once the version on screen has loaded.
 - [ ] **N30 — Two rare gaps in the Age analysis** ✅ In a shallow clone of several branches, a branch that starts
       at the tip of another one only counts what it has changed (112 of 312 lines). If a commit moves a file
       and adds an identical copy in an ignored folder such as `dist/`, the lines of the moved file count as new
@@ -247,9 +252,12 @@ one of them. Most findings below come from four causes:
       loaded again (reproduced, `withSizes` in `local-provider.ts`). **Do:** when a file is not found, look
       whether the folder still is, once for all that are missing at the same time (tried).
 - [ ] **N33 — Links to a file under its former name** ✅ The links of the app say what a file was called at an old
-      commit (`as`). One that was copied from GitHub or saved before does not, and "Back to main" then ends at
-      "This file does not exist at the current ref" (reproduced). **Do:** follow the file forwards, from the last
-      commit of the path to the name that it has got there.
+      commit (`as`). Those that were copied from GitHub or saved before do not, nor do those from the Branch
+      Explorer and from "Where did these lines come from?". "Newer" leads from them to the file of today, unless
+      another one has the old name by now, but "Back to main" ends at "This file does not exist at the current
+      ref". The other way round, "Browse this commit" and a branch on which the file still has its old name end
+      there, too (all reproduced). **Do:** follow the file forwards as `newerCommit` does. For the second part, 18
+      lines were right in 7 of 10 cases (tried).
 - [ ] **N34 — Rare texts in which blame names the wrong commit** ⚠️ Whoever removes a stray zero byte from a text,
       or on GitHub replaces a symbolic link by a file, gets all of its lines. In a text that is not UTF-8, a
       letter that became another special one is no change (all reproduced). In the 170,000 changes of seven
@@ -259,12 +267,21 @@ one of them. Most findings below come from four causes:
       older version, a trace goes on with everything between them: ten lines of a test in scrapy become 1,285,
       and 83 of the 98 commits it lists are not in `git log -L` (reproduced). **Do:** follow the parts
       separately. A first attempt listed a third of the wrong commits, but also missed more of the right ones.
-- [ ] **N36 — Fewer requests for blame on hosts** ⚠️ Measured on simulated hosts with a real project: GitHub lists
-      a large commit in pages, and blame could stop at the one with the file (26 → 18 requests for a file in the
-      middle). Azure DevOps can send the text of a version together with its commit (a quarter less). On GitLab,
-      most makers are already in the list of commits (a seventh less). On all hosts, every "not found" asks anew
-      whether the repository is still there (5 to 8 %). **Do:** each is a small change in one place (all tried).
-      Azure needs a look at a real answer for a very large file first.
+- [ ] **N36 — Fewer requests for blame on Azure DevOps** ⚠️ It can send the text of a version together with its
+      commit, which saves a quarter of the requests (tried on a simulated host). **Do:** look at a real answer
+      first, for a very large file and for one in UTF-16, and take only plain ASCII that way. Three other ideas
+      were tried and are not worth their code: stopping at the page of a large commit that has the file (GitHub,
+      26 → 18 requests, but only for the first file of a visit), taking the makers from the list of commits
+      (GitLab, 22 → 21 for most files, and more than now on older servers), and not asking after each "not found"
+      whether the repository is still there (4 to 7 %).
+- [ ] **N37 — The owners of a folder leave open why lines have no author** ✅ Below a file, the Owners panel says
+      that an older version is too large, or that the host left out what the file was called before. Below a
+      folder, it only counts such lines (reproduced). **Do:** keep the reasons while the folder is scanned.
+- [ ] **N38 — Former names in the very largest commits** ⚠️ If a commit adds and removes more than about 1,000
+      files and folders, Azure DevOps does not look for renames, and the app only finds a former file of the same
+      name. One that also got another name counts as new: all its lines go to whoever made that commit. On GitLab
+      the same can happen when its comparison of such a commit fails (both reproduced). In 6,659 real commits
+      neither occurred. **Do:** nothing for now; three lines for the first and 15 for the second would do (tried).
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
       shared since December.
 
@@ -300,10 +317,15 @@ No need to look at these again:
 - The start page and the Hotspots, Knowledge and Bus factor tabs passed the accessibility scan.
 - Blame names the right commit for every line in 400 random histories with merges, renames and wrong clocks, in a
   local folder and on five simulated hosts. The one exception is a host that pairs a removed file with only one
-  of two new ones. Of 8,730 traces, 31 list a commit more or less than `git log -L`. In seven real projects,
-  what differs from `git blame` are repeated lines and lines that were moved within a file, which the app
-  credits to whoever wrote them. Blame also does for 280 random readers who click on while answers are late or
-  refused.
+  of two new ones. In seven real projects, what differs from `git blame` are repeated lines and lines that were
+  moved within a file, which the app credits to whoever wrote them. Blame also does for 280 random readers who
+  click on while answers are late or refused.
+- GitLab calls a file renamed if it is about a third like the old one, git only from half on (one at 35 % counted
+  on gitlab.com, one at 23 % did not). Blame goes by the host, so it can go on where `git blame` ends.
+- Traces list the commits of `git log -L`, with one difference on purpose: where a commit has replaced a whole
+  block, git goes on with all of it, the app with the selected lines. That shows in 81 of 1,265 random traces.
+  With git's rule, 8 would be left: files that are about half alike, a rename that only shows against the second
+  parent of a merge, and lines for which `git blame` names the same commit as the app.
 
 ## Done
 
@@ -361,7 +383,12 @@ No need to look at these again:
   could not be read, former names that were lost after a reload or on the way back to the branch, the Age
   analysis that stood still for ten seconds when a commit replaced many long files, and the scan of a local
   folder. After a mass move it took minutes, and for a million lines eleven and 2.4 GB. These take two now,
-  and 550 MB, because old versions are no longer kept and the panel counts the lines less often.
+  and 700 MB, because only 100 MB of old versions are kept and the panel counts the lines less often.
+- Three more reviews found mistakes in this work itself, all fixed: in very large commits, blame went on in the
+  wrong file, or ended at whoever imported a thousand others along with it (Azure DevOps). One new file among
+  several of the same name had no authors. A trace named the wrong beginning when there were two. "Newer" lost
+  quick key presses, showed an error page at a rename, and could lead to another file that once had the same
+  name. Blame on an older GitLab server took over what it had read from a folder with the same project.
 
 **Upkeep of December 2026**
 
