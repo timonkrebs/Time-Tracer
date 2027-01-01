@@ -255,13 +255,13 @@ export class GitlabProvider implements GitProvider {
         if (batch.length < 100) return items;
         if (page > 1) continue;
         // Of a large commit there are many pages, and still they leave files out. A comparison
-        // has all in one answer, but there is none for the first commit of all, and some take
-        // the host too long. When it only limits requests, that is no reason for the pages.
-        const all = await compared(`${sha}^`).catch((error: RepoProviderError) => {
+        // has up to 3,000 in one answer, but there is none for the first commit of all, and some
+        // take the host too long. When it only limits requests, that is no reason for the pages.
+        const more = await compared(`${sha}^`).catch((error: RepoProviderError) => {
           if (error.kind === 'rate-limited') throw error;
-          return null;
+          return [];
         });
-        if (all) return all;
+        if (more.length >= items.length) return more;
       }
     };
     const items = await (parent ? compared(parent) : listed());

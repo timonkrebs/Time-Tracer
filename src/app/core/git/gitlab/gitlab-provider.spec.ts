@@ -231,6 +231,26 @@ describe('GitlabProvider', () => {
         ]);
       });
 
+      it('does not give up what it has for a comparison that ended even earlier', async () => {
+        const cut = { commits: [], diffs: items, compare_timeout: true };
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(cut))
+          .mockResolvedValueOnce(jsonResponse(items));
+
+        expect(await provider.getCommitFiles(slug, 'c1')).toHaveLength(102);
+      });
+
+      it('has up to 3,000 of them from a comparison, which are more than the pages have', async () => {
+        const most = Array.from({ length: 30 }, () => page).flat();
+        const cut = { commits: [], diffs: most, compare_timeout: true };
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(cut));
+
+        expect(await provider.getCommitFiles(slug, 'c1')).toHaveLength(3000);
+      });
+
       it('does not do with the pages when the host limits requests', async () => {
         fetchMock
           .mockResolvedValueOnce(jsonResponse(page))

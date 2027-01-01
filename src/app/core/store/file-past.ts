@@ -99,6 +99,7 @@ export class FilePast {
     if (provider.lastChange) return provider.lastChange(slug, path, ref);
     if (provider.namesMaker) {
       const file = await this.source.file(path, ref); // most often it was read already
+      if (this.source.repo().slug !== slug) return null; // another one is open by now
       if (file?.maker) return this.source.commit(file.maker);
     }
     const listed = this.listed(path, ref);

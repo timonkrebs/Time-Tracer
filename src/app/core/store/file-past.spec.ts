@@ -11,10 +11,10 @@ import { FakePast, Served, commit, inLine } from './fake-past';
 import { FilePast } from './file-past';
 import { HistoryLoader } from './history-loader';
 
-const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
 const always = (): boolean => true;
 
 describe('FilePast', () => {
+  let slug: RepoSlug;
   let requests: string[];
   let past: FilePast;
   let histories: HistoryLoader;
@@ -40,6 +40,7 @@ describe('FilePast', () => {
     const commits = new Map<string, FullCommit>();
     const files = new Map<string, RepoFile>();
     const note = <T>(request: string, answer: T): T => (requests.push(request), answer);
+    slug = { provider: 'github', owner: 'acme', repo: 'rocket' };
     requests = [];
     histories = new HistoryLoader(
       30,
@@ -151,6 +152,14 @@ describe('FilePast', () => {
       await histories.load('a.ts');
       expect(histories.of('a.ts').commits.map(({ sha }) => sha)).toEqual(['c4', 'c2', 'c1']);
       expect((await past.maker('a.ts', 'c2'))?.sha).toBe('c1');
+    });
+
+    it('is not asked of the repository that was opened meanwhile', async () => {
+      open(repository, 'm', 'gitlab');
+      const maker = past.maker('a.ts', 'x');
+      slug = { ...slug, repo: 'lander' };
+      expect(await maker).toBeNull();
+      expect(requests).toEqual(['a.ts at x']);
     });
 
     it('is nobody for a path that never was there', async () => {
