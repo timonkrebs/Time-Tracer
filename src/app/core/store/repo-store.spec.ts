@@ -62,7 +62,6 @@ class FakeProvider implements GitProvider {
   treeRefs: string[] = [];
 
   metadataResult: () => Promise<RepoMetadata> = () => Promise.resolve(metadata);
-  filesAt?: (ref: string) => TreeEntry[];
   treeResult: (ref: string) => Promise<RepoTree> = () =>
     Promise.resolve({ entries, truncated: false });
   fileResult: (entry: TreeEntry) => Promise<RepoFile> = (entry) =>
@@ -2595,25 +2594,23 @@ describe('RepoStore', () => {
       it('asks once more for all files of a commit when that has failed', async () => {
         renamed.serve(provider, 'c2');
         provider.commitFilesResult = () => Promise.resolve([]);
+        const { treeResult } = provider;
         provider.treeResult = () =>
           Promise.reject(new RepoProviderError('limit reached', 'rate-limited'));
         await store.openFile('README.md');
         await store.loadBlame('README.md');
         expect(store.selectedBlame()).toMatchObject({ status: 'error', message: 'limit reached' });
 
-        provider.treeResult = (ref) =>
-          Promise.resolve({ entries: provider.filesAt!(ref), truncated: false });
+        provider.treeResult = treeResult;
         await store.loadBlame('README.md');
         expect(owners()[0]).toBe('c0 notes.md:1');
       });
 
       it('has no older version for a reason when the listing from there fails', async () => {
         renamed.serve(provider, 'c2', 'azure'); // who made a version is said along with it
-        const answer = provider.listCommitsResult;
-        provider.listCommitsResult = (options) =>
-          options.ref === 'c1'
-            ? Promise.reject(new RepoProviderError('limit reached', 'rate-limited'))
-            : answer(options);
+        const gone = new RepoProviderError('no such file', 'not-found');
+        const limit = new RepoProviderError('limit reached', 'rate-limited');
+        provider.listCommitsResult = ({ ref }) => Promise.reject(ref === 'c1' ? limit : gone);
         await expect(store.olderCommit('notes.md', 'c1')).rejects.toThrow('limit reached');
       });
 

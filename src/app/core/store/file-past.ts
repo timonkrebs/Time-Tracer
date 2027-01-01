@@ -72,10 +72,11 @@ const SHORTEST_CUT = 300;
 
 /**
  * To find renames, a host compares each file that a commit has added with each that it has
- * removed, unless there are too many pairs: more than 160,000 for Git (a million since 2021),
- * some 200,000 for Azure DevOps. Up to this number it surely has.
+ * removed, unless there are too many: for Azure DevOps about 1,000 files and folders in all,
+ * for Git 160,000 pairs (a million since 2021). With up to this many files it surely has.
+ * Those that only moved do not count, for they are found first.
  */
-const SURELY_COMPARED = 40_000;
+const SURELY_COMPARED = 400;
 
 /** Whether somebody still waits for the answer. */
 type Wanted = () => boolean;
@@ -303,9 +304,11 @@ function mayBeCut({ length }: readonly CommitFileChange[]): boolean {
 
 /** Whether the host has surely found the renames among what a commit has changed. */
 function isCompared(changes: readonly CommitFileChange[]): boolean {
-  const gone = changes.filter(isRemoval).length;
-  const added = changes.filter(({ status }) => status === 'added').length;
-  return !mayBeCut(changes) && gone * added < SURELY_COMPARED;
+  const sources = new Set(changes.map(renamedFrom)); // Azure DevOps lists them as removed, too
+  const unpaired = changes.filter(
+    (entry) => entry.status === 'added' || (isRemoval(entry) && !sources.has(entry.path)),
+  );
+  return !mayBeCut(changes) && unpaired.length <= SURELY_COMPARED;
 }
 
 /** How much two paths are alike: by the names they share, then by the length of the same end. */

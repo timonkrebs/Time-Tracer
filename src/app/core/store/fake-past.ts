@@ -5,6 +5,7 @@ import {
   FullCommit,
   RepoFile,
   RepoProviderError,
+  RepoTree,
   TreeEntry,
 } from '../models';
 
@@ -60,15 +61,15 @@ interface FakeProvider extends Pick<GitProvider, 'lastChange' | 'previousPath' |
   commitResult: (sha: string) => Promise<FullCommit>;
   commitFilesResult: (sha: string, parent?: string) => Promise<CommitFileChange[]>;
   /** The files at a commit; {@link FakePast} leaves it to the test to answer with them. */
-  filesAt?: (sha: string) => TreeEntry[];
+  treeResult?: (ref: string) => Promise<RepoTree>;
 }
 
 /**
  * For the tests: a small repository as `[commit, its files]`, newest first. A host
  * simplifies the history of a path like `git log -- <path>`; a local repository names
  * what every branch did. Azure DevOps names no parents in its listings, and has none for
- * a path that is not there at the commit it is asked for. Like GitLab, it names the maker of
- * a version along with the file.
+ * a path that was never there. Like GitLab, it names the maker of a version along with the
+ * file.
  */
 export class FakePast {
   private readonly files: ReadonlyMap<string, Readonly<Record<string, string>>>;
@@ -108,15 +109,23 @@ export class FakePast {
     return [...past];
   };
 
-  private followed(from: string, path: string): FullCommit[] {
+  /** `from` and all commits before it. */
+  private upTo(from: string): FullCommit[] {
     const past = new Set([from]);
-    let name = path;
     return this.commits.filter(({ sha, parentShas }) => {
       if (!past.has(sha)) return false;
       parentShas.forEach((parent) => past.add(parent));
-      const change = this.changes(sha, parentShas[0]).find((entry) => entry.path === name);
+      return true;
+    });
+  }
+
+  private followed(from: string, path: string): FullCommit[] {
+    let name = path;
+    return this.upTo(from).filter(({ sha, parentShas }) => {
+      const changes = this.changes(sha, parentShas[0]);
+      const change = changes.find((entry) => [entry.path, entry.previousPath].includes(name));
       if (parentShas.length > 1 || !change) return false;
-      name = change.previousPath ?? name;
+      if (change.path === name) name = change.previousPath ?? name;
       return true;
     });
   }
@@ -126,7 +135,10 @@ export class FakePast {
     return parentShas.length === 0 && this.files.get(sha)![path] === undefined;
   }
 
-  /** What `sha` has changed since `parent`. A file with half of its lines is a renamed one. */
+  /**
+   * What `sha` has changed since `parent`. A file with half of its lines is a renamed one, but
+   * only one is made from each.
+   */
   private changes(sha: string, parent: string | undefined): CommitFileChange[] {
     const before = parent === undefined ? {} : this.files.get(parent)!;
     const after = this.files.get(sha)!;
@@ -135,13 +147,15 @@ export class FakePast {
       const lines = b.split('\n');
       return a.split('\n').filter((line) => lines.includes(line)).length * 2 > lines.length;
     };
+    const moved = new Set<string>();
     const changes = Object.keys(after).flatMap((path): CommitFileChange[] => {
       if (before[path] === after[path]) return [];
       if (path in before) return [{ path, status: 'modified' }];
-      const previousPath = gone.find((old) => isAlike(before[old], after[path]));
-      return [previousPath ? { path, status: 'renamed', previousPath } : { path, status: 'added' }];
+      const previousPath = gone.find((old) => !moved.has(old) && isAlike(before[old], after[path]));
+      if (!previousPath) return [{ path, status: 'added' }];
+      moved.add(previousPath);
+      return [{ path, status: 'renamed', previousPath }];
     });
-    const moved = new Set(changes.map(({ previousPath }) => previousPath));
     const removed = gone.filter((path) => !moved.has(path));
     return [...changes, ...removed.map((path) => ({ path, status: 'removed' }))];
   }
@@ -167,24 +181,28 @@ export class FakePast {
     provider.commitResult = async (sha) => this.commits.find((entry) => entry.sha === sha)!;
     provider.commitFilesResult = async (sha, parent) =>
       this.changes(sha, parent ?? this.commits.find((entry) => entry.sha === sha)!.parentShas[0]);
-    provider.filesAt = (sha) =>
-      Object.entries(this.files.get(sha)!).map(([path, text]) => ({
-        path,
-        name: path.slice(path.lastIndexOf('/') + 1),
-        kind: 'file',
-        sha: `blob of ${text}`,
-      }));
+    provider.treeResult = async (ref) => {
+      const entries = Object.entries(this.files.get(shaOf(ref))!).map(
+        ([path, text]): TreeEntry => ({
+          path,
+          name: path.slice(path.lastIndexOf('/') + 1),
+          kind: 'file',
+          sha: `blob of ${text}`,
+        }),
+      );
+      return { entries, truncated: false };
+    };
     provider.listCommitsResult = async ({ ref, path = 'README.md', page = 1, perPage = 30 }) => {
-      if (as === 'azure') await file(path, shaOf(ref));
       const list =
         as === 'gitlab' ? this.followed(shaOf(ref), path) : this.simplified(shaOf(ref), path);
+      if (as === 'azure' && list.length === 0) await file(path, shaOf(ref)); // which rejects
       const past = list.slice((page - 1) * perPage, page * perPage);
       return as === 'azure' ? past.map((entry) => ({ ...entry, parentShas: null })) : past;
     };
     if (as !== 'local') return;
     provider.id = 'local';
-    provider.listCommitsResult = async ({ path = 'README.md' }) =>
-      this.commits.filter(
+    provider.listCommitsResult = async ({ ref, path = 'README.md' }) =>
+      this.upTo(shaOf(ref)).filter(
         (entry) => this.maker(path, entry.sha) === entry && !this.isBefore(path, entry),
       );
     provider.lastChange = async (_slug, path, ref) => this.maker(path, shaOf(ref));

@@ -79,7 +79,8 @@ describe('FilePast', () => {
         const request = `changes of ${sha}${parent ? ` since ${parent}` : ''}`;
         return list(await note(request, provider.commitFilesResult(sha, parent)), parent);
       },
-      tree: async (sha) => note(`tree of ${sha}`, isCut ? null : provider.filesAt!(sha)),
+      tree: async (sha) =>
+        note(`tree of ${sha}`, isCut ? null : (await provider.treeResult!(sha)).entries),
     });
   }
 
@@ -448,10 +449,10 @@ describe('FilePast', () => {
 
   describe('taken for a new file by the host, as in very large commits', () => {
     const [c2, c1] = inLine('c2', 'c1');
-    // More pairs than every host compares.
+    // More than every host looks through, although they make few pairs.
     const others = Array.from({ length: 411 }, (_, i) => ({
       path: `other/${i}`,
-      status: i < 201 ? 'removed' : 'added',
+      status: i < 11 ? 'removed' : 'added',
     }));
     const unpaired = (all: CommitFileChange[]): CommitFileChange[] => [
       ...all.flatMap(({ path, status, previousPath }) =>
@@ -464,14 +465,23 @@ describe('FilePast', () => {
       ),
       ...others,
     ];
+    /** The same with as many entries as a list that may have been cut. */
+    const cut = (all: CommitFileChange[]): CommitFileChange[] => {
+      const listed = unpaired(all);
+      const more = { length: 500 - listed.length };
+      return [...listed, ...Array.from(more, (_, i) => ({ path: `${i}`, status: 'added' }))];
+    };
     const letters = [...'abcdefghijklmnopqrstuvwxyz'];
 
-    it('is found among the removed files of that name', async () => {
+    it.each([
+      ['', unpaired],
+      [', even if the list may be cut', cut],
+    ])('is found among the removed files of that name%s', async (_, list) => {
       const repository = new FakePast([
         [c2, { 'src/a.ts': 'A\nB\nC\n', x: '2\n' }],
         [c1, { 'lib/a.ts': 'A\nB\nX\n', 'lib/b.ts': 'A\nB\nC\n', x: '1\n' }],
       ]);
-      open(repository, 'c2', 'host', { list: unpaired });
+      open(repository, 'c2', 'host', { list });
       expect(await before('src/a.ts', 'c2')).toEqual([['lib/a.ts', 'A\nB\nX\n', 'c1']]);
       expect(requests).not.toContain('tree of c1');
     });
@@ -495,13 +505,19 @@ describe('FilePast', () => {
       const list = (): CommitFileChange[] => [
         { path: 'src/a.ts', status: 'added' },
         ...gone.map(([path]) => ({ path, status: 'removed' })),
+        ...others.slice(0, 373), // 400 in all that were added or removed
+        ...others.flatMap(({ path }) => [
+          { path: `edited/${path}`, status: 'modified' },
+          { path: `new/${path}`, status: 'renamed', previousPath: `old/${path}` },
+          { path: `old/${path}`, status: 'removed' }, // as Azure does
+        ]),
       ];
       open(repository, 'c2', 'host', { list });
       expect(await before('src/a.ts', 'c2')).toEqual([]);
       expect(requests.filter((request) => request.endsWith(' at c1'))).toEqual([]);
     });
 
-    it('is not, where another file was made from one of that name, and it is like that', async () => {
+    it('is found where another file was made from it as well, which the host has listed', async () => {
       const repository = new FakePast([
         [c2, { 'src/a.ts': 'A\nB\nC\n', 'src/first.ts': 'A\nB\nX\n' }],
         [c1, { 'lib/a.ts': 'A\nB\nX\n', 'old/a.ts': 'A\nB\nC\nX\n' }],
@@ -516,7 +532,7 @@ describe('FilePast', () => {
       expect(await before('src/a.ts', 'c2')).toEqual([['lib/a.ts', 'A\nB\nX\n', 'c1']]);
     });
 
-    it('is new as well where more of that name have moved than are compared', async () => {
+    it('is new although more files of that name have moved than are compared', async () => {
       const texts = (folder: string) =>
         Object.fromEntries(letters.map((dir) => [`${folder}/${dir}/a.ts`, `${dir}\n`]));
       const repository = new FakePast([
@@ -541,12 +557,7 @@ describe('FilePast', () => {
       expect(await before('src/a.ts', 'c2')).toEqual([expect.stringContaining('so many files')]);
 
       // Nor where the list may be cut, and the host leaves files out of its trees as well.
-      const list = (all: CommitFileChange[]) => {
-        const listed = unpaired(all);
-        const more = { length: 500 - listed.length };
-        return [...listed, ...Array.from(more, (_, i) => ({ path: `${i}`, status: 'added' }))];
-      };
-      open(repository, 'c2', 'host', { list, isCut: true });
+      open(repository, 'c2', 'host', { list: cut, isCut: true });
       expect(await before('src/a.ts', 'c2')).toEqual([expect.stringContaining('so many files')]);
     });
 
