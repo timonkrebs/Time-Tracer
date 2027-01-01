@@ -143,10 +143,6 @@ const SURVIVAL_PREFETCH = 12;
 const SURVIVAL_PUBLISH_MS = 600;
 /** The walk goes on for this many times as long as its last report took: that is O(lines). */
 const SURVIVAL_REPORT_PAUSE = 10;
-/** Cap on removed×added pairs the survival walk will similarity-test for renames per commit. */
-const SURVIVAL_RENAME_PAIR_LIMIT = 200;
-/** Minimum content similarity (0..1) to treat an unflagged remove+add as a rename. */
-const SURVIVAL_RENAME_SIMILARITY = 0.5;
 
 /** Walk steps between yields to the renderer (see {@link yieldToBrowser}). */
 const WALK_YIELD_EVERY = 16;
@@ -2736,26 +2732,16 @@ export class RepoStore {
         // `files` until the whole commit is computed).
         // A tracked file can leave the analyzed set *without dying* — when it is
         // renamed into a generated/ignored path (e.g. `git mv src/app.ts
-        // dist/app.js`). Those lines are **censored** (observed alive until now,
-        // then unobservable), never counted as deaths and never left tracked on
-        // the vacated source path.
-        const movedIntoIgnored: string[] = []; // source paths vacated into an ignored path
-        const ignoredAdds: CommitFileChange[] = []; // generated adds — possible move sinks
-        const linesEqual = (a: readonly string[], b: readonly string[]): boolean =>
-          a.length === b.length && a.every((line, i) => line === b[i]);
-        const censorIntoIgnored = (tags: readonly Tag[], sourcePath: string): void => {
+        // dist/app.js`), or cannot be read any more. Those lines are **censored**
+        // (observed alive until now, then unobservable), never counted as deaths.
+        const censor = (tags: readonly Tag[]): void => {
           for (const owner of tags) {
-            if (owner) {
-              dead.push({
-                bornAt: owner.bornAt,
-                author: owner.author,
-                diedAt: null,
-                censoredAt: commitTime,
-              });
-            }
+            if (!owner) continue;
+            const { bornAt, author } = owner;
+            dead.push({ bornAt, author, diedAt: null, censoredAt: commitTime });
           }
-          movedIntoIgnored.push(sourcePath);
         };
+        const deletes: string[] = []; // paths that are vacated
 
         const resolved: {
           change: CommitFileChange;
@@ -2770,17 +2756,13 @@ export class RepoStore {
           // out of the lifetimes, exactly as the rest of Insights does, so they
           // don't dominate the cohort, half-life and authorship charts.
           if (isGeneratedFile(change.path)) {
-            // A tracked file renamed straight into an ignored path: censor its
-            // lines and vacate the old path rather than record false deaths.
-            // Normally this is one rename (previousPath set); where the reader
-            // gives up on files that changed, it is this ignored add plus a separate
-            // removal. The search below only finds that if the lines are the same;
-            // those of an edited file count as removed. Plain generated adds/edits
-            // never enter the lifetimes at all.
-            const src = renamedFrom(change);
-            const tracked = src ? files.get(src) : undefined;
-            if (tracked) censorIntoIgnored(tracked.tags, src!);
-            else if (change.status === 'added') ignoredAdds.push(change);
+            // Plain generated adds/edits never enter the lifetimes at all.
+            const source = renamedFrom(change);
+            const tracked = source === null ? undefined : files.get(source);
+            if (tracked) {
+              censor(tracked.tags);
+              deletes.push(source!);
+            }
             continue;
           }
           // Only a **rename** carries the source's tracked snapshot; a freshly
@@ -2797,160 +2779,38 @@ export class RepoStore {
           resolved.push({ change, movedFrom, oldLines, oldTags, newLines, skip: false });
         }
 
-        // Detect renames the reader didn't flag with a `previousPath`: a file moved
-        // over an existing one, or one that was edited, too, in a commit with more
-        // files than the reader compares. The search here has a limit as well; beyond
-        // SURVIVAL_RENAME_PAIR_LIMIT, the lines count as new. Pairing carries their
-        // age/author across the move instead of recording deaths and rebirths.
-        type Resolved = (typeof resolved)[number];
-        const isRemovedSource = (r: Resolved): boolean =>
-          isRemoval(r.change) && r.oldLines.length > 0;
-        // A rename target the reader didn't flag: a freshly **added** file, or a
-        // **modified** file that a `git mv -f old existing` overwrote with the
-        // source's content (its own pre-commit lines are then retired).
-        const isAddedTarget = (r: Resolved): boolean =>
-          r.change.status === 'added' && r.newLines !== null && r.newLines.length > 0;
-        const isOverwriteTarget = (r: Resolved): boolean =>
-          r.change.status === 'modified' &&
-          r.newLines !== null &&
-          r.newLines.length > 0 &&
-          // The content must really have changed. A mode-only / no-op "modified"
-          // entry still holds its own lines, so pairing a deleted duplicate into
-          // it would wrongly retire that file's lines and swap its age/author for
-          // the deletion's.
-          !linesEqual(r.oldLines, r.newLines);
-        const pairRename = (target: Resolved, source: Resolved): void => {
-          // An overwritten (modified) target's own pre-commit lines die here; an
-          // added target has none. The target then carries the source's snapshot,
-          // so its content keeps the moved lines' age and author.
-          for (const owner of target.oldTags) {
+        // `git mv -f` puts a file in the place of another one. Git does not show that as a
+        // rename, so the reader does not either: one file is gone, and the other one has all
+        // of its lines. These keep their age, and those that were there before are gone.
+        const isSame = (a: readonly string[], b: readonly string[]): boolean =>
+          a.length === b.length && a.every((line, i) => line === b[i]);
+        for (const item of resolved) {
+          const { oldLines, oldTags, newLines } = item;
+          if (!newLines?.length || isSame(oldLines, newLines)) continue;
+          const source = resolved.find(
+            (other) => isRemoval(other.change) && !other.skip && isSame(other.oldLines, newLines),
+          );
+          if (!source) continue;
+          for (const owner of oldTags) {
             if (owner) {
               dead.push({ bornAt: owner.bornAt, author: owner.author, diedAt: commitTime });
             }
           }
-          target.movedFrom = source.change.path; // the source path is vacated by the rename
-          target.oldLines = source.oldLines;
-          target.oldTags = source.oldTags;
-          source.skip = true; // its removal *is* the rename, not a deletion
-        };
-
-        // An unflagged move of a tracked file into an ignored path arrives as a
-        // removal plus the ignored add collected above (no previousPath linking
-        // them). Match the add's content to an unpaired removed source and censor
-        // it — those lines left the analyzed set, they did not die. Runs before
-        // the rename passes so a censored source can't also be paired as a normal
-        // move, and only when such a move is possible, so ordinary lockfile/dist
-        // churn (no coincident removal) still costs nothing.
-        if (ignoredAdds.length > 0) {
-          const removedSources = resolved.filter((r) => isRemovedSource(r) && !r.skip);
-          if (
-            removedSources.length > 0 &&
-            ignoredAdds.length * removedSources.length <= SURVIVAL_RENAME_PAIR_LIMIT
-          ) {
-            const byContent = new Map<string, Resolved[]>();
-            for (const r of removedSources) {
-              const key = r.oldLines.join('\n');
-              const queue = byContent.get(key);
-              if (queue) queue.push(r);
-              else byContent.set(key, [r]);
-            }
-            for (const add of ignoredAdds) {
-              const lines = await this.linesAt(slug, add.path, commit.sha);
-              if (!live()) return;
-              if (lines === null || lines.length === 0) continue;
-              const source = byContent.get(lines.join('\n'))?.shift();
-              if (source) {
-                source.skip = true; // its removal *is* the move into the ignored path
-                censorIntoIgnored(source.oldTags, source.change.path);
-              }
-            }
-          }
-        }
-
-        // 1) Exact content (a pure `git mv`, incl. mass moves of identical files
-        // and overwrite targets) — cheap, matched through a per-content **queue**
-        // so several identical sources each pair with their own target.
-        const removedByContent = new Map<string, Resolved[]>();
-        for (const item of resolved) {
-          if (!isRemovedSource(item) || item.skip) continue; // a source censored into an ignored path is spent
-          const key = item.oldLines.join('\n');
-          const queue = removedByContent.get(key);
-          if (queue) queue.push(item);
-          else removedByContent.set(key, [item]);
-        }
-        if (removedByContent.size > 0) {
-          for (const item of resolved) {
-            if (item.movedFrom || (!isAddedTarget(item) && !isOverwriteTarget(item))) continue;
-            const queue = removedByContent.get(item.newLines!.join('\n'));
-            if (!queue) continue;
-            let source: Resolved | undefined;
-            while (queue.length > 0) {
-              const candidate = queue.shift()!;
-              if (!candidate.skip && candidate !== item) {
-                source = candidate;
-                break;
-              }
-            }
-            if (source) pairRename(item, source);
-          }
-        }
-
-        // 2) Similarity (a rename that also edited the file) — bounded greedy
-        // best-match above a threshold, like git's own rename detection. Only
-        // **added** targets, so a routine edit isn't mistaken for a move-overwrite.
-        const looseRemoved = resolved.filter((r) => isRemovedSource(r) && !r.skip);
-        const looseAdded = resolved.filter((r) => isAddedTarget(r) && !r.movedFrom);
-        if (
-          looseRemoved.length > 0 &&
-          looseAdded.length > 0 &&
-          looseRemoved.length * looseAdded.length <= SURVIVAL_RENAME_PAIR_LIMIT
-        ) {
-          const candidates: { added: Resolved; source: Resolved; score: number }[] = [];
-          const sourceTexts = looseRemoved.map((source) => source.oldLines.join('\n'));
-          for (const added of looseAdded) {
-            const newCount = added.newLines!.length;
-            const newText = added.newLines!.join('\n');
-            for (let i = 0; i < looseRemoved.length; i++) {
-              const source = looseRemoved[i];
-              // lineSimilarity is bounded by the line-count ratio (shared lines
-              // can't outnumber the shorter file), so a pair whose sizes are too
-              // far apart can never reach the threshold — skip it without paying
-              // for a full Myers diff of two large, unrelated files.
-              const shorter = Math.min(source.oldLines.length, newCount);
-              const longer = Math.max(source.oldLines.length, newCount);
-              if (shorter < longer * SURVIVAL_RENAME_SIMILARITY) continue;
-              const score = lineSimilarity(sourceTexts[i], newText, SURVIVAL_RENAME_SIMILARITY);
-              if (score >= SURVIVAL_RENAME_SIMILARITY) candidates.push({ added, source, score });
-            }
-          }
-          candidates.sort((a, b) => b.score - a.score);
-          for (const { added, source } of candidates) {
-            if (added.movedFrom || source.skip) continue; // each side pairs at most once
-            pairRename(added, source);
-          }
+          item.oldLines = source.oldLines;
+          item.oldTags = source.oldTags;
+          item.movedFrom = source.change.path;
+          source.skip = true; // it did not die
         }
 
         // Apply (staged): deletes before sets, so a path a rename vacated but
         // another change re-created in the same commit keeps the new file.
         const sets: [string, Tracked][] = [];
-        const deletes: string[] = [...movedIntoIgnored]; // paths vacated by a move into an ignored path
         for (const { change, movedFrom, oldLines, oldTags, newLines, skip } of resolved) {
           if (skip) continue;
           if (newLines === null) {
             // Binary or past the size guard: the blob can't be read, but nothing
-            // was deleted. Right-**censor** its tracked lines at this commit
-            // (observed alive until now, then unobservable) instead of inventing
-            // deaths or dropping them silently, then stop following the file.
-            for (const owner of oldTags) {
-              if (owner) {
-                dead.push({
-                  bornAt: owner.bornAt,
-                  author: owner.author,
-                  diedAt: null,
-                  censoredAt: commitTime,
-                });
-              }
-            }
+            // was deleted. Stop following the file, instead of inventing deaths.
+            censor(oldTags);
             if (movedFrom) deletes.push(movedFrom);
             deletes.push(change.path);
             continue;

@@ -6266,7 +6266,7 @@ describe('RepoStore', () => {
       expect(report.aliveLines).toBe(0); // can't confirm them in the current tree
     });
 
-    it('detects a rename by matching content when the provider gives no previousPath', async () => {
+    it('keeps the other lines of a file that was edited as it was renamed', async () => {
       const mk = (
         sha: string,
         authorName: string,
@@ -6287,66 +6287,12 @@ describe('RepoStore', () => {
           mk('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
           mk('c1', 'Ada', '2024-01-01T00:00:00Z', []),
         ]);
-      // c1 (Ada) adds a.txt; c2 (Bob) `git mv` a.txt → b.txt, reported (as the
-      // local reader does) as a plain remove + add with no previousPath.
+      // c1 (Ada) adds a 3-line a.txt; c2 (Bob) moves it to b.txt AND edits one line.
       provider.commitFilesResult = (sha) =>
         Promise.resolve(
           sha === 'c1'
             ? [{ path: 'a.txt', status: 'added' }]
-            : [
-                { path: 'a.txt', status: 'removed' },
-                { path: 'b.txt', status: 'added' },
-              ],
-        );
-      const blobs: Record<string, string> = { 'a.txt@c1': 'L1\nL2\n', 'b.txt@c2': 'L1\nL2\n' };
-      provider.fileAtRefResult = (path, ref) => {
-        const text = blobs[`${path}@${ref}`];
-        return text === undefined
-          ? Promise.reject(new RepoProviderError('absent', 'not-found'))
-          : Promise.resolve({ kind: 'text', path, sha: `${path}-${ref}`, size: text.length, text });
-      };
-
-      await store.loadRepo(slug);
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // The two lines moved to b.txt, keeping Ada's authorship — not killed + reborn under Bob.
-      expect(report.curve.deaths).toBe(0);
-      expect(report.aliveLines).toBe(2);
-      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
-    });
-
-    it('detects a rename that also edits the file, by content similarity', async () => {
-      const mk = (
-        sha: string,
-        authorName: string,
-        authoredAt: string,
-        parents: string[],
-      ): CommitInfo => ({
-        sha,
-        message: sha,
-        summary: sha,
-        authorName,
-        authorEmail: null,
-        authoredAt,
-        htmlUrl: `https://github.com/acme/rocket/commit/${sha}`,
-        parentShas: parents,
-      });
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mk('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
-          mk('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      // c1 (Ada) adds a 3-line a.txt; c2 (Bob) moves it to b.txt AND edits one
-      // line — reported (no previousPath) as remove + add, ~67% similar.
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [{ path: 'a.txt', status: 'added' }]
-            : [
-                { path: 'a.txt', status: 'removed' },
-                { path: 'b.txt', status: 'added' },
-              ],
+            : [{ path: 'b.txt', status: 'renamed', previousPath: 'a.txt' }],
         );
       const blobs: Record<string, string> = {
         'a.txt@c1': 'L1\nL2\nL3\n',
@@ -6420,79 +6366,78 @@ describe('RepoStore', () => {
       expect(provider.fileAtRefCalls.map((c) => c.path)).not.toContain('package-lock.json');
     });
 
-    it('preserves every rename when identical files are mass-moved', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mkCommit('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
-          mkCommit('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      // c1 (Ada) adds two identical files; c2 moves both (remove + add, no previousPath).
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [
-                { path: 'a.txt', status: 'added' },
-                { path: 'b.txt', status: 'added' },
-              ]
-            : [
-                { path: 'a.txt', status: 'removed' },
-                { path: 'b.txt', status: 'removed' },
-                { path: 'x.txt', status: 'added' },
-                { path: 'y.txt', status: 'added' },
-              ],
-        );
-      serveBlobs({
-        'a.txt@c1': 'L1\nL2\n',
-        'b.txt@c1': 'L1\nL2\n',
-        'x.txt@c2': 'L1\nL2\n',
-        'y.txt@c2': 'L1\nL2\n',
-      });
-      await store.loadRepo(slug);
-
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // Both identical moves are recognised — nothing dies, all four lines stay Ada's.
-      expect(report.curve.deaths).toBe(0);
-      expect(report.aliveLines).toBe(4);
-      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 4, share: 1 }]);
-    });
-
     it('carries a rename that overwrites an existing file (git mv -f)', async () => {
       provider.listCommitsResult = () =>
         Promise.resolve([
-          mkCommit('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
+          mkCommit('c3', 'Bob', '2024-06-01T00:00:00Z', ['c2']),
+          mkCommit('c2', 'Carol', '2024-03-01T00:00:00Z', ['c1']),
           mkCommit('c1', 'Ada', '2024-01-01T00:00:00Z', []),
         ]);
-      // c1 (Ada) adds old.txt and existing.txt; c2 (Bob) `git mv -f old.txt
-      // existing.txt` → old.txt removed, existing.txt modified to old's content.
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [
-                { path: 'old.txt', status: 'added' },
-                { path: 'existing.txt', status: 'added' },
-              ]
-            : [
-                { path: 'old.txt', status: 'removed' },
-                { path: 'existing.txt', status: 'modified' },
-              ],
-        );
+      // c3 (Bob) `git mv -f old.txt existing.txt` → old.txt removed, existing.txt modified
+      // to old's content. He has removed two other files as well, one of them empty, and
+      // given another one the same content.
+      const changes: Record<string, CommitFileChange[]> = {
+        c1: [{ path: 'old.txt', status: 'added' }],
+        c2: ['empty.txt', 'existing.txt', 'gone.txt', 'twin.txt'].map((path) => ({
+          path,
+          status: 'added',
+        })),
+        c3: [
+          { path: 'empty.txt', status: 'removed' },
+          { path: 'gone.txt', status: 'removed' },
+          { path: 'old.txt', status: 'removed' },
+          { path: 'existing.txt', status: 'modified' },
+          { path: 'twin.txt', status: 'modified' },
+        ],
+      };
+      provider.commitFilesResult = (sha) => Promise.resolve(changes[sha]);
       serveBlobs({
         'old.txt@c1': 'L1\nL2\n',
-        'existing.txt@c1': 'X1\nX2\n',
-        'existing.txt@c2': 'L1\nL2\n', // overwritten with old.txt's content
+        'existing.txt@c2': 'X1\nX2\n',
+        'empty.txt@c2': '',
+        'gone.txt@c2': 'G1\nG2\n',
+        'twin.txt@c2': 'T1\nT2\n',
+        'existing.txt@c3': 'L1\nL2\n',
+        'twin.txt@c3': 'L1\nL2\n',
       });
       await store.loadRepo(slug);
 
       await store.computeSurvival();
 
       const report = store.survival()!.report;
-      // old.txt's lines carry into existing.txt (still Ada); existing.txt's own
-      // two original lines are retired as overwritten.
-      expect(report.curve.deaths).toBe(2);
-      expect(report.aliveLines).toBe(2);
-      expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
+      // old.txt's lines carry into existing.txt (still Ada), but only once. All that Carol
+      // has written is retired.
+      expect(report.curve.deaths).toBe(6);
+      expect(report.aliveLines).toBe(4);
+      expect(report.authors.map(({ name, lines }) => [name, lines])).toEqual([
+        ['Ada', 2],
+        ['Bob', 2],
+      ]);
+    });
+
+    it('does not take the lines of a file that is still there for moved ones', async () => {
+      provider.listCommitsResult = () =>
+        Promise.resolve([
+          mkCommit('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
+          mkCommit('c1', 'Ada', '2024-01-01T00:00:00Z', []),
+        ]);
+      provider.commitFilesResult = (sha) =>
+        Promise.resolve(
+          ['a.txt', 'b.txt'].map((path) => ({ path, status: sha === 'c1' ? 'added' : 'modified' })),
+        );
+      serveBlobs({
+        'a.txt@c1': 'A1\nA2\n',
+        'b.txt@c1': 'B1\nB2\n',
+        'a.txt@c2': 'B1\nB2\n', // as b.txt was before
+        'b.txt@c2': 'C1\nC2\n',
+      });
+      await store.loadRepo(slug);
+
+      await store.computeSurvival();
+
+      const report = store.survival()!.report;
+      expect(report.curve.deaths).toBe(4);
+      expect(report.authors).toEqual([{ id: 'bob', name: 'Bob', lines: 4, share: 1 }]);
     });
 
     it('does not treat a content-less modification as an overwrite rename', async () => {
@@ -6526,36 +6471,6 @@ describe('RepoStore', () => {
       expect(report.curve.deaths).toBe(2);
       expect(report.aliveLines).toBe(2);
       expect(report.authors).toEqual([{ id: 'ada', name: 'Ada', lines: 2, share: 1 }]);
-    });
-
-    it('censors a tracked file moved into an ignored path (local split)', async () => {
-      provider.listCommitsResult = () =>
-        Promise.resolve([
-          mkCommit('c2', 'Bob', '2024-06-01T00:00:00Z', ['c1']),
-          mkCommit('c1', 'Ada', '2024-01-01T00:00:00Z', []),
-        ]);
-      // c2 is a local `git mv src/app.ts dist/app.js`: the reader reports a
-      // removal plus an ignored add, with no previousPath linking them.
-      provider.commitFilesResult = (sha) =>
-        Promise.resolve(
-          sha === 'c1'
-            ? [{ path: 'src/app.ts', status: 'added' }]
-            : [
-                { path: 'src/app.ts', status: 'removed' },
-                { path: 'dist/app.js', status: 'added' },
-              ],
-        );
-      serveBlobs({ 'src/app.ts@c1': 'L1\nL2\n', 'dist/app.js@c2': 'L1\nL2\n' });
-      await store.loadRepo(slug);
-
-      await store.computeSurvival();
-
-      const report = store.survival()!.report;
-      // The two lines left the analyzed set but did not die: censored, not deaths,
-      // and not counted among the alive tip lines.
-      expect(report.trackedLines).toBe(2);
-      expect(report.curve.deaths).toBe(0);
-      expect(report.aliveLines).toBe(0);
     });
 
     it('censors a provider rename of a tracked file into an ignored path', async () => {

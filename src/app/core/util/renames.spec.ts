@@ -69,6 +69,29 @@ describe('findRenames', () => {
     expect(renames.size).toBe(0);
   });
 
+  it('does not take a file for a much larger one that has all of its lines', async () => {
+    const renames = await findRenames(
+      files({ 'license.ts': 'part' }),
+      files({ 'lib/a.ts': 'whole' }),
+      from({ part: text(10), whole: text(30) }),
+    );
+    expect(renames.size).toBe(0);
+  });
+
+  it.each([
+    [10, 1],
+    [1, 10],
+  ])('counts a line as often as both have it (%d and %d times)', async (before, after) => {
+    const lines = (count: number, other: string): string =>
+      Array.from({ length: 10 }, (_, i) => (i < count ? 'the same' : `${other} ${i}`)).join('\n');
+    const renames = await findRenames(
+      files({ 'a.ts': 'before' }),
+      files({ 'b.ts': 'after' }),
+      from({ before: lines(before, 'old one'), after: lines(after, 'new one') }),
+    );
+    expect(renames.size).toBe(0);
+  });
+
   it('is not misled by braces and blank lines', async () => {
     const boilerplate = '\n}\n\n}\n\n}\n\n}\n\n}\n\n}\n';
     const renames = await findRenames(
@@ -150,12 +173,32 @@ describe('findRenames', () => {
     expect(renames.get('lib/7/index.ts')).toBe('src/7/index.ts');
   });
 
+  it('finds them in a large move that has given edited files new names', async () => {
+    const files = (name: string, place: (i: number) => number) =>
+      Array.from({ length: 500 }, (_, i) => ({ path: `${name}${place(i)}.ts`, oid: name + i }));
+    const removed = files('old', (i) => i);
+    const added = files('new', (i) => (i * 7) % 500);
+    const renames = await findRenames(removed, added, (oid) =>
+      Promise.resolve(`${oid.slice(0, 3)} import\n${text(10).replace(/^/gm, oid.slice(3))}`),
+    );
+    expect(renames.size).toBe(500);
+    expect(renames.get('new21.ts')).toBe('old3.ts');
+  });
+
   it('leaves unrelated mass changes alone instead of reading them all', async () => {
-    const removed = Array.from({ length: 80 }, (_, i) => ({ path: `a${i}.ts`, oid: `old${i}` }));
-    const added = Array.from({ length: 80 }, (_, i) => ({ path: `b${i}.ts`, oid: `new${i}` }));
+    const removed = Array.from({ length: 1001 }, (_, i) => ({ path: `a${i}.ts`, oid: `old${i}` }));
+    const added = Array.from({ length: 1000 }, (_, i) => ({ path: `b${i}.ts`, oid: `new${i}` }));
     const read = vi.fn(from());
     expect((await findRenames(removed, added, read)).size).toBe(0);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('gives up before the files take too much memory', async () => {
+    const long = 'x'.repeat(40_000_000);
+    const read = vi.fn((oid: string) => Promise.resolve(oid + long));
+    const removed = files({ 'a.sql': 'a', 'b.sql': 'b', 'c.sql': 'c', 'd.sql': 'd' });
+    expect((await findRenames(removed, files({ 'e.sql': 'e' }), read)).size).toBe(0);
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it('compares a single file with many more', async () => {

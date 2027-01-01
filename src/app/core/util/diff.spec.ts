@@ -293,13 +293,4 @@ describe('lineSimilarity', () => {
   it('reflects the shared fraction of lines', () => {
     expect(lineSimilarity('a\nb\n', 'a\nb\nc\n')).toBeCloseTo(2 / 3);
   });
-
-  it('may be 0 where it cannot reach what is wanted', () => {
-    expect(lineSimilarity('a\nb\n\n\n', 'c\na\n\n', 0.5)).toBe(0.5);
-    expect(lineSimilarity('a\nb\n', 'c\na\n', 0.6)).toBe(0);
-    // Without a diff: a hundred of such texts would take half a minute.
-    const text = (name: string) => Array.from({ length: 5000 }, (_, i) => name + i).join('\n');
-    const [older, newer] = [text('old'), text('new')];
-    for (let i = 0; i < 100; i++) expect(lineSimilarity(older, newer, 0.5)).toBe(0);
-  });
 });

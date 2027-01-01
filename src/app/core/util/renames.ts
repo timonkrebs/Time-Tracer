@@ -18,12 +18,10 @@ const MIN_SIMILARITY = 0.5;
 /** The same for the only two files of a name, which are checked first (git's figures). */
 const MIN_SIMILARITY_SAME_NAME = 0.75;
 
-/** Files compared by content at most, so that a mass change stays quick. */
-const MAX_FILES = 100;
-/** The same where there is not much to compare each of them with. */
-const MAX_FILES_FEW_PAIRS = 1000;
-/** The same for a single file that was added. */
-const MAX_FILES_ONE_ADDED = 2000;
+/** Files compared by content at most, for each of them has to be read. Git stops there as well. */
+const MAX_FILES = 2000;
+/** The length of all of them together, for they are kept in memory meanwhile. */
+const MAX_LENGTH = 100_000_000;
 
 /** The lines of a text with how often each occurs, and its overall length. */
 export interface LineBag {
@@ -67,7 +65,6 @@ export async function findRenames(
   const pairSimilar = async (
     key: (file: FileContent) => string,
     minimum: number,
-    maxFiles: number,
     { onlyPairs = false } = {},
   ): Promise<void> => {
     const waiting = groupBy(sources(), (file) => (file.oid === EMPTY_BLOB ? null : key(file)));
@@ -76,36 +73,29 @@ export async function findRenames(
       if (!departures || (onlyPairs && departures.length + arrivals.length > 2)) return [];
       return [{ departures, arrivals }];
     });
-    // Checked before any two are paired up: that takes the square of their number.
     const files = groups.flatMap(({ departures, arrivals }) => [...departures, ...arrivals]);
-    if (files.length > maxFiles) return;
+    if (files.length > MAX_FILES) return;
+    let length = 0;
     for (const { oid } of files) {
-      if (bags.has(oid)) continue;
-      const text = await read(oid);
-      bags.set(oid, text === null ? null : bagOf(text));
+      if (!bags.has(oid)) {
+        const text = await read(oid);
+        bags.set(oid, text === null ? null : bagOf(text));
+      }
+      length += bags.get(oid)?.size ?? 0;
+      if (length > MAX_LENGTH) return;
     }
     groups
-      .flatMap(({ departures, arrivals }) =>
-        arrivals.flatMap((target) =>
-          departures.map((source) => ({
-            source,
-            target,
-            score: similarity(bags.get(source.oid), bags.get(target.oid)),
-            nameScore: nameOf(source) === nameOf(target) ? 1 : 0,
-          })),
-        ),
-      )
-      .filter(({ score }) => score >= minimum)
+      .flatMap(({ departures, arrivals }) => similarPairs(departures, arrivals, bags, minimum))
       .sort((a, b) => b.score - a.score || b.nameScore - a.nameScore)
       .forEach(({ source, target }) => {
         if (!moved.has(source.path) && !renames.has(target.path)) pair(source, target);
       });
   };
-  await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS, { onlyPairs: true });
-  await pairSimilar(() => '', MIN_SIMILARITY, added.length > 1 ? MAX_FILES : MAX_FILES_ONE_ADDED);
-  // Where that was too much, the files of a name are at least compared with each other.
-  await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
-  await pairSimilar(({ path }) => stemOf(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
+  await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, { onlyPairs: true });
+  await pairSimilar(() => '', MIN_SIMILARITY);
+  // Where that was too much, the files of a name are at least compared with each other, also
+  // if they have got another ending.
+  await pairSimilar(({ path }) => stemOf(path), MIN_SIMILARITY_SAME_NAME);
   return renames;
 }
 
@@ -118,20 +108,56 @@ export function stemOf(path: string): string {
   return name.replace(/(.)\.[^.]*$/, '$1');
 }
 
+interface Candidate {
+  readonly source: FileContent;
+  readonly target: FileContent;
+  /** The share of the larger text that both have in common, 0..1. */
+  readonly score: number;
+  readonly nameScore: number;
+}
+
 /**
- * The share of the larger text that both have in common, 0..1. Lines count by
- * their length and wherever they stand, as in git, so braces and blank lines do
- * not make two files alike and a reordered file still is.
+ * The pairs that have at least that share in common. Lines count by their length and
+ * wherever they stand, as in git, so braces and blank lines do not make two files alike and
+ * a reordered file still is. An index tells which of the added files have a line, as most
+ * pairs have hardly one in common.
  */
-function similarity(a: LineBag | null | undefined, b: LineBag | null | undefined): number {
-  if (!a || !b) return 0;
-  const larger = Math.max(a.size, b.size);
-  if (Math.min(a.size, b.size) < larger * MIN_SIMILARITY) return 0;
-  let shared = 0;
-  for (const [line, count] of a.lines) {
-    shared += Math.min(count, b.lines.get(line) ?? 0) * (line.length + 1);
+function similarPairs(
+  removed: readonly FileContent[],
+  added: readonly FileContent[],
+  bags: ReadonlyMap<string, LineBag | null>,
+  minimum: number,
+): Candidate[] {
+  const places = new Map<string, { readonly target: number; readonly count: number }[]>();
+  added.forEach(({ oid }, target) => {
+    for (const [line, count] of bags.get(oid)?.lines ?? []) {
+      const known = places.get(line);
+      if (known) known.push({ target, count });
+      else places.set(line, [{ target, count }]);
+    }
+  });
+  const pairs = added.map((): Candidate[] => []);
+  for (const source of removed) {
+    const bag = bags.get(source.oid);
+    if (!bag) continue;
+    const shared = new Float64Array(added.length);
+    for (const [line, count] of bag.lines) {
+      for (const place of places.get(line) ?? []) {
+        shared[place.target] += Math.min(count, place.count) * (line.length + 1);
+      }
+    }
+    added.forEach((target, i) => {
+      const score = shared[i] / Math.max(bag.size, bags.get(target.oid)?.size ?? 0);
+      if (score < minimum) return;
+      pairs[i].push({
+        source,
+        target,
+        score,
+        nameScore: nameOf(source) === nameOf(target) ? 1 : 0,
+      });
+    });
   }
-  return shared / larger;
+  return pairs.flat();
 }
 
 function bagOf(text: string): LineBag {

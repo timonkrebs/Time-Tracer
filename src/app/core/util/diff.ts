@@ -361,18 +361,14 @@ export function buildHunks(ops: readonly DiffOp[], context: number): DiffHunk[] 
 
 /**
  * Fraction of lines two texts share (0..1), based on the line diff.
- * Used to rank rename candidates by content similarity. It may be 0 instead of a value
- * below `minimum`: that takes no diff where too few of the lines are known at all.
+ * Used to rank rename candidates by content similarity.
  */
-export function lineSimilarity(oldText: string, newText: string, minimum = 0): number {
+export function lineSimilarity(oldText: string, newText: string): number {
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
   if (oldLines.length === 0 && newLines.length === 0) return 1;
-  const longer = Math.max(oldLines.length, newLines.length);
-  const known = new Set(oldLines);
-  if (newLines.filter((line) => known.has(line)).length < longer * minimum) return 0;
   const ops = diffLines(oldLines, newLines);
   let equal = 0;
   for (const op of ops) if (op.kind === 'equal') equal++;
-  return equal / longer;
+  return equal / Math.max(oldLines.length, newLines.length);
 }
