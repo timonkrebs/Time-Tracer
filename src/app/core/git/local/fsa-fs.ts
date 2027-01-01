@@ -9,6 +9,8 @@
  * bytes of the loose objects, which isomorphic-git reads anew on every access.
  */
 
+import { LimitedCache } from '../../util/limited-cache';
+
 export interface FsLike {
   readonly promises: {
     readFile(path: string, options?: unknown): Promise<Uint8Array | string>;
@@ -81,7 +83,7 @@ const OBJECTS_DIR = '.git/objects';
 const PACK_DIR_PREFIX = `${OBJECTS_DIR}/pack/`;
 /** Loose objects above this size are not kept in the byte cache. */
 const LOOSE_CACHE_MAX_FILE = 1_048_576; // 1 MB
-/** Total byte budget of the loose-object cache (oldest evicted first). */
+/** Total byte budget of the loose-object cache. */
 const LOOSE_CACHE_BUDGET = 64 * 1_048_576; // 64 MB
 
 /** Whether a normalised key lies in the object store (cacheable until a refresh). */
@@ -113,11 +115,9 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
    * is never older than that.
    */
   const packsRead = new Map<string, File>();
-  /** Loose object bytes, LRU by re-insertion, capped by {@link LOOSE_CACHE_BUDGET}.
-   * Callers never mutate read buffers (isomorphic-git inflates into new arrays),
-   * so handing out the same instance is safe. */
-  const looseBytes = new Map<string, Uint8Array>();
-  let looseBytesTotal = 0;
+  /** Loose object bytes. Callers never mutate read buffers (isomorphic-git inflates
+   * into new arrays), so handing out the same instance is safe. */
+  const looseBytes = new LimitedCache<Uint8Array>(LOOSE_CACHE_BUDGET);
 
   async function dirHandle(segments: string[]): Promise<FileSystemDirectoryHandle> {
     let handle = root;
@@ -156,18 +156,6 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
     }
   }
 
-  /** Caches the payload of a loose object, unless it is above the per-file cap. */
-  function cacheLoose(key: string, bytes: Uint8Array): void {
-    if (bytes.length > LOOSE_CACHE_MAX_FILE) return;
-    looseBytesTotal += bytes.length - (looseBytes.get(key)?.length ?? 0); // two can ask at once
-    looseBytes.set(key, bytes);
-    while (looseBytesTotal > LOOSE_CACHE_BUDGET) {
-      const oldest: string = looseBytes.keys().next().value!;
-      looseBytesTotal -= looseBytes.get(oldest)!.length;
-      looseBytes.delete(oldest);
-    }
-  }
-
   const readOnly = (path: string): never => {
     throw fsError('EROFS', path);
   };
@@ -178,7 +166,6 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
       objectListings.clear();
       packStats.clear();
       looseBytes.clear();
-      looseBytesTotal = 0;
 
       // The date counts as well, for some programs reserve the whole size first. Git may also
       // set it, but then a pack is only loaded once more for nothing. What is gone was complete.
@@ -203,11 +190,7 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
             ? options
             : ((options as { encoding?: string } | undefined)?.encoding ?? null);
         let bytes = looseBytes.get(key);
-        if (bytes) {
-          // LRU touch: re-insertion moves the entry to the young end.
-          looseBytes.delete(key);
-          looseBytes.set(key, bytes);
-        } else {
+        if (!bytes) {
           const file = await fileOf(path);
           const isPack = key.startsWith(PACK_DIR_PREFIX);
           if (isPack && !packsRead.has(key)) packsRead.set(key, file);
@@ -217,7 +200,9 @@ export function createFsaFs(root: FileSystemDirectoryHandle): FsLike {
             throw key.endsWith('.pack') || isNotFound(error) ? fsError('ENOENT', path) : error;
           });
           bytes = new Uint8Array(buffer);
-          if (!isPack && inObjectStore(key)) cacheLoose(key, bytes);
+          if (!isPack && inObjectStore(key) && bytes.length <= LOOSE_CACHE_MAX_FILE) {
+            looseBytes.add(key, bytes, bytes.length);
+          }
         }
         return encoding === 'utf8' ? new TextDecoder().decode(bytes) : bytes;
       },

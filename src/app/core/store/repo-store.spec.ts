@@ -2091,8 +2091,8 @@ describe('RepoStore', () => {
 
     it.each<[string, 'host' | 'local', number, boolean]>([
       ['keeps the older versions of a host', 'host', 2, true],
-      ['keeps those of a local folder', 'local', 2, true],
-      ['unless they would fill the memory', 'local', 100_000_000, false],
+      ['keeps the older versions of a local folder', 'local', 2, true],
+      ['keeps only the latest of them if they would fill the memory', 'local', 100_000_000, false],
     ])('%s', async (_, as, size, isKept) => {
       new FakePast([
         [commit('c2', ['c1']), 'A\nB2\n'],
@@ -2113,6 +2113,42 @@ describe('RepoStore', () => {
       await store.startLineTrace('README.md', 'c2', { start: 2, end: 2 });
       expect(store.lineTrace()?.hits.map(({ commit }) => commit.sha)).toEqual(['c2', 'c1']);
       expect(provider.fileAtRefCalls.some(({ ref }) => ref === 'c1')).toBe(!isKept);
+    });
+
+    it('keeps the versions of a local folder until another repository is opened', async () => {
+      swollen.serve(provider, 'c5', 'local');
+      tooLarge(provider, 'c3'); // as it is not read, it takes no memory
+      const { fileAtRefResult } = provider;
+      provider.fileAtRefResult = async (path, ref) => {
+        const file = await fileAtRefResult(path, ref);
+        return file.kind === 'too-large' ? { ...file, size: 200_000_000 } : file;
+      };
+      const isRead = async (repo: string): Promise<boolean> => {
+        await store.loadRepo({ ...slug, repo, provider: provider.id });
+        provider.fileAtRefCalls.length = 0;
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        return provider.fileAtRefCalls.some(({ ref }) => ref === 'c4');
+      };
+      expect(await isRead('rocket')).toBe(true);
+      await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+      expect(await isRead('rocket')).toBe(false);
+      expect(await isRead('engine')).toBe(true);
+
+      // Nor does it keep one that arrives after that.
+      const { fileAtRefResult: read } = provider;
+      let arrive = (): void => {};
+      provider.fileAtRefResult = async (path, ref) => {
+        if (ref === 'c4') await new Promise<void>((resolve) => (arrive = resolve));
+        return read(path, ref);
+      };
+      const first = isRead('rocket');
+      await vi.waitFor(() => expect(provider.fileAtRefCalls.at(-1)?.ref).toBe('c4'));
+      await store.loadRepo({ ...slug, repo: 'engine', provider: provider.id });
+      arrive();
+      await first;
+      provider.fileAtRefResult = read;
+      expect(await isRead('engine')).toBe(true);
     });
 
     it('is unavailable for binary files', async () => {

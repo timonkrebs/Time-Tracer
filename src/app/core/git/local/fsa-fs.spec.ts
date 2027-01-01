@@ -218,6 +218,14 @@ describe('createFsaFs', () => {
     expect(megabyte.getFileCalls).toBe(before + 1);
   });
 
+  it('does not byte-cache large loose objects', async () => {
+    const large = new FakeFileHandle(new Uint8Array(1_048_577));
+    dir('.git/objects/aa').children.set('large', large);
+    await fs.promises.readFile('/.git/objects/aa/large');
+    await fs.promises.readFile('/.git/objects/aa/large');
+    expect(large.getFileCalls).toBe(2);
+  });
+
   it('does not byte-cache working-tree files (they are not content-addressed)', async () => {
     await fs.promises.readFile('/readme.md');
     await fs.promises.readFile('/readme.md');

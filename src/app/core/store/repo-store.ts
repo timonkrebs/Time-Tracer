@@ -929,6 +929,7 @@ export class RepoStore {
       this._entries.set([]);
       this._truncated.set(false);
       this.treeCache.clear();
+      this.oldVersions.clear();
       // Branches belong to the repository, not the ref — a branch switch keeps
       // the already-loaded list instead of refetching it.
       this.branchesRun++;
@@ -3370,8 +3371,9 @@ export class RepoStore {
     if (known?.status === 'ready') return known;
     if (known?.status === 'error' && known.kind === 'not-found') return known;
     if (!sha || !this.hasLocalData()) return this.ensureFile(path, sha);
+    const seq = this.loadSeq;
     const read = await this.readFile(path, sha);
-    if (read.status === 'ready' && read.file.kind === 'text') {
+    if (seq === this.loadSeq && read.status === 'ready' && read.file.kind === 'text') {
       this.oldVersions.add(key, read, read.file.size);
     }
     return read;
