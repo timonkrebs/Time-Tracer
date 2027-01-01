@@ -231,6 +231,12 @@ describe('ViewerPage (integration)', () => {
       content: btoa('# Rocket v0\n\nGo!\n'),
       encoding: 'base64',
     },
+    '/repos/acme/rocket/git/blobs/blob0': {
+      sha: 'blob0',
+      size: 24,
+      content: btoa('export const thrust = 0;\nexport const unit = 1;\n'),
+      encoding: 'base64',
+    },
     '/repos/acme/rocket/git/blobs/blob1': {
       sha: 'blob1',
       size: 24,
@@ -292,7 +298,7 @@ describe('ViewerPage (integration)', () => {
       };
     },
     '/repos/acme/rocket/contents/src/engine.ts': (url: URL) => {
-      if (url.searchParams.get('ref') !== RENAME_SHA) return undefined;
+      if (![RENAME_SHA, 'split'].includes(url.searchParams.get('ref')!)) return undefined;
       return {
         type: 'file',
         path: 'src/engine.ts',
@@ -303,7 +309,7 @@ describe('ViewerPage (integration)', () => {
       };
     },
     '/repos/acme/rocket/contents/src/thruster.ts': (url: URL) => {
-      if (url.searchParams.get('ref') !== OLD_SHA) return undefined;
+      if (![OLD_SHA, 'split', 'v1'].includes(url.searchParams.get('ref')!)) return undefined;
       return {
         type: 'file',
         path: 'src/thruster.ts',
@@ -2191,6 +2197,32 @@ describe('ViewerPage (integration)', () => {
       if (!child(FileHistory)) clickButton('History');
       leave();
       await isAt(target);
+    });
+
+    it.each([
+      ['v1', { path: 'src/thruster.ts', ref: 'v1' }], // which only knows that name
+      ['split', { path: 'src/engine.ts', ref: 'split' }], // which has files of both names
+    ])('leads to the file on the branch "%s"', async (branch, target) => {
+      await harness.navigateByUrl(old);
+      await shown('export const thrust = 0;');
+      child(BranchPicker).refSelect.emit(branch);
+      await isAt(target);
+    });
+
+    it('leads to the file at a commit from the Branch Explorer', async () => {
+      await harness.navigateByUrl(`${old}&graph=1`);
+      await shown('docs: update readme');
+      child(BranchExplorer).browse.emit(OLD_SHA);
+      await isAt({ path: 'src/thruster.ts', ref: OLD_SHA });
+      await shown('export const thrust = 0;');
+    });
+
+    it('does not keep the reader from a branch on which it cannot be looked up', async () => {
+      await harness.navigateByUrl(old);
+      await shown('export const thrust = 0;');
+      refuse((url) => url.searchParams.get('ref') === 'v1');
+      child(BranchPicker).refSelect.emit('v1');
+      await isAt({ path: 'src/engine.ts', ref: 'v1' });
     });
 
     it('is left behind by a file from the Branch Explorer, also by one that is gone', async () => {

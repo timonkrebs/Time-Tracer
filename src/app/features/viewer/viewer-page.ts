@@ -11,7 +11,7 @@ import {
   untracked,
 } from '@angular/core';
 import { Title } from '@angular/platform-browser';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Params, Router, RouterLink } from '@angular/router';
 
 import { LocalRepos } from '../../core/git/local/local-repos';
 import {
@@ -1344,16 +1344,10 @@ export class ViewerPage {
 
   /**
    * "Browse this commit" in the Branch Explorer: reload the repository with
-   * that sha as its ref — the whole tree time-travels to the commit. The
-   * file-timeline params (`at`/`view`/`line`/`base`) belong to the previous
-   * ref and are dropped, like a branch switch.
+   * that sha as its ref — the whole tree time-travels to the commit.
    */
   protected onGraphBrowse(sha: string): void {
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { ref: sha, graph: null, ...AT_THE_TIP },
-      queryParamsHandling: 'merge',
-    });
+    this.goToRef(sha, { ref: sha, graph: null });
   }
 
   /**
@@ -1431,19 +1425,35 @@ export class ViewerPage {
 
   /**
    * A branch was picked in the header selector: reload the repository at that
-   * ref. The selected file survives the switch (it re-opens at the new ref),
-   * while `at`/`view`/`line`/`base` belong to the previous ref's timeline and
-   * are dropped. The default branch is the URL's implicit ref, so picking it
-   * clears the query param and keeps deep links canonical.
+   * ref. The default branch is the URL's implicit ref, so picking it clears
+   * the query param and keeps deep links canonical.
    */
   protected onRefSelect(ref: string): void {
     if (ref === this.store.ref()) return;
-    const target = ref === (this.store.metadata()?.defaultBranch ?? null) ? null : ref;
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { ref: target, ...AT_THE_TIP },
-      queryParamsHandling: 'merge',
-    });
+    this.goToRef(ref, { ref: ref === this.store.metadata()?.defaultBranch ? null : ref });
+  }
+
+  /**
+   * The selected file survives the switch to another ref (it re-opens there), while
+   * `at`/`view`/`line`/`base` belong to the previous ref's timeline and are dropped. Where
+   * there is no file of its present name, it may still have the former one that is on screen.
+   */
+  private goToRef(ref: string, params: Params): void {
+    const [path, shown] = [this.path(), this.pathThere()];
+    const lookUp = async (): Promise<string | undefined> => {
+      if (!path || !shown || shown === path || (await this.store.fileAt(path, ref))) return path;
+      return (await this.store.fileAt(shown, ref)) ? shown : path;
+    };
+    void this.step(
+      () => lookUp().catch(() => path), // the page says there why it cannot be read
+      (path) => {
+        void this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: { ...AT_THE_TIP, path, ...params },
+          queryParamsHandling: 'merge',
+        });
+      },
+    );
   }
 
   /** A file was picked in the finder: open it and dismiss the overlay. */

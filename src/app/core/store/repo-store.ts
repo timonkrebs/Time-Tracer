@@ -1529,10 +1529,10 @@ export class RepoStore {
   }
 
   /**
-   * `path` at `sha` (null: the current version), or null when there is no such file. Rejects
-   * when it could not be read.
+   * `path` at a commit or branch (null: the current version), or null when there is no such
+   * file. Rejects when it could not be read.
    */
-  private async fileAt(path: string, sha: string | null): Promise<RepoFile | null> {
+  async fileAt(path: string, sha: string | null): Promise<RepoFile | null> {
     const state = await this.pastFile(path, sha);
     if (state.status === 'ready') return state.file;
     if (state.kind === 'not-found') return null;
