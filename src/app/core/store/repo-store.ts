@@ -1444,10 +1444,6 @@ export class RepoStore {
     const failure = (): RepoProviderError =>
       history.error ?? new RepoProviderError('The file history could not be loaded.', 'unknown');
     if (history.pages === 0 || !live()) throw failure();
-    if (history.commits.length === 0) {
-      const message = 'No commit history found for this file on this branch.';
-      throw new RepoProviderError(message, 'not-found');
-    }
 
     const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
     if (!live()) throw failure();
@@ -1555,12 +1551,21 @@ export class RepoStore {
   }
 
   /**
-   * The commit after that version, null when only the current one is newer. The pages
+   * The commit after that version, null when only the current one is newer, and the name under
+   * which to go there. From a commit that has renamed the file, that is the new one. The pages
    * up to there are loaded, as long as they are `wanted`.
    */
-  async newerCommit(path: string, at: string, wanted: () => boolean): Promise<CommitInfo | null> {
-    const { history, place } = await this.historyTo(path, at, wanted);
-    return history.commits[place - 1] ?? null;
+  async newerCommit(
+    path: string,
+    at: string,
+    wanted: () => boolean,
+  ): Promise<{ sha: string | null; path: string }> {
+    const shown = await this.pastFile(path, at);
+    const isGone = shown.status === 'error' && shown.kind === 'not-found';
+    const changes = isGone ? await this.changedFiles(this._slug()!, at) : [];
+    const name = changes.find((change) => renamedFrom(change) === path)?.path ?? path;
+    const { history, place } = await this.historyTo(name, at, wanted);
+    return { sha: history.commits[place - 1]?.sha ?? null, path: name };
   }
 
   /**
@@ -3592,7 +3597,7 @@ export class RepoStore {
 }
 
 function notInHistory(): RepoProviderError {
-  const message = 'This version is not part of the history of the file on this branch.';
+  const message = 'This version is not listed in the history of the file on this branch.';
   return new RepoProviderError(message, 'not-found');
 }
 

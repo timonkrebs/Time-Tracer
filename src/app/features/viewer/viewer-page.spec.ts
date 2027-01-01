@@ -19,6 +19,7 @@ import { DiffView } from './diff-view';
 import { FileHistory } from './file-history';
 import { FileTree } from './file-tree';
 import { FileView } from './file-view';
+import { OwnershipPanel } from './ownership-panel';
 import { ViewerPage } from './viewer-page';
 
 const NEW_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -992,7 +993,7 @@ describe('ViewerPage (integration)', () => {
     for (let i = 0; i < 3; i++) {
       await vi.waitFor(async () => {
         await textOnScreen();
-        expect(alert()?.textContent).toContain('not part of the history');
+        expect(alert()?.textContent).toContain('not listed in the history');
       });
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -1017,7 +1018,7 @@ describe('ViewerPage (integration)', () => {
       const alert = () => harness.routeNativeElement!.querySelector('[role="alert"]');
       await vi.waitFor(async () => {
         expect(await textOnScreen()).toMatch(/docs: initial readme\s+· Grace/); // the commit
-        expect(alert()?.textContent).toContain('not part of the history');
+        expect(alert()?.textContent).toContain('not listed in the history');
       });
       expect(lookUp).toHaveBeenCalledTimes(1);
     },
@@ -2202,10 +2203,66 @@ describe('ViewerPage (integration)', () => {
       await isAt({ path: 'NOTES.md' });
     });
 
+    it('is left behind by "Newer", which goes on under the present name', async () => {
+      await harness.navigateByUrl(old);
+      await shown('export const thrust = 0;');
+      clickButton('Newer');
+      await isAt({ ...there, at: RENAME_SHA });
+      await shown('export const thrust = 1;'); // what it has changed along with the name
+      const next = vi.spyOn(TestBed.inject(RepoStore), 'newerCommit');
+      next.mockResolvedValueOnce({ sha: NEW_SHA, path: 'src/engine.ts' });
+      clickButton('Newer');
+      await isAt({ path: 'src/engine.ts', at: NEW_SHA, view: 'diff' });
+
+      // From the rename to the tip, when nothing has changed the file since.
+      await harness.navigateByUrl(old.replace(OLD_SHA, RENAME_SHA));
+      await shown('export const thrust = 1;');
+      clickButton('Newer');
+      await isAt({ path: 'src/engine.ts' });
+
+      // A link that does not know the present name ends there as well.
+      await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fthruster.ts&at=${RENAME_SHA}`);
+      await shown('export const thrust = 1;');
+      clickButton('Newer');
+      await isAt({ path: 'src/engine.ts' });
+    });
+
+    it.each([
+      ['"Before"', () => child(DiffView).before.emit({ oldStart: 2, newStart: 5 }), { blame: '1' }],
+      [
+        'the trace of lines that are gone',
+        () => child(DiffView).traceDeletion.emit({ start: 2, end: 2 }),
+        {},
+      ],
+    ])('is where %s leads to, at the line that it had there', async (_, click, options) => {
+      const base = 'src/thruster.ts';
+      await harness.navigateByUrl(`${tip}&at=${RENAME_SHA}&view=diff&base=${base}`);
+      await shown(`vs ${base}`);
+      click();
+      await isAt({ ...there, view: 'file', line: '2', ...options });
+    });
+
+    it('leaves the Owners panel with the folder in which the file is today', async () => {
+      const link = `path=README.md&as=src%2Fthruster.ts&at=${OLD_SHA}&view=file`;
+      await harness.navigateByUrl(`/r/acme/rocket?${link}`);
+      await shown('export const thrust = 0;');
+      clickButton('Owners');
+      await shown('Ownership');
+      expect(child(OwnershipPanel).folderPath()).toBe('');
+    });
+
     it('does not count without the commit at which the file had it', async () => {
       await harness.navigateByUrl(`${tip}&as=src%2Fthruster.ts&at=nonsense&view=file`);
       await shown("isn't a valid commit id");
       await shown('export const unit = 1;');
+
+      clickButton('History');
+      await shown('Continue past the rename?');
+      clickButton('Continue past the rename?');
+      await shown('src/thruster.ts');
+      clickButton('Diff');
+      const base = 'src/thruster.ts';
+      await isAt({ path: 'src/engine.ts', at: RENAME_SHA, view: 'diff', base });
     });
   });
 

@@ -932,9 +932,9 @@ export class ViewerPage {
     return parts.join(' · ');
   });
 
-  /** Parent folder of the selected file ('' for the repository root). */
+  /** Folder that the selected file is in today ('' for the repository root). */
   protected readonly selectedFolder = computed(() => {
-    const path = this.store.selectedPath() ?? '';
+    const path = this.path() ?? '';
     const slash = path.lastIndexOf('/');
     return slash >= 0 ? path.slice(0, slash) : '';
   });
@@ -1676,6 +1676,7 @@ export class ViewerPage {
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {
+        as: this.nameThere(this.store.selectedPath()),
         at: renames.endCommit.sha,
         view: 'diff',
         base: candidate.path,
@@ -1838,9 +1839,15 @@ export class ViewerPage {
     const path = this.store.selectedPath();
     const at = this.store.viewAt();
     if (!path || !at) return;
+    const isListed = (name: string | undefined): boolean =>
+      this.store.files().some((file) => file.path === name);
     void this.step(
       (wanted) => this.store.newerCommit(path, at, wanted),
-      (newer) => this.goToCommit(newer?.sha ?? null),
+      ({ sha, path: name }) => {
+        // The address may have named a file that is gone: now it is known what became of it.
+        if (sha === null && !isListed(this.path()) && isListed(name)) this.onFileSelect(name);
+        else this.goToCommit(sha, { path: name });
+      },
     );
   }
 

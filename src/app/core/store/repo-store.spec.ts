@@ -1048,11 +1048,72 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls).toHaveLength(2);
     });
 
+    describe.each(['host', 'local'] as const)('the way forwards across a rename (%s)', (as) => {
+      async function load(past: FakePast, tip: string): Promise<void> {
+        past.serve(provider, tip, as);
+        await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+      }
+
+      /** Steps on up to the current version. */
+      async function walk(path: string, at: string): Promise<string[]> {
+        const steps: string[] = [];
+        for (let sha: string | null = at; sha !== null;) {
+          ({ sha, path } = await store.newerCommit(path, sha, () => true));
+          steps.push(`${sha ?? 'now'} ${path}`);
+        }
+        return steps;
+      }
+
+      it('goes on under the new name, each time', async () => {
+        const [c5, c4, c3, c2, c1, c0] = inLine('c5', 'c4', 'c3', 'c2', 'c1', 'c0');
+        const twice = new FakePast([
+          [c5, { 'c.md': 'A\nB\nC\nD\n' }],
+          [c4, { 'c.md': 'A\nB\nC\n' }],
+          [c3, { 'b.md': 'A\nB\nC\n' }],
+          [c2, { 'b.md': 'A\nB\n' }],
+          [c1, { 'a.md': 'A\nB\n' }],
+          [c0, { 'a.md': 'A\n' }],
+        ]);
+        await load(twice, 'c5');
+        expect(await walk('a.md', 'c0')).toEqual([
+          'c1 a.md',
+          'c2 a.md', // the one that renames it: it has the changes of both names
+          'c3 b.md',
+          'c4 b.md',
+          'c5 c.md',
+          'now c.md',
+        ]);
+      });
+
+      it('does not go to another file that was given the old name later', async () => {
+        const [c5, c4, c3, c2, c1] = inLine('c5', 'c4', 'c3', 'c2', 'c1');
+        const reused = new FakePast([
+          [c5, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\nC\n' }],
+          [c4, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\n' }],
+          [c3, { 'a.md': 'X\n', 'b.md': 'A\nB\n' }],
+          [c2, { 'b.md': 'A\nB\n' }],
+          [c1, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(reused, 'c5');
+        expect(await walk('a.md', 'c1')).toEqual(['c2 a.md', 'c5 b.md', 'now b.md']);
+      });
+
+      it('ends where the file was deleted', async () => {
+        const [c2, c1] = inLine('c2', 'c1');
+        const deleted = new FakePast([
+          [c2, { 'other.md': 'X\n' }],
+          [c1, { 'a.md': 'A\n', 'other.md': 'X\n' }],
+        ]);
+        await load(deleted, 'c2');
+        expect(await walk('a.md', 'c1')).toEqual(['c2 a.md', 'now a.md']);
+      });
+    });
+
     describe('the commits next to a version', () => {
       let wanted = true;
       const goOn = (): boolean => wanted;
       const older = async (at: string | null) => (await store.olderCommit('README.md', at))?.sha;
-      const newer = async (at: string) => (await store.newerCommit('README.md', at, goOn))?.sha;
+      const newer = async (at: string) => (await store.newerCommit('README.md', at, goOn)).sha;
       const pages = () => provider.listCommitsCalls.filter(({ ref }) => ref === 'main').length;
 
       beforeEach(() => {
@@ -1066,15 +1127,23 @@ describe('RepoStore', () => {
         expect(provider.listCommitsCalls).toHaveLength(1);
       });
 
+      it('are found although the version itself cannot be read', async () => {
+        const down = () => Promise.reject(new RepoProviderError('GitHub is down', 'network'));
+        provider.fileAtRefResult = down;
+        provider.commitFilesResult = down;
+        expect(await older('c3')).toBe('c4');
+        expect(await newer('c3')).toBe('c2');
+      });
+
       it('begin with the newest one before the current version', async () => {
         expect(await older(null)).toBe('c0');
-        expect(await newer('c0')).toBeUndefined();
+        expect(await newer('c0')).toBeNull();
       });
 
       it('begin with the one that made it, when the viewed commit left the file alone', async () => {
         expect(await older('x3')).toBe('c3');
         expect(await newer('x3')).toBe('c2');
-        expect(await newer('x0')).toBeUndefined();
+        expect(await newer('x0')).toBeNull();
       });
 
       it('are looked for as far back as need be', async () => {
@@ -1185,7 +1254,7 @@ describe('RepoStore', () => {
       });
 
       it('are refused for a version that no commit made', async () => {
-        const reason = { kind: 'not-found', message: expect.stringContaining('not part of') };
+        const reason = { kind: 'not-found', message: expect.stringContaining('not listed in') };
         await expect(older('elsewhere')).rejects.toMatchObject(reason);
         await expect(newer('elsewhere')).rejects.toMatchObject(reason);
       });
@@ -1199,7 +1268,7 @@ describe('RepoStore', () => {
         const answer = provider.listCommitsResult;
         provider.listCommitsResult = (options) =>
           options.ref === 'main' && options.page === 2 ? Promise.resolve([]) : answer(options);
-        const reason = { kind: 'not-found', message: expect.stringContaining('not part of') };
+        const reason = { kind: 'not-found', message: expect.stringContaining('not listed in') };
         await expect(newer('c30')).rejects.toMatchObject(reason);
         expect(await older('c30')).toBe('c31');
       });
