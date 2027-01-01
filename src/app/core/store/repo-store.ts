@@ -36,7 +36,7 @@ import { FileMetric, computeFileMetric } from '../util/hotspots';
 import { AuthorIndex, resolveAuthors } from '../util/identity';
 import { isGeneratedFile } from '../util/ignore';
 import { LimitedCache } from '../util/limited-cache';
-import { LineRange, movedLinePairs } from '../util/line-range';
+import { LineRange, lineOrigins, movedLinePairs } from '../util/line-range';
 import { EMPTY_MAILMAP, Mailmap } from '../util/mailmap';
 import {
   FileBlame,
@@ -565,11 +565,10 @@ export class RepoStore {
   /** Blame computations currently running, by the same key. */
   private readonly blameRuns = new Map<string, BlameRun>();
   /**
-   * Where the former names of a file end, as far as its blame has gone back. For the file and
-   * such a name, it holds the commit that made the last version and the one that then took the
-   * name away, each with what comes after it.
+   * What comes after each version of a file that blame has been at, see {@link noteKey}. A
+   * commit that has taken a former name away is noted under that name, too.
    */
-  private readonly nameEnds = new Map<string, Map<string, LaterVersion>>();
+  private readonly notes = new Map<string, LaterVersion>();
   /** For each path, how many versions blame may read on a host, if more than at first. */
   private readonly blameReach = new Map<string, number>();
   /** The commits that touched a path, for every path whose history was needed. */
@@ -965,7 +964,7 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
-    this.nameEnds.clear();
+    this.notes.clear();
     this.blameReach.clear();
     this.commitFilesCache.clear();
     this.commitLookups.clear();
@@ -1252,6 +1251,7 @@ export class RepoStore {
     }
     void this.loadPeople(); // for the owners derived from this blame
 
+    const note = this.notesOf(path, at);
     const seq = this.loadSeq;
     const everyone = [needed];
     let isLive = true;
@@ -1263,7 +1263,7 @@ export class RepoStore {
       // staying stale.
       let state: BlameState | undefined;
       do {
-        await this.runBlame(key, path, at, live);
+        await this.runBlame(key, path, at, live, note);
         state = this._blames().get(key);
       } while (live() && state?.status === 'ready' && this.canExtendBlame(path, state));
     })().finally(() => {
@@ -1304,6 +1304,7 @@ export class RepoStore {
     path: string,
     at: string | null,
     live: () => boolean,
+    note: NoteLater,
   ): Promise<void> {
     const reach = this.reachOf(path);
     const fail = (status: 'unavailable' | 'error', message: string): void => {
@@ -1351,7 +1352,7 @@ export class RepoStore {
     };
     publish('computing');
     try {
-      const end = await this.walkBlame({ path, text, maker }, reach, live, owners, publish);
+      const end = await this.walkBlame({ path, text, maker }, reach, live, owners, publish, note);
       if (live()) publish('ready', end.truncated, end.message);
     } catch (error) {
       if (live()) fail('error', toRepoProviderError(error).message);
@@ -1359,9 +1360,23 @@ export class RepoStore {
   }
 
   /**
+   * Takes down what blame finds out about the versions of a file. An old version on screen is
+   * one of the open file. It can add to what the current version has told, but not change it.
+   * Nor does it know, under a former name, which file had the present name before.
+   */
+  private notesOf(path: string, at: string | null): NoteLater {
+    const file = at === null ? path : (this.openedFile ?? path);
+    return (name, sha, later) => {
+      const key = noteKey(file, name, sha);
+      if (at !== null && (this.notes.has(key) || (name === file && path !== file))) return;
+      this.notes.set(key, later);
+    };
+  }
+
+  /**
    * The walk of blame: fills in the `owners` of the lines of `version`, and calls `publish`
-   * after every step. Notes where former names end. Rejects when something it takes could not
-   * be read.
+   * after every step. Takes a `note` of what comes after each version it reads. Rejects when
+   * something it takes could not be read.
    */
   private async walkBlame(
     version: FileVersion,
@@ -1369,11 +1384,11 @@ export class RepoStore {
     live: () => boolean,
     owners: BlameOwner[],
     publish: (status: 'computing') => void,
+    note: NoteLater,
   ): Promise<{ truncated: boolean; message?: string }> {
     let message: string | undefined;
     const examined = new Set<string>();
     const waiting = new Map<string, OpenVersion>();
-    const file = version.path;
     const start = versionKey(version);
     waiting.set(start, {
       version,
@@ -1439,12 +1454,9 @@ export class RepoStore {
           message = NO_MAKER.unknown;
           continue;
         }
-        if (earlier.path !== at.path) {
-          const next = { sha: at.maker.sha, path: at.path, base: previousPath };
-          const name = nameKey(file, earlier.path);
-          const ends = this.nameEnds.get(name) ?? new Map<string, LaterVersion>();
-          this.nameEnds.set(name, ends.set(version.maker.sha, next).set(next.sha, next));
-        }
+        const later = { sha: at.maker.sha, path: at.path, base: previousPath };
+        note(earlier.path, version.maker.sha, later);
+        if (later.path !== earlier.path) note(earlier.path, later.sha, later);
         const known = waiting.get(key);
         if (known) for (const [j, position] of lines) known.lines.set(j, position);
         else waiting.set(key, { version, lines: new Map(lines), way: { key, before: way } });
@@ -1594,36 +1606,52 @@ export class RepoStore {
    */
   async newerCommit(path: string, at: string, wanted: () => boolean): Promise<LaterVersion> {
     const { commits } = await this.histories.load(path);
-    const ends = this.nameEnds.get(nameKey(this.openedFile ?? path, path));
-    const next = ends?.get(at);
+    const noted = (sha: string): LaterVersion | undefined =>
+      this.notes.get(noteKey(this.openedFile ?? path, path, sha));
+    const endAt = (sha: string): LaterVersion | undefined => {
+      const next = noted(sha);
+      return next?.path === path ? undefined : next;
+    };
+    const end = endAt(at);
     const from = commits.findIndex(({ sha }) => sha === at);
     // Whether the list leads on to a place where the name ends. Other commits may come first.
-    const leadsOn = commits.some(({ sha }, i) => i < from && ends?.has(sha));
-    if (next && (next.sha === at || !leadsOn)) return next;
+    const leadsOn = commits.some(({ sha }, i) => i < from && endAt(sha));
+    if (end && (end.sha === at || !leadsOn)) return end;
     // The open file goes on as itself. A former name can have ended with this commit, even if
     // its list goes on, for another file had it later. Only blame knows that in advance.
     const isItself = path === this.openedFile && this.isToday(path);
     if (!isItself && !leadsOn) {
       const { status } = await this.pastFile(path, at);
-      const renamed = status === 'error' && (await this.renamedBy(at, path));
+      const renamed = status === 'error' && (await this.renamedBy(path, at));
       if (renamed) return renamed;
     }
-    const { history, place } = await this.historyTo(path, at, wanted);
+    // Hosts do not list what was done on a branch under a name that the merge did not have.
+    const next = noted(at);
+    const listed = await this.historyTo(path, at, wanted).catch((error: RepoProviderError) => {
+      if (next && error.kind === 'not-found') return null;
+      throw error;
+    });
+    if (!listed) return next!;
+    const { history, place } = listed;
     if (place === 0) return { sha: null, path };
     const { sha } = history.commits[place - 1];
-    const end = ends?.get(sha);
-    if (end?.sha === sha) return end;
+    const taken = endAt(sha);
+    if (taken?.sha === sha) return taken;
     const isLast = place === 1 && !this.isToday(path);
-    return (isLast && (await this.renamedBy(sha, path))) || { sha, path };
+    return (isLast && (await this.renamedBy(path, sha))) || { sha, path };
   }
 
   /** The new name that `sha` has given `path`, as far as the changes of that commit tell. */
-  private async renamedBy(sha: string, path: string): Promise<LaterVersion | undefined> {
+  private async renamedBy(path: string, sha: string): Promise<LaterVersion | undefined> {
     const changes = await this.changedFiles(this._slug()!, sha);
     const isOpen = ({ status, path: added }: CommitFileChange): boolean =>
       status === 'added' && added === this.openedFile && added !== path;
-    // Where a file was split, only one part counts as renamed. That need not be the open one.
-    const heir = changes.find(isOpen) ?? changes.find((change) => renamedFrom(change) === path);
+    const added = changes.find(isOpen);
+    const renamed = changes.find((change) => renamedFrom(change) === path);
+    // Where a file was split, only one part counts as renamed. That need not be the open one,
+    // but by then another file can have had its name, too.
+    const isPart = added && renamed && (await this.past.isPart(added.path, sha, path));
+    const heir = isPart ? added : (renamed ?? added);
     return heir && { sha, path: heir.path, base: path };
   }
 
@@ -3676,25 +3704,6 @@ function isMerge({ parentShas }: CommitInfo): boolean {
   return parentShas !== null && parentShas.length > 1;
 }
 
-/**
- * For each 0-based line of `newer` that `older` already has — unchanged, or
- * moved as a whole — its 0-based position in `older`. Lines missing from the
- * map were added by the step from `older` to `newer`.
- */
-function lineOrigins(older: readonly string[], newer: readonly string[]): Map<number, number> {
-  const ops = diffLines(older, newer);
-  const moved = movedLinePairs(ops);
-  const origins = new Map<number, number>();
-  for (const op of ops) {
-    if (op.kind === 'equal') origins.set(op.newLine - 1, op.oldLine - 1);
-    else if (op.kind === 'add') {
-      const oldLine = moved.get(op.newLine);
-      if (oldLine !== undefined) origins.set(op.newLine - 1, oldLine - 1);
-    }
-  }
-  return origins;
-}
-
 function sharedPrefixLength(a: readonly string[], b: readonly string[]): number {
   let i = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;
@@ -3729,9 +3738,12 @@ function fileKey(path: string, at: string | null): string {
   return `${at ?? 'tip'}::${path}`;
 }
 
-/** Map key for a former `name` of a file. */
-function nameKey(file: string, name: string): string {
-  return `${file}\0${name}`;
+/** Notes what comes after the version that `sha` has made of a file, under its `name` of then. */
+type NoteLater = (name: string, sha: string, later: LaterVersion) => void;
+
+/** Map key for a version that `sha` has made of a file, under the `name` it had then. */
+function noteKey(file: string, name: string, sha: string): string {
+  return `${file}\0${name}\0${sha}`;
 }
 
 /**

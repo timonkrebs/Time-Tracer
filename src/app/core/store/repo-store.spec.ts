@@ -1133,6 +1133,21 @@ describe('RepoStore', () => {
       );
 
       it.each(everywhere)(
+        'does not go to another file that had the present name at that time (%s)',
+        async (as) => {
+          const reused = new FakePast([
+            [c3, { 'd.md': 'A\nB\nC\n' }],
+            [c2, { 'b.md': 'A\nB\nC\n' }],
+            [c1, { 'b.md': 'A\nB\nC\n', 'd.md': 'X\nY\n' }],
+            [c0, { 'a.md': 'A\nB\n' }],
+          ]);
+          await load(reused, 'c3', as);
+          const way = ['c1 b.md was a.md', 'c3 d.md was b.md', 'now d.md'];
+          expect(await walk('a.md', 'c0', 'd.md')).toEqual(way);
+        },
+      );
+
+      it.each(everywhere)(
         'goes on with the open file where a merge has kept both (%s)',
         async (as) => {
           const kept = new FakePast([
@@ -1328,6 +1343,97 @@ describe('RepoStore', () => {
         await store.openFile('b.md', 'c1'); // on a branch that is not merged
         const newer = store.newerCommit('b.md', 'c1', () => true);
         await expect(newer).rejects.toThrow('This version is not listed');
+      });
+
+      it.each(everywhere)('leaves a name that only a merged branch had (%s)', async (as) => {
+        const branch = new FakePast([
+          [commit('m', ['c4', 'c3']), { 'c.md': 'A\nB\nC\nD\n', 'other.md': 'X\n' }],
+          [commit('c4', ['c0']), { 'a.md': 'A\nB\n', 'other.md': 'X\n' }], // on main meanwhile
+          [commit('c3', ['c2']), { 'c.md': 'A\nB\nC\nD\n' }],
+          [commit('c2', ['c1']), { 'b.md': 'A\nB\nC\nD\n' }],
+          [commit('c1', ['c0']), { 'b.md': 'A\nB\nC\n' }],
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(branch, 'm', as);
+        await store.openFile('c.md');
+        await store.loadBlame('c.md'); // hosts do not list b.md at c1 and c2
+        const steps = await walk('b.md', 'c1', 'c.md');
+        expect(steps.slice(0, 2)).toEqual(['c2 b.md', 'c3 c.md was b.md']);
+        expect(steps.at(-1)).toBe('now c.md');
+      });
+
+      it.each(everywhere)('goes by the blame of an old version, too (%s)', async (as) => {
+        const away = new FakePast([
+          [c5, { 'pkg/a.md': 'X\nY\n' }],
+          [c4, { 'a.md': 'X\nY\n' }], // what was there before has no lines today
+          [c3, { 'a.md': 'A\nB\nC\n' }],
+          [c2, { 'lib/a.md': 'A\nB\nC\n' }],
+          [c1, { 'lib/a.md': 'A\nB\n' }],
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(away, 'c5', as);
+        await store.openFile('pkg/a.md');
+        await store.loadBlame('pkg/a.md');
+        await store.openFile('a.md', 'c3', 'pkg/a.md');
+        await store.loadBlame('a.md', 'c3');
+        const there = ['c1 lib/a.md was a.md', 'c2 lib/a.md', 'c3 a.md was lib/a.md'];
+        const on = ['c4 a.md', 'c5 pkg/a.md was a.md', 'now pkg/a.md'];
+        expect(await walk('a.md', 'c0', 'pkg/a.md')).toEqual([...there, ...on]);
+      });
+
+      it.each(everywhere)('but rather by that of the current one (%s)', async (as) => {
+        const beside = new FakePast([
+          [commit('m', ['c3', 'c2']), { 'b.md': 'A\nB\nC\n', 'other.md': 'X\nY\n' }],
+          [commit('x', ['c1']), { 'b.md': 'A\nB\nD\n' }], // on a branch that was not merged
+          [commit('c3', ['c0']), { 'other.md': 'X\nY\n' }],
+          [commit('c2', ['c1']), { 'b.md': 'A\nB\nC\n' }],
+          [commit('c1', ['c0']), { 'a.md': 'A\nB\n' }],
+          [c0, { 'other.md': 'X\n' }],
+        ]);
+        await load(beside, 'm', as);
+        await store.openFile('b.md');
+        await store.loadBlame('b.md');
+        await store.openFile('b.md', 'x', 'b.md');
+        await store.loadBlame('b.md', 'x');
+        expect((await walk('a.md', 'c1', 'b.md'))[0]).toBe('c2 b.md was a.md');
+      });
+
+      it('and the open file goes on as itself', async () => {
+        const meanwhile = new FakePast([
+          [commit('m', ['c1', 'c3']), { 'a.md': 'X\nY\nC\nD\n' }],
+          [commit('c3', ['c2']), { 'b.md': 'A\nB\nD\n' }], // on a branch
+          [commit('c2', ['c0']), { 'b.md': 'A\nB\n' }],
+          [commit('c1', ['c0']), { 'a.md': 'X\nY\nC\n' }], // on main
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(meanwhile, 'm', 'local');
+        await store.openFile('b.md', 'c3', 'a.md');
+        await store.loadBlame('b.md', 'c3');
+        const steps = await walk('a.md', 'c0', 'a.md');
+        expect(steps.filter((step) => !step.endsWith(' a.md'))).toEqual([]);
+      });
+
+      it('goes by the list first, which also has what blame has passed over', async () => {
+        const parallel = new FakePast([
+          [commit('m', ['c2', 'c1']), 'A\nB\nC\n'],
+          [commit('c2', ['c0']), 'A\nB\n'],
+          [commit('c1', ['c0']), 'A\nC\n'],
+          [c0, 'A\n'],
+        ]);
+        await load(parallel, 'm', 'host');
+        await store.openFile('README.md');
+        await store.loadBlame('README.md');
+        const way = ['c1 README.md', 'c2 README.md', 'm README.md', 'now README.md'];
+        expect(await walk('README.md', 'c0', 'README.md')).toEqual(way);
+
+        // And not without it, if it cannot be loaded now.
+        await load(twice, 'c5', 'host');
+        await store.openFile('c.md');
+        await store.loadBlame('c.md');
+        const fails = () => Promise.reject(new RepoProviderError('Not now', 'rate-limited'));
+        provider.listCommitsResult = fails;
+        const newer = store.newerCommit('b.md', 'c2', () => true);
+        await expect(newer).rejects.toMatchObject({ kind: 'rate-limited' });
       });
 
       it.each(everywhere)('ends where the file was deleted (%s)', async (as) => {

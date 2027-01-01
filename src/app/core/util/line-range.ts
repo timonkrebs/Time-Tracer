@@ -9,7 +9,7 @@
  * keep being followed.
  */
 
-import { DiffHunk, DiffOp } from './diff';
+import { DiffHunk, DiffOp, diffLines } from './diff';
 
 /** 1-based inclusive line range. */
 export interface LineRange {
@@ -188,6 +188,28 @@ export function movedLinePairs(ops: readonly DiffOp[]): ReadonlyMap<number, numb
     });
   }
   return pairs;
+}
+
+/**
+ * For each 0-based line of `newer` that `older` already has — unchanged, or
+ * moved as a whole — its 0-based position in `older`. Lines missing from the
+ * map were added by the step from `older` to `newer`.
+ */
+export function lineOrigins(
+  older: readonly string[],
+  newer: readonly string[],
+): Map<number, number> {
+  const ops = diffLines(older, newer);
+  const moved = movedLinePairs(ops);
+  const origins = new Map<number, number>();
+  for (const op of ops) {
+    if (op.kind === 'equal') origins.set(op.newLine - 1, op.oldLine - 1);
+    else if (op.kind === 'add') {
+      const oldLine = moved.get(op.newLine);
+      if (oldLine !== undefined) origins.set(op.newLine - 1, oldLine - 1);
+    }
+  }
+  return origins;
 }
 
 /** The runs of added lines, each with the number of its first line. */

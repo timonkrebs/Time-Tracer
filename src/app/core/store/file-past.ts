@@ -8,7 +8,9 @@ import {
   TreeEntry,
   isFull,
 } from '../models';
+import { splitLines } from '../util/diff';
 import { isRemoval, renamedFrom } from '../util/history-dataset';
+import { lineOrigins } from '../util/line-range';
 import { shortSha } from '../util/relative-time';
 import { findRenames, stemOf } from '../util/renames';
 import { HistoryLoader, PathHistory } from './history-loader';
@@ -128,6 +130,21 @@ export class FilePast {
     // Like git: whoever has the very same content is where all of it comes from.
     const same = found.find((earlier) => 'text' in earlier && earlier.text === text);
     yield* same ? [same] : found;
+  }
+
+  /**
+   * Whether at least half of the new file that `sha` has at `path` was at `from` before. That
+   * can be a small part of it, unlike in a file that counts as renamed.
+   */
+  async isPart(path: string, sha: string, from: string): Promise<boolean> {
+    const [parent] = (await this.source.commit(sha)).parentShas;
+    const [before, after] = await Promise.all([
+      this.source.file(from, parent),
+      this.source.file(path, sha),
+    ]);
+    if (before?.kind !== 'text' || after?.kind !== 'text') return false;
+    const lines = splitLines(after.text);
+    return lineOrigins(splitLines(before.text), lines).size * 2 >= lines.length;
   }
 
   /** What `commit` found at its `parent` for the file it has at `path`. */
