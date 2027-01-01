@@ -201,6 +201,9 @@ import { CopyButton } from './copy-button';
                   >{{ hit.path }}</span
                 >
               }
+              @if (hit.isOrigin) {
+                <span class="block text-[11px] text-zinc-500">Introduced these lines.</span>
+              }
             </button>
           }
           @if (t.status === 'computing') {
@@ -220,9 +223,6 @@ import { CopyButton } from './copy-button';
               </button>
             } @else {
               <div class="border-t border-zinc-800/50 px-3 py-2">
-                <p class="text-[11px] leading-4 text-zinc-600">
-                  The oldest commit above introduced these lines.
-                </p>
                 @if (t.origin) {
                   @if (origins(); as o) {
                     @switch (o.status) {

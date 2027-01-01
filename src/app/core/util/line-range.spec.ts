@@ -78,9 +78,9 @@ describe('regionTouchesRange', () => {
     expect(regionTouchesRange({ oldStart: 9, oldCount: 1, newStart: 9, newCount: 0 }, range)).toBe(
       false,
     );
-    // Gap between 4 and 5 — at the range start.
+    // Gap between 4 and 5 — above the first range line.
     expect(regionTouchesRange({ oldStart: 5, oldCount: 1, newStart: 5, newCount: 0 }, range)).toBe(
-      true,
+      false,
     );
   });
 });

@@ -21,7 +21,7 @@ describe('FileHistory', () => {
     path: 'a.md',
     anchorSha: commit.sha,
     range,
-    hits: [{ commit, range, path: 'a.md' }],
+    hits: [{ commit, range, path: 'a.md', isOrigin: true }],
     scanned: 1,
     truncated: false,
     origin: { sha: commit.sha, path: 'a.md', range },
@@ -64,6 +64,18 @@ describe('FileHistory', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent).toContain('limit reached');
     expect(fixture.nativeElement.textContent).toContain('Ada');
+  });
+
+  it('says with which commit the lines begin, which need not be the last one', async () => {
+    const cem = { ...commit, sha: 'c'.repeat(40), authorName: 'Cem' };
+    const hits = [trace.hits[0], { ...trace.hits[0], commit: cem, isOrigin: false }];
+    fixture.componentRef.setInput('trace', { ...trace, hits });
+    await fixture.whenStable();
+
+    const entries = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')]
+      .map((button) => button.textContent!)
+      .filter((text) => /Ada|Cem/.test(text));
+    expect(entries.map((text) => text.includes('Introduced these lines'))).toEqual([true, false]);
   });
 
   it.each([

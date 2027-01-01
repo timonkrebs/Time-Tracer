@@ -2407,7 +2407,7 @@ describe('ViewerPage (integration)', () => {
       expect(text).toContain('Tracing lines 2–3');
       expect(text).toContain('docs: update readme');
       expect(text).not.toContain('docs: initial readme');
-      expect(text).toContain('The oldest commit above introduced these lines.');
+      expect(text).toContain('Introduced these lines.');
     });
 
     harness
@@ -2425,7 +2425,7 @@ describe('ViewerPage (integration)', () => {
     await harness.navigateByUrl(`/r/acme/rocket?path=README.md&at=${NEW_SHA}&view=diff`);
     await vi.waitFor(async () => expect(await textOnScreen()).toContain('@@ -1,1 +1,3 @@'));
     clickButton('Trace');
-    const traced = 'The oldest commit above introduced these lines.';
+    const traced = 'Introduced these lines.';
     await vi.waitFor(async () => expect(await textOnScreen()).toContain(traced));
 
     const url = router.url;
@@ -2578,7 +2578,7 @@ describe('ViewerPage (integration)', () => {
 
     clickButton('Trace');
     await vi.waitFor(async () => {
-      expect(await textOnScreen()).toContain('The oldest commit above introduced these lines.');
+      expect(await textOnScreen()).toContain('Introduced these lines.');
     });
 
     clickButton('Where did these lines come from?');
@@ -2612,7 +2612,7 @@ describe('ViewerPage (integration)', () => {
 
     clickButton('Trace');
     await vi.waitFor(async () => {
-      expect(await textOnScreen()).toContain('The oldest commit above introduced these lines.');
+      expect(await textOnScreen()).toContain('Introduced these lines.');
     });
 
     clickButton('Where did these lines come from?');

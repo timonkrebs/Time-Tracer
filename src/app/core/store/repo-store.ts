@@ -342,16 +342,16 @@ export interface LineTraceState {
   readonly anchorSha: string;
   /** 1-based inclusive line range at the anchor version. */
   readonly range: LineRange;
-  /** Commits that changed lines inside the tracked range, newest first. */
+  /** Commits that changed lines inside the tracked range, as {@link TraceWalk.hits} has them. */
   readonly hits: readonly LineTraceHit[];
   /** History steps examined so far — progress feedback while computing. */
   readonly scanned: number;
   /** True when the walk has paused: on a host, every version it reads is a request. */
   readonly truncated: boolean;
   /**
-   * Where the walk ended: the commit that introduced the tracked lines, and in
-   * that version the path of the file and the range. Null while computing, after an
-   * error and while the trail is truncated.
+   * Where the walk ended: the commit that introduced the tracked lines, or most of
+   * them, and in that version the path of the file and the range. Null while
+   * computing, after an error and while the trail is truncated.
    */
   readonly origin: LineTraceOrigin | null;
   readonly message?: string;

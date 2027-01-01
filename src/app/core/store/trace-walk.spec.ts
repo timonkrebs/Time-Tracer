@@ -53,6 +53,9 @@ describe('TraceWalk', () => {
   const found = ({ hits }: TraceWalk): string[] =>
     hits.map(({ commit, path, range: { start, end } }) => `${commit.sha} ${path}:${start}-${end}`);
 
+  const beginnings = ({ hits }: TraceWalk): string[] =>
+    hits.filter(({ isOrigin }) => isOrigin).map(({ commit }) => commit.sha);
+
   beforeEach(() => {
     examined = [];
     refused = null;
@@ -118,9 +121,23 @@ describe('TraceWalk', () => {
       b: [1, PATH, '1\ntwo!\n', 'base'],
       base: [5, PATH, '1\n2\n'],
     };
-    await finish(start('m', range(1, 2)));
+    const walk = await finish(start('m', range(1, 2)));
 
     expect(examined).toEqual(['m', 'a', 'base', 'b']);
+    expect(beginnings(walk)).toEqual(['base']); // although it is not the last one listed
+  });
+
+  it('marks all commits with which some of the lines begin, and looks for most of them', async () => {
+    versions = {
+      m: [5, PATH, 'carrots\nleeks\napples\n', 'a', 'b'],
+      a: [4, PATH, 'carrots\nleeks\n'],
+      b: [3, PATH, 'apples\n'],
+    };
+    const walk = await finish(start('m', range(1, 3)));
+
+    expect(found(walk)).toEqual(['m a.md:1-3', 'a a.md:1-2', 'b a.md:1-1']);
+    expect(beginnings(walk)).toEqual(['a', 'b']);
+    expect(walk.origin).toEqual({ sha: 'a', path: PATH, range: range(1, 2) });
   });
 
   it('notes the name before where a commit has changed both', async () => {
@@ -134,8 +151,14 @@ describe('TraceWalk', () => {
     const walk = await finish(start('c4', range(3)));
 
     expect(walk.hits).toEqual([
-      { commit: makerOf('c2'), path: 'mid.md', range: range(3), previousPath: 'old.md' },
-      { commit: makerOf('c1'), path: 'old.md', range: range(3), previousPath: undefined },
+      {
+        ...{ commit: makerOf('c2'), path: 'mid.md', range: range(3) },
+        ...{ previousPath: 'old.md', isOrigin: false },
+      },
+      {
+        ...{ commit: makerOf('c1'), path: 'old.md', range: range(3) },
+        ...{ previousPath: undefined, isOrigin: true },
+      },
     ]);
   });
 

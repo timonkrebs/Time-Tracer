@@ -22,6 +22,8 @@ export interface LineTraceHit {
   readonly range: LineRange;
   /** What the file was called before, if that commit has renamed it as well. */
   readonly previousPath?: string;
+  /** Whether the lines begin there: no version before has any of them. */
+  readonly isOrigin: boolean;
 }
 
 /** Where the lines of a trace begin. */
@@ -43,9 +45,9 @@ interface TracedVersion {
  * has them unchanged, if there is one, else to all those that have some of them.
  */
 export class TraceWalk {
-  /** The commits that have changed the lines, newest first. */
+  /** The commits that have changed the lines, in the order in which it has come to them. */
   hits: readonly LineTraceHit[] = [];
-  /** Where the lines begin; with several beginnings, the last one it has come to. */
+  /** Where the lines begin; with several beginnings, the one with most of them. */
   origin: LineTraceOrigin | null = null;
   /** How many versions it has examined, and how many it has read for that. */
   scanned = 0;
@@ -118,10 +120,13 @@ export class TraceWalk {
     this.examined.set(way.key, range);
     this.scanned++;
     this.read += read;
-    if (sides.length === 0) this.origin = { sha: commit.sha, path, range };
+    const isOrigin = sides.length === 0;
+    if (isOrigin && lengthOf(range) >= lengthOf(this.origin?.range)) {
+      this.origin = { sha: commit.sha, path, range };
+    }
     if (isHit) {
       const others = this.hits.filter((hit) => hit.commit.sha !== commit.sha || hit.path !== path);
-      this.hits = [...others, { commit, path, range, previousPath }];
+      this.hits = [...others, { commit, path, range, previousPath, isOrigin }];
     }
     return null;
   }
@@ -130,6 +135,10 @@ export class TraceWalk {
 /** From the first line of both to the last. */
 function union(a: LineRange, b: LineRange): LineRange {
   return { start: Math.min(a.start, b.start), end: Math.max(a.end, b.end) };
+}
+
+function lengthOf(range: LineRange | undefined): number {
+  return range ? range.end - range.start + 1 : 0;
 }
 
 function isSame(a: LineRange, b: LineRange): boolean {

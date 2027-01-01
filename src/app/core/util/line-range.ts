@@ -91,16 +91,12 @@ export function changeRegions(ops: readonly DiffOp[]): ChangeRegion[] {
 }
 
 /**
- * Whether a change region touches `range` on the new side. A pure removal
- * (no new-side lines) touches when its gap lies at or inside the range,
- * i.e. between `start - 1` and `end`.
+ * Whether a change region touches `range` on the new side, like for `git log -L`. A pure
+ * removal (no new-side lines) does when its gap lies between two lines of the range:
+ * what was removed right above or below has not changed any of them.
  */
 export function regionTouchesRange(region: ChangeRegion, range: LineRange): boolean {
-  if (region.newCount === 0) {
-    return region.newStart >= range.start && region.newStart <= range.end;
-  }
-  const last = region.newStart + region.newCount - 1;
-  return region.newStart <= range.end && last >= range.start;
+  return region.newStart <= range.end && region.newStart + region.newCount > range.start;
 }
 
 /**

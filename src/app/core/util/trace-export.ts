@@ -8,10 +8,12 @@ import { shortDate, shortSha } from './relative-time';
  */
 export interface TraceForExport {
   readonly path: string;
+  /** The version in which the lines are at `range`. */
+  readonly anchorSha: string;
   readonly range: { readonly start: number; readonly end: number };
   /** Where the lines begin; null as long as nobody has searched that far. */
   readonly origin: object | null;
-  /** At least one, newest first. */
+  /** At least one. */
   readonly hits: readonly {
     /** The path of the file in that commit. */
     readonly path: string;
@@ -22,7 +24,7 @@ export interface TraceForExport {
 /** Renders a line trace as a shareable Markdown summary. */
 export function traceToMarkdown(trace: TraceForExport): string {
   const range = formatRangeLabel(trace.range);
-  const header = `### Trace of \`${trace.path}\` ${range}`;
+  const header = `### Trace of \`${trace.path}\` ${range} at \`${shortSha(trace.anchorSha)}\``;
   const count = trace.hits.length;
   const intro = `${count} commit${count === 1 ? '' : 's'} changed these lines${
     trace.origin ? '' : ' (older ones were not searched)'
