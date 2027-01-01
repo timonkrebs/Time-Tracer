@@ -16,6 +16,7 @@ const owner = {
     htmlUrl: '',
     parentShas: [],
   },
+  path: 'old.ts',
   line: 7,
 };
 
@@ -86,8 +87,8 @@ describe('FileView blame virtualization', () => {
     expect(notice().textContent).toContain('come from commits further back');
     notice().querySelector('button')!.click(); // "Look further back"
     for (const cell of fixture.nativeElement.querySelectorAll('.blame-tooltip')) cell.click();
-    const commit = { sha: owner.commit.sha, line: 7 };
-    expect(clicks).toEqual([['older', 'big.ts'], ['older', 'big.ts'], commit]);
+    const origin = { sha: owner.commit.sha, path: 'old.ts', line: 7 };
+    expect(clicks).toEqual([['older', 'big.ts'], ['older', 'big.ts'], origin]);
 
     // It stays while blame goes on, and so does the focus, but another click is in vain.
     const button = notice().querySelector('button')!;

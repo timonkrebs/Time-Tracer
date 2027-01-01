@@ -32,6 +32,12 @@ const MERGE_STATE: BranchGraphState = {
   hasMore: false,
 };
 
+/** The same as Azure DevOps lists it: without a word about the parents. */
+const UNLINKED_STATE: BranchGraphState = {
+  ...MERGE_STATE,
+  commits: MERGE_STATE.commits.map((entry) => ({ ...entry, parentShas: null })),
+};
+
 /** head ← p1..p5 ← root — the five middle commits collapse into a pill. */
 const LINEAR_STATE: BranchGraphState = {
   status: 'ready',
@@ -312,7 +318,7 @@ describe('BranchExplorer', () => {
   });
 
   it('offers to connect commits when the listing omitted parents', async () => {
-    await setState({ ...MERGE_STATE, parentsMissing: true });
+    await setState(UNLINKED_STATE);
 
     expect(root().textContent).toContain('unlinked commits');
     buttonByText('Connect commits')!.click();
@@ -377,8 +383,11 @@ describe('BranchExplorer', () => {
     });
   });
 
-  it('flags files opened from a merge commit, so the viewer can re-anchor', async () => {
-    await setState(MERGE_STATE);
+  it.each([
+    ['a merge commit', MERGE_STATE],
+    ['a commit that may be one', UNLINKED_STATE],
+  ])('flags files opened from %s, so the viewer can re-anchor', async (_, state) => {
+    await setState(state);
 
     const m = dots().find((g) => g.getAttribute('aria-label')?.startsWith('m ·'))!;
     (m as unknown as HTMLElement).dispatchEvent(new MouseEvent('click'));
@@ -395,13 +404,11 @@ describe('BranchExplorer', () => {
     (Array.from(root().querySelectorAll('li button')) as HTMLButtonElement[])
       .find((b) => b.textContent?.includes('a.ts'))!
       .click();
-    // Merge shas never appear in a file's own history (git log -- path
-    // simplifies merges away) — the viewer re-anchors on this flag.
     expect(opened[0]).toEqual({ path: 'a.ts', sha: 'm', merge: true });
   });
 
   it('withholds comparison while commit parents are unresolved', async () => {
-    await setState({ ...MERGE_STATE, parentsMissing: true });
+    await setState(UNLINKED_STATE);
 
     const c2 = dots().find((g) => g.getAttribute('aria-label')?.startsWith('c2 ·'))!;
     (c2 as unknown as HTMLElement).dispatchEvent(new MouseEvent('click'));

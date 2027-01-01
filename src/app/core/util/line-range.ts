@@ -9,7 +9,7 @@
  * keep being followed.
  */
 
-import { DiffHunk, DiffOp } from './diff';
+import { DiffHunk, DiffOp, diffLines } from './diff';
 
 /** 1-based inclusive line range. */
 export interface LineRange {
@@ -91,16 +91,12 @@ export function changeRegions(ops: readonly DiffOp[]): ChangeRegion[] {
 }
 
 /**
- * Whether a change region touches `range` on the new side. A pure removal
- * (no new-side lines) touches when its gap lies at or inside the range,
- * i.e. between `start - 1` and `end`.
+ * Whether a change region touches `range` on the new side, like for `git log -L`. A pure
+ * removal (no new-side lines) does when its gap lies between two lines of the range:
+ * what was removed right above or below has not changed any of them.
  */
 export function regionTouchesRange(region: ChangeRegion, range: LineRange): boolean {
-  if (region.newCount === 0) {
-    return region.newStart >= range.start && region.newStart <= range.end;
-  }
-  const last = region.newStart + region.newCount - 1;
-  return region.newStart <= range.end && last >= range.start;
+  return region.newStart <= range.end && region.newStart + region.newCount > range.start;
 }
 
 /**
@@ -159,71 +155,72 @@ export function followRange(ops: readonly DiffOp[], range: LineRange): LineRange
  * same-file moves. Coordinates are 1-based, matching {@link DiffOp}.
  */
 export function movedLinePairs(ops: readonly DiffOp[]): ReadonlyMap<number, number> {
-  const removes = lineRuns(ops, 'remove');
-  const adds = lineRuns(ops, 'add');
-  if (removes.length === 0 || adds.length === 0) return new Map();
+  // The removed lines by number, without those that have moved, and the numbers of each text.
+  const removed: (string | undefined)[] = [];
+  const places = new Map<string, number[]>();
+  for (const op of ops) {
+    if (op.kind !== 'remove') continue;
+    removed[op.oldLine] = op.text;
+    const lines = places.get(op.text);
+    if (lines) lines.push(op.oldLine);
+    else places.set(op.text, [op.oldLine]);
+  }
 
-  const usedOldLines = new Set<number>();
   const pairs = new Map<number, number>();
-  for (const add of adds) {
-    const match = findRemovedRun(add, removes, usedOldLines);
-    if (!match) continue;
-    for (let i = 0; i < add.texts.length; i++) {
-      const oldLine = match.run.lines[match.offset + i];
-      pairs.set(add.lines[i], oldLine);
-      usedOldLines.add(oldLine);
-    }
+  for (const { newLine, texts } of addedRuns(ops)) {
+    // Blank lines and brackets are everywhere: they do not tell where they have come from.
+    if (!texts.some((text) => /[\p{L}\p{N}]/u.test(text))) continue;
+    // To start from the rarest line leaves few places to look at. Blank lines are at many.
+    const found = texts.map((text) => places.get(text) ?? []);
+    const rarest = found.reduce(
+      (best, { length }, i) => (length < found[best].length ? i : best),
+      0,
+    );
+    const place = found[rarest].find((line) =>
+      texts.every((text, i) => removed[line - rarest + i] === text),
+    );
+    if (place === undefined) continue;
+    found[rarest].splice(found[rarest].indexOf(place), 1); // Or every later search passes it, too.
+    texts.forEach((_, i) => {
+      const oldLine = place - rarest + i;
+      removed[oldLine] = undefined;
+      pairs.set(newLine + i, oldLine);
+    });
   }
   return pairs;
 }
 
-interface LineRun {
-  readonly lines: readonly number[];
-  readonly texts: readonly string[];
-}
-
-function lineRuns(ops: readonly DiffOp[], kind: 'add' | 'remove'): LineRun[] {
-  const runs: LineRun[] = [];
-  let lines: number[] = [];
-  let texts: string[] = [];
-  const flush = (): void => {
-    if (lines.length === 0) return;
-    runs.push({ lines, texts });
-    lines = [];
-    texts = [];
-  };
-
+/**
+ * For each 0-based line of `newer` that `older` already has — unchanged, or
+ * moved as a whole — its 0-based position in `older`. Lines missing from the
+ * map were added by the step from `older` to `newer`.
+ */
+export function lineOrigins(
+  older: readonly string[],
+  newer: readonly string[],
+): Map<number, number> {
+  const ops = diffLines(older, newer);
+  const moved = movedLinePairs(ops);
+  const origins = new Map<number, number>();
   for (const op of ops) {
-    if (op.kind !== kind) {
-      flush();
-      continue;
+    if (op.kind === 'equal') origins.set(op.newLine - 1, op.oldLine - 1);
+    else if (op.kind === 'add') {
+      const oldLine = moved.get(op.newLine);
+      if (oldLine !== undefined) origins.set(op.newLine - 1, oldLine - 1);
     }
-    if (op.kind === 'add') lines.push(op.newLine);
-    else lines.push(op.oldLine);
-    texts.push(op.text);
   }
-  flush();
-  return runs;
+  return origins;
 }
 
-function findRemovedRun(
-  add: LineRun,
-  removes: readonly LineRun[],
-  usedOldLines: ReadonlySet<number>,
-): { run: LineRun; offset: number } | null {
-  for (const run of removes) {
-    for (let offset = 0; offset <= run.texts.length - add.texts.length; offset++) {
-      let ok = true;
-      for (let i = 0; i < add.texts.length; i++) {
-        if (add.texts[i] !== run.texts[offset + i] || usedOldLines.has(run.lines[offset + i])) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) return { run, offset };
-    }
-  }
-  return null;
+/** The runs of added lines, each with the number of its first line. */
+function addedRuns(ops: readonly DiffOp[]): { newLine: number; texts: string[] }[] {
+  const runs: { newLine: number; texts: string[] }[] = [];
+  ops.forEach((op, i) => {
+    if (op.kind !== 'add') return;
+    if (i > 0 && ops[i - 1].kind === 'add') runs[runs.length - 1].texts.push(op.text);
+    else runs.push({ newLine: op.newLine, texts: [op.text] });
+  });
+  return runs;
 }
 
 /**

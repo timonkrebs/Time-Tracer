@@ -13,7 +13,7 @@ import {
 import { BlameState, DiffState } from '../../core/store/repo-store';
 import { ChangeRun, LineRange, formatRangeLabel, hunkChangeRuns } from '../../core/util/line-range';
 import { shortSha } from '../../core/util/relative-time';
-import { AnnotationCell, buildAnnotationCells } from './blame-annotation';
+import { AnnotationCell, LineOrigin, buildAnnotationCells } from './blame-annotation';
 import { NoticeBar } from './notice-bar';
 
 /** Line height of diff rows (`leading-6`), used for scroll/highlight maths. */
@@ -133,7 +133,7 @@ function traceFields(run: ChangeRun | undefined): {
           }
         }
         <span class="flex-1"></span>
-        @if (!comparingPath() && selectedRange(); as range) {
+        @if (selectedRange(); as range) {
           <span class="shrink-0 text-[11px] text-indigo-300/80">
             {{ rangeLabel(range) }}
           </span>
@@ -249,7 +249,11 @@ function traceFields(run: ChangeRun | undefined): {
       } @else if (rows().length === 0) {
         <div class="flex flex-1 items-center justify-center px-6 text-center">
           <p class="text-sm text-zinc-500">
-            No line changes in this commit — likely a metadata-only change.
+            @if (s.basePath && s.headPath && s.basePath !== s.headPath) {
+              {{ s.headPath }} has the same lines as {{ s.basePath }} had before this commit.
+            } @else {
+              No line changes in this commit — likely a metadata-only change.
+            }
           </p>
         </div>
       } @else if (splitMode()) {
@@ -415,7 +419,7 @@ function traceFields(run: ChangeRun | undefined): {
                         </button>
                       </span>
                       <span class="w-12 shrink-0 text-center select-none">
-                        @if (!comparingPath() && row.traceRange; as range) {
+                        @if (row.traceRange; as range) {
                           <button
                             type="button"
                             class="rounded border border-sky-300/30 px-1.5 text-[11px] leading-4 text-sky-200/90 transition hover:bg-sky-300/10"
@@ -431,7 +435,7 @@ function traceFields(run: ChangeRun | undefined): {
                         [class]="row.right.changed ? 'text-emerald-200' : 'text-zinc-300'"
                         >{{ cell.text }}</span
                       >
-                    } @else if (!comparingPath() && row.traceDeletionRange; as range) {
+                    } @else if (row.traceDeletionRange; as range) {
                       <!--
                         Pure-removal run: it has no After line. Surface its Trace here
                         on the After side, aligned in the trace slot, instead of on the
@@ -518,26 +522,24 @@ function traceFields(run: ChangeRun | undefined): {
                     >{{ row.marker }}</span
                   >
                   <span class="w-12 shrink-0 text-center select-none">
-                    @if (!comparingPath()) {
-                      @if (row.traceRange; as range) {
-                        <button
-                          type="button"
-                          class="rounded border border-sky-300/30 px-1.5 text-[11px] leading-4 text-sky-200/90 transition hover:bg-sky-300/10"
-                          title="Trace this changed block"
-                          (click)="trace.emit(range)"
-                        >
-                          Trace
-                        </button>
-                      } @else if (row.traceDeletionRange; as range) {
-                        <button
-                          type="button"
-                          class="rounded border border-sky-300/30 px-1.5 text-[11px] leading-4 text-sky-200/90 transition hover:bg-sky-300/10"
-                          title="Trace this deleted block back through history"
-                          (click)="traceDeletion.emit(range)"
-                        >
-                          Trace
-                        </button>
-                      }
+                    @if (row.traceRange; as range) {
+                      <button
+                        type="button"
+                        class="rounded border border-sky-300/30 px-1.5 text-[11px] leading-4 text-sky-200/90 transition hover:bg-sky-300/10"
+                        title="Trace this changed block"
+                        (click)="trace.emit(range)"
+                      >
+                        Trace
+                      </button>
+                    } @else if (row.traceDeletionRange; as range) {
+                      <button
+                        type="button"
+                        class="rounded border border-sky-300/30 px-1.5 text-[11px] leading-4 text-sky-200/90 transition hover:bg-sky-300/10"
+                        title="Trace this deleted block back through history"
+                        (click)="traceDeletion.emit(range)"
+                      >
+                        Trace
+                      </button>
                     }
                   </span>
                   <span
@@ -583,8 +585,8 @@ export class DiffView {
   /** "Trace" on a deleted block: the old-side range of the removed lines. */
   readonly traceDeletion = output<LineRange>();
   readonly blameToggle = output<void>();
-  /** A clicked annotation: the commit plus the line's position at it. */
-  readonly blameSelect = output<{ sha: string; line: number }>();
+  /** A clicked annotation: the commit, and the path and the place that the line had there. */
+  readonly blameSelect = output<LineOrigin>();
   /** A clicked mark of a line from further back: the path whose blame is to go on. */
   readonly blameOlder = output<string>();
   /** Clears a predecessor comparison, back to the commit's own changes. */
@@ -620,11 +622,7 @@ export class DiffView {
 
   protected readonly canStepBefore = computed(() => {
     const s = this.state();
-    // "◂ Before" and the per-hunk/selection "Trace" all step through the
-    // *selected file's* own timeline. A comparison against another file (the
-    // rename/origin "Diff") has an unrelated before side, so those actions
-    // would target the wrong file at the wrong lines — hide them there.
-    return s?.status === 'ready' && s.basePath !== null && !this.comparingPath();
+    return s?.status === 'ready' && s.basePath !== null;
   });
 
   /** Predecessor path when the diff compares against one, else null. */
@@ -641,8 +639,8 @@ export class DiffView {
   });
 
   /** Opens the commit that a line comes from, or has blame look for it further back. */
-  protected openCell({ sha, lineAtCommit }: AnnotationCell, path: string): void {
-    if (sha) this.blameSelect.emit({ sha, line: lineAtCommit });
+  protected openCell({ origin }: AnnotationCell, path: string): void {
+    if (origin) this.blameSelect.emit(origin);
     else this.blameOlder.emit(path);
   }
 
@@ -788,9 +786,6 @@ export class DiffView {
   protected selectLine(line: number, event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
-    // Selecting lines only feeds "Trace selection", which is disabled while
-    // comparing against another file — so don't strand a highlight here.
-    if (this.comparingPath()) return;
     const key = this.diffKey();
     if (!key) return;
     const current = this.selection();

@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -286,13 +287,16 @@ export class BitbucketCloudProvider implements GitProvider {
 
   private async fetchSource(slug: RepoSlug, path: string, commit: string): Promise<RepoFile> {
     const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+    const notFound = `"${path}" does not exist at ${commit.slice(0, 7)} — it may have been added later or deleted by this commit.`;
     const response = await this.fetchChecked(
       slug,
       `${repoApi(slug)}/src/${encodeURIComponent(commit)}/${encodedPath}`,
-      {
-        notFound: `"${path}" does not exist at ${commit.slice(0, 7)} — it may have been added later or deleted by this commit.`,
-      },
+      { notFound },
     );
+    // Of a folder it is the list of what is in there. For a file, Bitbucket never names an encoding.
+    if (response.headers.get('content-type')?.startsWith('application/json;')) {
+      throw new RepoProviderError(notFound, 'not-found');
+    }
     const declared = Number(response.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > MAX_FILE_SIZE_BYTES) {
       return { kind: 'too-large', path, sha: commit, size: declared };
@@ -314,13 +318,18 @@ export class BitbucketCloudProvider implements GitProvider {
     const perPage = options.perPage ?? 30;
     const ref = options.ref ? await this.resolveSlashRef(slug, options.ref) : '';
 
-    // File history needs the dedicated endpoint; otherwise list the ref's commits.
-    if (options.path) {
-      return this.listFileHistory(slug, ref, options.path, perPage, options.page ?? 1);
-    }
-
     const params = new URLSearchParams({ pagelen: String(perPage) });
     if (options.page) params.set('page', String(options.page));
+    if (options.path) {
+      try {
+        return await this.listFileHistory(slug, ref, options.path, perPage, options.page ?? 1);
+      } catch (error) {
+        if ((error as RepoProviderError).kind !== 'not-found') throw error;
+        // There is no such history of a file that is gone from the ref, only the general one.
+        params.set('path', options.path);
+      }
+    }
+
     const data = await this.getJson<BbPaged<BbCommit>>(
       slug,
       `${repoApi(slug)}/commits/${encodeURIComponent(ref)}?${params}`,
@@ -390,7 +399,7 @@ export class BitbucketCloudProvider implements GitProvider {
     });
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     const data = await this.getJson<BbCommit>(
       slug,
       `${repoApi(slug)}/commit/${encodeURIComponent(sha)}`,
@@ -401,9 +410,11 @@ export class BitbucketCloudProvider implements GitProvider {
     return mapCommit(data, slug);
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
     const files: CommitFileChange[] = [];
-    let url = `${repoApi(slug)}/diffstat/${encodeURIComponent(sha)}?pagelen=100`;
+    // The other way round than in git: the changes that the first one has.
+    const spec = [sha, ...(parent ? [parent] : [])].map(encodeURIComponent).join('..');
+    let url = `${repoApi(slug)}/diffstat/${spec}?pagelen=5000`;
     for (let page = 1; ; page++) {
       const data = await this.getJson<BbPaged<BbDiffStat>>(slug, url, {
         notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.`,
@@ -502,7 +513,7 @@ function repoApi(slug: RepoSlug): string {
   return `${API_BASE}/repositories/${encodeURIComponent(slug.owner)}/${encodeURIComponent(slug.repo)}`;
 }
 
-function mapCommit(item: BbCommit, slug: RepoSlug): CommitInfo {
+function mapCommit(item: BbCommit, slug: RepoSlug): FullCommit {
   const message = item.message ?? '';
   const { name, email } = parseAuthor(item);
   return {

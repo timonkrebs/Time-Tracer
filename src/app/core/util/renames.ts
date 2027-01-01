@@ -15,15 +15,18 @@ const EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
 
 /** An edited file still counts as renamed while it keeps this share of its content. */
 const MIN_SIMILARITY = 0.5;
-/** The same under an unchanged file name, which is checked first (git's figures). */
+/** The same for the only two files of a name, which are checked first (git's figures). */
 const MIN_SIMILARITY_SAME_NAME = 0.75;
 
 /** Files compared by content at most, so that a mass change stays quick. */
 const MAX_FILES = 100;
-const MAX_FILES_SAME_NAME = 1000;
+/** The same where there is not much to compare each of them with. */
+const MAX_FILES_FEW_PAIRS = 1000;
+/** The same for a single file that was added. */
+const MAX_FILES_ONE_ADDED = 2000;
 
 /** The lines of a text with how often each occurs, and its overall length. */
-interface LineBag {
+export interface LineBag {
   readonly lines: ReadonlyMap<string, number>;
   readonly size: number;
 }
@@ -32,12 +35,14 @@ interface LineBag {
  * Finds the added files that are removed files under a new path; maps the new
  * path to the old one. Each file is part of one rename at most. Identical
  * content decides first, then the most similar one. `read` supplies a content
- * as text, or null when it is not comparable (binary, too large).
+ * as text, or null when it is not comparable (binary, too large). What was read
+ * is put into `bags`, by oid, for whoever looks for more renames among the same files.
  */
 export async function findRenames(
   removed: readonly FileContent[],
   added: readonly FileContent[],
   read: (oid: string) => Promise<string | null>,
+  bags = new Map<string, LineBag | null>(),
 ): Promise<ReadonlyMap<string, string>> {
   const renames = new Map<string, string>();
   const moved = new Set<string>();
@@ -55,20 +60,21 @@ export async function findRenames(
       if (source) pair(source, target);
     }
   };
-  pairIdentical(({ path, oid }) => `${oid} ${fileName(path)}`);
+  pairIdentical((file) => `${file.oid} ${nameOf(file)}`);
   // Two empty files have nothing in common but being empty.
   pairIdentical(({ oid }) => (oid === EMPTY_BLOB ? null : oid));
 
-  const bags = new Map<string, LineBag | null>();
   const pairSimilar = async (
     key: (file: FileContent) => string,
     minimum: number,
     maxFiles: number,
+    { onlyPairs = false } = {},
   ): Promise<void> => {
     const waiting = groupBy(sources(), (file) => (file.oid === EMPTY_BLOB ? null : key(file)));
     const groups = [...groupBy(targets(), key)].flatMap(([name, arrivals]) => {
       const departures = waiting.get(name);
-      return departures ? [{ departures, arrivals }] : [];
+      if (!departures || (onlyPairs && departures.length + arrivals.length > 2)) return [];
+      return [{ departures, arrivals }];
     });
     // Checked before any two are paired up: that takes the square of their number.
     const files = groups.flatMap(({ departures, arrivals }) => [...departures, ...arrivals]);
@@ -85,18 +91,31 @@ export async function findRenames(
             source,
             target,
             score: similarity(bags.get(source.oid), bags.get(target.oid)),
+            nameScore: nameOf(source) === nameOf(target) ? 1 : 0,
           })),
         ),
       )
       .filter(({ score }) => score >= minimum)
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) => b.score - a.score || b.nameScore - a.nameScore)
       .forEach(({ source, target }) => {
         if (!moved.has(source.path) && !renames.has(target.path)) pair(source, target);
       });
   };
-  await pairSimilar(({ path }) => fileName(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_SAME_NAME);
-  await pairSimilar(() => '', MIN_SIMILARITY, MAX_FILES);
+  await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS, { onlyPairs: true });
+  await pairSimilar(() => '', MIN_SIMILARITY, added.length > 1 ? MAX_FILES : MAX_FILES_ONE_ADDED);
+  // Where that was too much, the files of a name are at least compared with each other.
+  await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
+  await pairSimilar(({ path }) => stemOf(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
   return renames;
+}
+
+/**
+ * The name of a file without folders and ending, and without a difference between A and a.
+ * That is what stays when, say, all of the .js in a project become .ts.
+ */
+export function stemOf(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  return name.replace(/(.)\.[^.]*$/, '$1');
 }
 
 /**
@@ -141,6 +160,7 @@ function groupBy(
   return groups;
 }
 
-function fileName(path: string): string {
+/** The name of a file without its folders. */
+function nameOf({ path }: FileContent): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }

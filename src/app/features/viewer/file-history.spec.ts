@@ -21,11 +21,10 @@ describe('FileHistory', () => {
     path: 'a.md',
     anchorSha: commit.sha,
     range,
-    commits: [commit],
-    hits: [{ commit, range, path: 'a.md' }],
+    hits: [{ commit, range, path: 'a.md', isOrigin: true }],
     scanned: 1,
     truncated: false,
-    origin: { sha: commit.sha, range },
+    origin: { sha: commit.sha, path: 'a.md', range },
   };
   let fixture: ComponentFixture<FileHistory>;
 
@@ -65,6 +64,49 @@ describe('FileHistory', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent).toContain('limit reached');
     expect(fixture.nativeElement.textContent).toContain('Ada');
+  });
+
+  it('says with which commit the lines begin, which need not be the last one', async () => {
+    const cem = { ...commit, sha: 'c'.repeat(40), authorName: 'Cem' };
+    const hits = [trace.hits[0], { ...trace.hits[0], commit: cem, isOrigin: false }];
+    fixture.componentRef.setInput('trace', { ...trace, hits });
+    await fixture.whenStable();
+
+    const entries = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')]
+      .map((button) => button.textContent!)
+      .filter((text) => /Ada|Cem/.test(text));
+    expect(entries.map((text) => text.includes('Introduced these lines'))).toEqual([true, false]);
+  });
+
+  it('says which lines it looks for elsewhere, if they begin in several commits', async () => {
+    const cem = { ...commit, sha: 'c'.repeat(40), authorName: 'Cem' };
+    const hits = [trace.hits[0], { ...trace.hits[0], commit: cem }];
+    const shown = async (state: LineTraceState) => {
+      fixture.componentRef.setInput('trace', state);
+      await fixture.whenStable();
+      return fixture.nativeElement.textContent.replace(/\s+/g, ' ');
+    };
+    const origin = { sha: commit.sha, path: 'a.md', range: { start: 3, end: 8 } };
+    const about = `For lines 3–8 at ${commit.sha.slice(0, 7)}: Where did these lines come from?`;
+    expect(await shown({ ...trace, hits, origin })).toContain(about);
+    const later = { ...trace.hits[0], commit: cem, isOrigin: false };
+    expect(await shown({ ...trace, hits: [later, trace.hits[0]], origin })).not.toContain(
+      'For lines',
+    );
+  });
+
+  it.each([
+    ['Search older commits', undefined],
+    ['Try again', 'limit reached'],
+  ])('has a trace that has paused go on with "%s"', async (label, message) => {
+    const traceOlder = vi.fn();
+    fixture.componentInstance.traceOlder.subscribe(traceOlder);
+    fixture.componentRef.setInput('trace', { ...trace, truncated: true, origin: null, message });
+    await fixture.whenStable();
+
+    const buttons = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')];
+    buttons.find((button) => button.textContent?.trim() === label)!.click();
+    expect(traceOlder).toHaveBeenCalledOnce();
   });
 
   it('brings the viewed commit into view, moving nothing but the list', async () => {

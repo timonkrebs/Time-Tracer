@@ -1,4 +1,4 @@
-import { computeFileDiff, diffLines, splitLines } from './diff';
+import { DiffOp, computeFileDiff, diffLines, splitLines } from './diff';
 import {
   LineRange,
   changeRegions,
@@ -7,6 +7,7 @@ import {
   hunkChangeRanges,
   hunkChangeRuns,
   hunkChangedRange,
+  movedLinePairs,
   parseLineRange,
   regionTouchesRange,
 } from './line-range';
@@ -77,9 +78,9 @@ describe('regionTouchesRange', () => {
     expect(regionTouchesRange({ oldStart: 9, oldCount: 1, newStart: 9, newCount: 0 }, range)).toBe(
       false,
     );
-    // Gap between 4 and 5 — at the range start.
+    // Gap between 4 and 5 — above the first range line.
     expect(regionTouchesRange({ oldStart: 5, oldCount: 1, newStart: 5, newCount: 0 }, range)).toBe(
-      true,
+      false,
     );
   });
 });
@@ -142,11 +143,84 @@ describe('followRange', () => {
     expect(followRange(ops, { start: 1, end: 3 })).toEqual({ start: 1, end: 1 });
   });
 
+  it('does not reach for a blank line that went away somewhere else', () => {
+    const ops = opsOf('a\nb\nc\nd\ne\nf\n\ng\n', 'a\n\nb\nc\nd\ne\nf\ng\n');
+    expect(followRange(ops, { start: 1, end: 3 })).toEqual({ start: 1, end: 2 });
+  });
+
   it('follows an exact same-file move to its old position', () => {
     // Line b is carried to the bottom. Positional edge-mapping alone would treat
     // the new spot as introduced; following content tracks it to its old line.
     const ops = opsOf('a\nb\nc\nd\n', 'a\nc\nd\nb\n');
     expect(followRange(ops, { start: 4, end: 4 })).toEqual({ start: 2, end: 2 });
+  });
+});
+
+describe('movedLinePairs', () => {
+  /** The old number of each moved line by its new one. */
+  const moves = (older: string[], newer: string[]): [number, number][] => [
+    ...movedLinePairs(diffLines(older, newer)),
+  ];
+
+  it('leads each line of a moved block to its old place', () => {
+    expect(moves(['', 'one', 'a', '', 'b', 'c'], ['a', 'b', 'c', '', 'one'])).toEqual([
+      [4, 1],
+      [5, 2],
+    ]);
+  });
+
+  it('takes a block as a whole or not at all', () => {
+    expect(moves(['one', 'two', 'a', 'b', 'c'], ['a', 'b', 'c', 'one', 'new'])).toEqual([]);
+    expect(moves(['one', 'a', 'two', 'b', 'c'], ['a', 'b', 'c', 'one', 'two'])).toEqual([]);
+  });
+
+  it('takes blank lines and brackets only along with others', () => {
+    expect(moves(['', '});', 'a', 'b', 'c'], ['a', 'b', 'c', '', '});'])).toEqual([]);
+    expect(moves(['', 'é', 'a', 'b', 'c'], ['a', 'b', 'c', '', 'é'])).toEqual([
+      [4, 1],
+      [5, 2],
+    ]);
+    expect(moves(['7', '}', 'a', 'b', 'c'], ['a', 'b', 'c', '7', '}'])).toEqual([
+      [4, 1],
+      [5, 2],
+    ]);
+  });
+
+  it('gives each old line a single new place', () => {
+    expect(moves(['a', 'b', 'one', 'two'], ['one', 'two', 'a', 'two', 'b'])).toEqual([
+      [1, 3],
+      [2, 4],
+    ]);
+  });
+
+  it('knows a block again that something else has taken the place of', () => {
+    const ops: DiffOp[] = [
+      { kind: 'remove', text: 'one', oldLine: 1 },
+      { kind: 'add', text: 'new', newLine: 1 },
+      { kind: 'remove', text: 'two', oldLine: 2 },
+      { kind: 'equal', text: 'a', oldLine: 3, newLine: 2 },
+      { kind: 'add', text: 'one', newLine: 3 },
+      { kind: 'add', text: 'two', newLine: 4 },
+    ];
+    expect([...movedLinePairs(ops)]).toEqual([
+      [3, 1],
+      [4, 2],
+    ]);
+  });
+
+  it('gets through a long text with changes everywhere', () => {
+    // To pass all of the removed lines for each of the added ones takes half a minute.
+    const older = Array.from({ length: 80_000 }, (_, i) => ['on', '}', 'off', '}'][i % 4]);
+    const newer = Array.from({ length: 80_000 }, (_, i) => ['off', '}', 'on', '}'][i % 4]);
+    const ops = older.flatMap((text, i): DiffOp[] =>
+      text === newer[i]
+        ? [{ kind: 'equal', text, oldLine: i + 1, newLine: i + 1 }]
+        : [
+            { kind: 'remove', text, oldLine: i + 1 },
+            { kind: 'add', text: newer[i], newLine: i + 1 },
+          ],
+    );
+    expect(movedLinePairs(ops).size).toBe(40_000);
   });
 });
 

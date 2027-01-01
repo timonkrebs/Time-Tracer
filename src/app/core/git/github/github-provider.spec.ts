@@ -574,35 +574,54 @@ describe('GithubProvider', () => {
       await expect(provider.getCommitFiles(slug, 'abc')).resolves.toEqual([]);
     });
 
-    it('follows file pagination when a commit touches more than one page', async () => {
-      // The files array pages at the explicitly requested per_page; a single
-      // request would silently drop everything beyond the first page.
-      const commit = {
-        sha: 'abc',
-        html_url: 'https://github.com/acme/rocket/commit/abc',
-        commit: { message: 'big: sweep', author: null },
-        parents: [{ sha: 'p1' }],
-      };
-      const fullPage = Array.from({ length: 100 }, (_, i) => ({
-        filename: `src/file-${i}.ts`,
-        status: 'modified',
-      }));
+    it('goes on to the next page while there is one', async () => {
+      const api = 'https://api.github.com/repos/acme/rocket/commits/abc';
+      const page = (name: string, link?: string): Response =>
+        new Response(JSON.stringify({ files: [{ filename: name, status: 'modified' }] }), {
+          headers: link ? { link } : {},
+        });
       fetchMock
-        .mockResolvedValueOnce(jsonResponse({ ...commit, files: fullPage }))
         .mockResolvedValueOnce(
-          jsonResponse({ ...commit, files: [{ filename: 'src/last.ts', status: 'added' }] }),
+          page('1.ts', `<${api}?page=2>; rel="next", <${api}?page=3>; rel="last"`),
+        )
+        .mockResolvedValueOnce(
+          page('2.ts', `<${api}?page=1>; rel="prev", <${api}?page=3>; rel="next"`),
+        )
+        .mockResolvedValueOnce(
+          page('3.ts', `<${api}?page=2>; rel="prev", <${api}?page=1>; rel="first"`),
         );
 
       const files = await provider.getCommitFiles(slug, 'abc');
 
-      expect(files).toHaveLength(101);
-      expect(files.at(-1)).toEqual({ path: 'src/last.ts', status: 'added' });
-      expect(fetchMock.mock.calls[0][0]).toBe(
-        'https://api.github.com/repos/acme/rocket/commits/abc?per_page=100&page=1',
-      );
-      expect(fetchMock.mock.calls[1][0]).toBe(
-        'https://api.github.com/repos/acme/rocket/commits/abc?per_page=100&page=2',
-      );
+      expect(files.map(({ path }) => path)).toEqual(['1.ts', '2.ts', '3.ts']);
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        api,
+        `${api}?page=2`,
+        `${api}?page=3`,
+      ]);
+    });
+
+    it('compares with the parent it is given', async () => {
+      const files = Array.from({ length: 300 }, (_, i) => ({
+        filename: `src/${i}.ts`,
+        status: 'renamed',
+        previous_filename: `lib/${i}.ts`,
+      }));
+      const link = '<https://api.github.com/x?per_page=1&page=2>; rel="next"';
+      fetchMock.mockResolvedValue(jsonResponse({ commits: [], files }, { headers: { link } }));
+
+      const changes = await provider.getCommitFiles(slug, 'abc', 'p2');
+
+      expect(changes).toHaveLength(300);
+      expect(changes[7]).toEqual({
+        path: 'src/7.ts',
+        status: 'renamed',
+        previousPath: 'lib/7.ts',
+      });
+      // The pages of a comparison are those of its commits: there are no more files on them.
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        'https://api.github.com/repos/acme/rocket/compare/p2...abc?per_page=1',
+      ]);
     });
   });
 });

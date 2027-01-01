@@ -123,6 +123,11 @@ describe('createFsaFs', () => {
     await expect(fs.promises.stat('/nope')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('answers at once when the library asks for nothing, ahead of every object', async () => {
+    const ask = fs.promises.readFile as () => Promise<unknown>;
+    expect(await ask()).toBe('');
+  });
+
   it('looks for `.git` once, although the library asks ahead of every object', async () => {
     await fs.promises.stat('/.git');
     const lookups = [root.dirLookups, root.fileLookups];
@@ -211,6 +216,14 @@ describe('createFsaFs', () => {
     expect(megabyte.getFileCalls).toBe(before);
     await fs.promises.readFile('/.git/objects/aa/15');
     expect(megabyte.getFileCalls).toBe(before + 1);
+  });
+
+  it('does not byte-cache large loose objects', async () => {
+    const large = new FakeFileHandle(new Uint8Array(1_048_577));
+    dir('.git/objects/aa').children.set('large', large);
+    await fs.promises.readFile('/.git/objects/aa/large');
+    await fs.promises.readFile('/.git/objects/aa/large');
+    expect(large.getFileCalls).toBe(2);
   });
 
   it('does not byte-cache working-tree files (they are not content-addressed)', async () => {

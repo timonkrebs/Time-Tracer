@@ -11,24 +11,24 @@ but was not triggered.
 ## The short version
 
 The foundation is good: strict TypeScript without a single `any` or `ts-ignore`, no circular imports,
-more than 1,500 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
+more than 1,800 passing tests, and little copy-paste (1.2 % of the code, 4.8 % of the templates).
 
-The complexity sits in three files, and they keep growing:
+The complexity sits in three files:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 4,125 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,757 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,209 lines |
-| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,029 lines |
+| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,049 lines |
 
-Together they hold 37 % of the production code, and two thirds of all commits to `src` change at least
+Together they hold 35 % of the production code, and two thirds of all commits to `src` change at least
 one of them. Most findings below come from four causes:
 
-1. **One value with two meanings.** An empty parent list also means "unknown", and "no answer" also
-   used to mean "the request failed". This is where wrong results come from (M22).
+1. **One value with two meanings.** An empty parent list also meant "unknown", and "no answer" also "the
+   request failed". Most of the wrong results came from there. What is left of it is small (M22).
 2. **Nobody owns an asynchronous load.** Eleven hand-kept counters decide which answer is still
    wanted (C2).
-3. **The view state has no model.** 23 navigation calls each decide on their own which URL parameters
+3. **The view state has no model.** 20 navigation calls each decide on their own which URL parameters
    to clear (M1).
 4. **One idea, several implementations.** Three bus factors, four ways to detect a rename (M23).
 
@@ -39,28 +39,28 @@ one of them. Most findings below come from four causes:
 ### C7 — Opening one file can use half of GitHub's anonymous budget ❓
 
 - [ ] open
-- **Where:** blame is on by default (`viewer-page.ts:868`) and requests one file version per commit.
-- **Why:** measured: a file with 30 or more commits costs 31 of the 60 requests per hour. With merges among
-  them it is up to 60, because behind a merge the app also has to ask who made each version; the README of
-  this project costs 51. In a live run on this repository GitHub answered "rate limit exceeded" while the
-  first file was still opening (on an address shared with others). A trace costs as much per version, up to
-  all that are loaded. A folder scan goes on after the reader has gone to the start page: 118 more requests
-  (reproduced). The README says normal browsing "stays well within the budget".
+- **Where:** blame is on by default (`viewer-page.ts:878`) and requests one file version per commit.
+- **Why:** measured: a file with 30 or more commits costs about 34 of the 60 requests per hour. With merges
+  among them it is up to 60, because behind a merge the app also has to ask who made each version, and
+  every rename costs one or two more. In a live run on this repository GitHub answered "rate limit
+  exceeded" while the first file was still opening (on an address shared with others). A trace costs as
+  much per version, up to all that are loaded. A folder scan goes on after the reader has gone to the
+  start page: 118 more requests (reproduced).
 - **Do, one of:** (a) read old versions from `raw.githubusercontent.com`, which allows requests from a
   browser and has its own, unpublished limit, and fall back to the API when it refuses; (b) without a
-  token, start blame only when asked. I would try (a) first. Correct the README either way.
+  token, start blame only when asked. I would try (a) first.
 
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 208 members, 11 cancellation counters and 31 signals.
-  `loadRepo` resets 37 things by hand; `computeSurvival` alone is 410 lines.
+- **Where:** `repo-store.ts`: one class with 213 members, 11 cancellation counters and 31 signals.
+  `loadRepo` resets 38 things by hand; `computeSurvival` alone is 410 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
-- **Do, in this order:** ~~one history loader~~ (done) → a `RepoSession` object per loaded repository
-  that owns the caches and an `AbortController`, so that changing the repository means dropping the
-  object → the Age walk as a pure function in `survival.ts` → separate stores for Insights, Branch
-  Explorer, and blame with trace.
+- **Do, in this order:** ~~one history loader~~, ~~one way through the past of a file for blame and
+  traces~~ (both done) → a `RepoSession` object per loaded repository that owns the caches and an
+  `AbortController`, so that changing the repository means dropping the object → the Age walk as a pure
+  function in `survival.ts` → separate stores for Insights, Branch Explorer, and blame with trace.
 
 ### C1 — Split `InsightsView` ⚠️
 
@@ -76,7 +76,7 @@ one of them. Most findings below come from four causes:
 
 - [ ] open · together with M5
 - **Where:** the request and error handling in all five network providers; `toRepoProviderError` in
-  `models.ts:191`.
+  `models.ts:193`.
 - **Why:** copies drift: the wrong blame after a refused login came from five different readings of the
   same status. GitHub's secondary limit (403 or 429 with `Retry-After`) reads "request failed with status
   403". No request can be cancelled. Every `TypeError`, including a bug in our own code, is shown as
@@ -101,43 +101,29 @@ one of them. Most findings below come from four causes:
 
 ### Wrong results
 
-- [ ] **M32 — Wrong authors on Azure DevOps where branches were merged** ⚠️ Azure lists commits without
-      their parents (checked on a public project). Blame and traces therefore take the next commit in the list
-      for the version before (`needsParentWalk`, `repo-store.ts:4056`). If two branches have changed a file,
-      that can be the other branch's: in 34 of 90 random histories some lines went to the wrong commit,
-      without a hint. Not new, and not checked on the real Azure, where no public project with merges was at
-      hand. **Do:** ask for the parents of the listed commits, one request each, and name no commit where
-      they are unknown. Goes well with M22.
-- [ ] **M33 — Blame ends where a file was renamed** ⚠️ Every older line is credited to the commit, and the
-      person, that renamed or moved the file, while `git blame` goes on in the old file (reproduced in a local
-      folder and on a simulated GitHub: lines of three people all went to a fourth, who had only moved the
-      file). The README says that `git blame` stopped there, too, and calls following renames a later milestone
-      of the history, without a word on blame. **Do:** ask for the files of the oldest commit, one request on a
-      host, and go on in the old file if it was renamed, as the Age analysis does. Correct the README.
-- [ ] **M35 — Two distant changes count as a rewrite of everything between them** ✅ If a commit changes two
-      places of a file that are more than 5,000 lines apart, the changes view shows all lines from the first
-      to the second as removed and added, and blame and the Age analysis credit them to its author
-      (reproduced: 5,989 lines of a file with 6,000, where git counts two). The diff gives up there without
-      saying so (`SIZE_GUARD`, `diff.ts:43`), while the README calls it minimal. **Do:** search 1,000 steps
-      before giving up (tried: right, and at most 20 ms per diff).
-- [ ] **M36 — Large renames get lost in Insights** ✅ If a commit gives more than 50 files a new name and edits
-      them, as when a project moves from `.js` to `.ts`, Hotspots lists names that no longer exist, and the Age
-      analysis credits all of their lines to whoever renamed them. Its own search for renamed files finds
-      mostly unrelated ones, and can freeze the page for 20 seconds (all reproduced). **Do:** compare up to 200
-      files instead of 100 (`renames.ts:22`), and drop the second search (tried).
+- [ ] **M38 — A push while a page is open can lead to the wrong author** ⚠️ On a host, the files on screen are
+      those of the moment in which the repository was opened, but their history is asked for by the name of the
+      branch. After two pushes to a file that had not been opened yet, one of its 12 lines went to somebody who
+      had never touched it. After a pushed merge, "Look further back" credited 16 of 70 lines to the wrong
+      commits (both reproduced on simulated hosts; a local folder is not affected). Not new. **Do:** ask once
+      which commit the branch points to, and use that one everywhere (tried: all right). It costs one more
+      request per repository, and 37 tests that count requests have to be adapted.
+- [ ] **M36 — Large renames get lost in Insights** ✅ If a commit gives more than 50 files entirely new names and
+      edits them, Hotspots lists names that no longer exist, and the Age analysis credits all of their lines to
+      whoever renamed them. Its own search for renamed files finds mostly unrelated ones (all reproduced). A new
+      folder or a new ending, as from `.js` to `.ts`, is recognised for a thousand files by now. **Do:** compare
+      up to 200 files instead of 100 (`renames.ts:22`), and drop the second search (tried).
 
 ### Complexity
 
-- [ ] **M1 — Give the viewer a URL model** ⚠️ `viewer-page.ts` has 23 navigation calls that each choose
-      which of 10 parameters to clear, and 13 effects that react to them. The Branch Explorer's selection is
-      not part of the URL at all, so it is gone after "Back" (reproduced; `branch-explorer.ts:887`). **Do:**
+- [ ] **M1 — Give the viewer a URL model** ⚠️ `viewer-page.ts` has 20 navigation calls that each choose
+      which of 11 parameters to clear, and 13 effects that react to them. The Branch Explorer's selection is
+      not part of the URL at all, so it is gone after "Back" (reproduced; `branch-explorer.ts:888`). **Do:**
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
-- [ ] **M22 — Say "unknown" explicitly in the models** ⚠️ `parentShas: []` means both "first commit" and
-      "Azure did not say", which led to several workarounds including a "more than half" guess
-      (`repo-store.ts:2074`). `CommitFileChange.status` is free text matched by patterns: five providers
-      use the same four words, GitHub's own are passed on unchecked. "Is it local?" is asked in three
-      different ways. **Do:** `parentShas: … | null`, a union type for the status, and a `capabilities`
-      object per provider.
+- [ ] **M22 — Say what is known in the models** ⚠️ That the parents of a commit are unknown is explicit now.
+      Left: `CommitFileChange.status` is free text matched by patterns; five providers use the same four words,
+      GitHub's own are passed on unchecked. "Is it local?" is asked in three different ways. **Do:** a union
+      type for the status, and a `capabilities` object per provider.
 - [ ] **M23 — Decide what the terms mean** ❓ Bus factor is computed three ways (`ownership.ts`,
       `knowledge.ts`, `bus-factor.ts`), knowledge risk two ways, renames are detected in four places with
       three similarity measures. The app can show different bus factors for the same code. **Do:** one
@@ -149,8 +135,6 @@ one of them. Most findings below come from four causes:
       repository from a host that is opened meanwhile takes about a second longer (reproduced).
 - [ ] **M5 — Shared provider constants and helpers** ✅ with C3. `MAX_FILE_SIZE_BYTES` and `mapCommit`
       exist six times, the paging loop several times.
-- [ ] **M6 — One step function for blame and trace** ⚠️ `runBlame` (`repo-store.ts:1280`) and
-      `walkLineTrace` (`:3170`) follow lines through versions separately, each in two variants. Comes with C2.
 - [ ] **M7 — Shared display helpers** 🔸 partly done: `notice-bar.ts` shows every notice above a file. Left:
       the template of the blame cell exists three times, `formatBytes` twice with different output (1536
       bytes are "1.5 kB" or "2 KB"). ❓ Which one wins?
@@ -192,26 +176,26 @@ one of them. Most findings below come from four causes:
       Explorer, a trace or the file view (read), nor of the error page of a repository. "Try again" there
       loses the keyboard focus (both reproduced).
 - [ ] **N11 — `localhost.` passes the address check** ✅ `host-url.ts:59` does not strip a trailing dot.
-- [ ] **N12 — A lone `}` counts as moved code** ⚠️ If a commit adds a single brace and removes a block with
-      one, blame credits the old commit (`line-range.ts:161`).
 - [ ] **N13 — Hosts without folders or sizes** ✅ Bitbucket Server lists no folders, so the header shows
       "0 folders". It and GitLab report no file sizes, so all treemap tiles are equally large.
-- [ ] **N1 — Unused exports** ❓ `hunkChangedRange` is used only by its test. Delete it, or keep it for the
-      planned symbol history?
+- [ ] **N1 — Unused code** ❓ `hunkChangeRanges`, `hunkChangedRange` and `riskLevel` are used only by their
+      tests, `selectedFileMetric` in the store by nobody. Delete them, or keep the first two for the planned
+      symbol history?
 - [ ] **N2 — Copy button** ✅ Announces neither success nor failure.
 - [ ] **N3 — Heat explanation** ✅ Opens only by hovering, not by keyboard or touch.
 - [ ] **N5 — Project data** ✅ Package name and version, `.nvmrc`.
 - [ ] **N29 — Let new package versions wait a week** ✅ npm 11 can do that by itself (`min-release-age` in
       `.npmrc`), npm 10 ignores it. Versions that turn out to be broken or tampered with are mostly found within
       days. In December, this kept out a version of `isomorphic-git` that was ten hours old.
-- [ ] **N7 — Provider details** ✅ Outdated comment in `git-provider.ts:27`. Whether Bitbucket Server knows
+- [ ] **N7 — Provider details** ✅ Outdated comment in `git-provider.ts:28`. Whether Bitbucket Server knows
       shortened commit ids, as they occur in links, is not checked; Azure does not, and the app says so.
 - [ ] **N9 — Consistency** ✅ Button order in file and diff view, and the row height `24` as a literal.
-- [ ] **N14 — Azure lists only the first page of a large commit** ⚠️ `azd-provider.ts:230` (read).
 - [ ] **N15 — Branch names with a slash in pasted links** ✅ Resolved correctly for GitHub only (read).
 - [ ] **N16 — Long lists and caches** ⚠️ The history panel renders every commit after "Load all", caches
       grow until the repository changes, and `findBlockOrigin` (`similarity.ts:138`) has slow worst cases.
-      Taken over from the July reviews, not measured again. An open local folder also keeps the packs that
+      Taken over from the July reviews, not measured again. Two long texts that nobody writes, such as one with
+      every line twice or one with 100,000 lines in another order, take up to nine seconds to compare; of 5,992
+      real changes, none took more than 0.22 (measured). An open local folder also keeps the packs that
       `git gc` has replaced in memory until "Reload folder" (reproduced), which hardly matters.
 - [ ] **N17 — Two open tabs do not know of each other** ✅ Tokens and the recent list are read once per tab,
       so a new token helps the other tab only after a reload (reproduced). **Do:** listen to `storage`. An open
@@ -222,7 +206,7 @@ one of them. Most findings below come from four causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3654`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3302`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       In a shallow clone, older lines are credited to its oldest commit as in `git blame`, but not marked as
       there. In a clone without large files (`--filter=blob:limit`), the ownership of a folder stops at the
@@ -238,23 +222,26 @@ one of them. Most findings below come from four causes:
       recent repositories and another address do nothing, and in the end the first link opens (reproduced).
       **Do:** let a newer choice replace the look-up.
 - [ ] **N21 — A web page counts as file text** ✅ Bitbucket Server can answer a file with its login page and
-      status 200, Bitbucket Cloud answers a folder with a list (read). **Do:** check the content type.
+      status 200 (read). **Do:** check the content type.
 - [ ] **N25 — Versions of a branch that is not merged** ✅ On a host, opening one loads 150 commits of the
-      current branch in vain, and "Newer", "Look further back" and a trace go on through the rest of them: 26
-      requests in a file with 900 commits (reproduced). **Do:** ask first whether the branch contains the
-      commit. A trace can also follow the version's own history (tried: 1 request instead of 26, and it finds
-      the origin).
+      current branch in vain, and "Newer" goes on through the rest of them (reproduced). Blame and traces
+      follow the version's own history by now. **Do:** ask first whether the branch contains the commit.
 - [ ] **N26 — Notices that do not quite fit** ✅ "Try again" is offered for a file that the viewed commit does
-      not have. "Select a file" stands below the notice that a commit could not be looked up. With blame off,
-      nothing says that the history of an old version could not be loaded (all reproduced).
+      not have, and on Azure DevOps in the History panel under a name that has only lived on a merged branch.
+      That file "may have been added later or deleted by this commit", it says, even where the commit has renamed
+      it. "Select a file" stands below the notice that a commit could not be looked up. With blame off, nothing
+      says that the history of an old version could not be loaded (all reproduced).
 - [ ] **N27 — No room for the file on a phone** ⚠️ At 390 px, the file tree and the History panel, which opens
       by itself for a link to a commit, leave the file 0 px, and its notices with it (reproduced). **Do:** open
       neither by itself on a narrow screen (tried, works); a layout for phones is missing in general.
-- [ ] **N28 — Rough edges of steps and blame** ✅ On a host, the 30th, 60th … commit of a file shows no authors
-      until "Look further back" is clicked, because the commits before it are not loaded yet; decide with C7.
-      Going further back at one version makes blame go as far at every other version of the file. In a local
-      folder, "Newer" can lead to an edit that a merge has discarded, which "Older" passes over (all
-      reproduced).
+- [ ] **N28 — Rough edges of steps and blame** ✅ Going further back at one version makes blame go as far at
+      every other version of the file. In a local folder, "Newer" can lead to an edit that a merge has
+      discarded, which "Older" passes over. Where a merge has kept a file under its old and its new name, it
+      also shows what was done to the other one. Until blame has come across them, so also after a reload, it
+      passes over the versions of a file that was moved away and back. Without blame, a host does not say what
+      comes after a version whose name only a merged branch had (all reproduced). It crosses a rename, and
+      "Older" stops there. After a link to a version with a former name, or if the host has cut the list of
+      files, a key press counts only once the version on screen has loaded.
 - [ ] **N30 — Two rare gaps in the Age analysis** ✅ In a shallow clone of several branches, a branch that starts
       at the tip of another one only counts what it has changed (112 of 312 lines). If a commit moves a file
       and adds an identical copy in an ignored folder such as `dist/`, the lines of the moved file count as new
@@ -266,6 +253,36 @@ one of them. Most findings below come from four causes:
       while it opens, some files stay without a size, and Hotspots takes them for empty until the folder is
       loaded again (reproduced, `withSizes` in `local-provider.ts`). **Do:** when a file is not found, look
       whether the folder still is, once for all that are missing at the same time (tried).
+- [ ] **N33 — Links to a file under its former name** ✅ The links of the app say what a file was called at an old
+      commit (`as`). Those that were copied from GitHub or saved before do not, nor do those from the Branch
+      Explorer and from "Where did these lines come from?". "Newer" leads from them to the file of today, unless
+      another one has the old name by now, but "Back to main" ends at "This file does not exist at the current
+      ref". So does the way back from a branch on which the file still has its old name (all reproduced).
+      **Do:** follow the file forwards as `newerCommit` does.
+- [ ] **N34 — Rare texts in which blame names the wrong commit** ⚠️ Whoever removes a stray zero byte from a text,
+      or on GitHub replaces a symbolic link by a file, gets all of its lines. In a text that is not UTF-8, a
+      letter that became another special one is no change (all reproduced). In the 170,000 changes of seven
+      projects this concerns four lines. **Do:** nothing for now. Keeping binary versions costs a lot of memory,
+      and reading the last kind as Windows-1252 spoils texts with a single wrong byte (both tried).
+- [ ] **N35 — Traces of lines that come from far apart** ⚠️ If the lines of a selection stood far apart in an
+      older version, a trace goes on with everything between them: ten lines of a test in scrapy become 1,285,
+      and 83 of the 98 commits it lists are not in `git log -L` (reproduced). **Do:** follow the parts
+      separately. A first attempt listed a third of the wrong commits, but also missed more of the right ones.
+- [ ] **N36 — Fewer requests for blame on Azure DevOps** ⚠️ It can send the text of a version together with its
+      commit, which saves a quarter of the requests (tried on a simulated host). **Do:** look at a real answer
+      first, for a very large file and for one in UTF-16, and take only plain ASCII that way. Three other ideas
+      were tried and are not worth their code: stopping at the page of a large commit that has the file (GitHub,
+      26 → 18 requests, but only for the first file of a visit), taking the makers from the list of commits
+      (GitLab, 22 → 21 for most files, and more than now on older servers), and not asking after each "not found"
+      whether the repository is still there (4 to 7 %).
+- [ ] **N37 — The owners of a folder leave open why lines have no author** ✅ Below a file, the Owners panel says
+      that an older version is too large, or that the host left out what the file was called before. Below a
+      folder, it only counts such lines (reproduced). **Do:** keep the reasons while the folder is scanned.
+- [ ] **N38 — Former names in the very largest commits** ⚠️ If a commit adds and removes more than about 1,000
+      files and folders, Azure DevOps does not look for renames, and the app only finds a former file of the same
+      name. One that also got another name counts as new: all its lines go to whoever made that commit. On GitLab
+      the same can happen when its comparison of such a commit fails (both reproduced). In 6,659 real commits
+      neither occurred. **Do:** nothing for now; three lines for the first and 15 for the second would do (tried).
 - [ ] **M4 — Shared time constants** ✅ now small: `DAY_MS` exists five times. The commit window itself is
       shared since December.
 
@@ -273,13 +290,13 @@ one of them. Most findings below come from four causes:
 
 ## Possible improvements
 
-|     | Idea                                     | Effort | Note                                              |
-| --- | ---------------------------------------- | ------ | ------------------------------------------------- |
-| I1  | Open pasted links at their lines         | small  | `…/a.ts#L10-L20` loses the line range today       |
-| I2  | Tags in the branch menu                  | small  | every provider can already list tags              |
-| I4  | Syntax highlighting                      | medium | next on the README roadmap                        |
-| I5  | Render only visible diff lines           | medium | the file view already does; open since July       |
-| I6  | Use the host's own blame where it exists | medium | GitLab offers it; saves most requests of C7 there |
+|     | Idea                                     | Effort | Note                                                                                          |
+| --- | ---------------------------------------- | ------ | --------------------------------------------------------------------------------------------- |
+| I1  | Open pasted links at their lines         | small  | `…/a.ts#L10-L20` loses the line range today                                                   |
+| I2  | Tags in the branch menu                  | small  | every provider can already list tags                                                          |
+| I4  | Syntax highlighting                      | medium | next on the README roadmap                                                                    |
+| I5  | Render only visible diff lines           | medium | the file view already does; a commit that rewrites 20,000 lines freezes the page (reproduced) |
+| I6  | Use the host's own blame where it exists | medium | GitLab and Bitbucket Server offer it; saves most requests of C7 there                         |
 
 ## Issues and pull requests
 
@@ -299,9 +316,17 @@ No need to look at these again:
   a quadratic cost; up to 6,000 commits the rate was constant and the copies did not show in the profile.
 - Every accent colour in the templates has its light-theme counterpart.
 - The start page and the Hotspots, Knowledge and Bus factor tabs passed the accessibility scan.
-- Blame and traces name the right commit for every line in 240 random histories with merges and wrong clocks,
-  in a local folder and on a host that names the parents of a commit (for Azure DevOps see M32). Blame also
-  does for 280 random readers who click on while answers are late or refused.
+- Blame names the right commit for every line in 400 random histories with merges, renames and wrong clocks, in a
+  local folder and on five simulated hosts. The one exception is a host that pairs a removed file with only one
+  of two new ones. In seven real projects, what differs from `git blame` are repeated lines and lines that were
+  moved within a file, which the app credits to whoever wrote them. Blame also does for 280 random readers who
+  click on while answers are late or refused.
+- GitLab calls a file renamed if it is about a third like the old one, git only from half on (one at 35 % counted
+  on gitlab.com, one at 23 % did not). Blame goes by the host, so it can go on where `git blame` ends.
+- Traces list the commits of `git log -L`, with one difference on purpose: where a commit has replaced a whole
+  block, git goes on with all of it, the app with the selected lines. That shows in 81 of 1,265 random traces.
+  With git's rule, 8 would be left: files that are about half alike, a rename that only shows against the second
+  parent of a merge, and lines for which `git blame` names the same commit as the app.
 
 ## Done
 
@@ -336,6 +361,37 @@ No need to look at these again:
   read on for a file nobody looked at, or read versions twice behind a merge. On a host, blame now goes back 30
   commits, and "Look further back" 30 more per click.
 
+**Right authors, December 2026**
+
+- **M33** Blame and traces go on past a rename, like `git blame` and `git log --follow`: in a local folder among
+  all files that the commit has removed, on a host by what it lists of the commit. Of very large commits, hosts
+  leave files or renames out; then the names and contents of the files that are gone decide, and where that is
+  not enough, the lines have no author and a notice names the commit. A click on a line leads to the old name:
+  the link keeps the present one and says in `as` what the file was called at that commit.
+- **M32** On Azure DevOps, blame and traces ask who made a version, and for the parents of that commit, instead of
+  taking the next one in the list. This also holds for GitLab, which names the maker as well.
+- **M35** The changes of a file are the fewest possible in texts of up to 5,000 lines, and in longer ones for up
+  to 4,000 changed lines. Beyond that, the lines that occur once lead from one text to the other. Over the
+  5,992 real changes that were compared, that comes within 0.2 % of the minimum.
+- **M6** One class for the past of a file (`file-past.ts`), used by blame and by the walk of a trace
+  (`trace-walk.ts`). A trace follows both sides of a merge when both have changed its lines. `repo-store.ts` is
+  460 lines shorter for it.
+- **N14** Azure DevOps and GitLab list all files of a large commit. **N12** Blank lines and brackets no longer
+  count as moved by themselves; they had made traces of ten lines grow to the whole file.
+- Found on the way: in a local folder, an error was thrown and caught for every object that was read, which took
+  up to a quarter of the time.
+- Found by the reviews of this work, and fixed: a trace that named whoever made a merge although a side of it
+  could not be read, former names that were lost after a reload or on the way back to the branch, the Age
+  analysis that stood still for ten seconds when a commit replaced many long files, and the scan of a local
+  folder. After a mass move it took minutes, and for a million lines eleven and 2.4 GB. These take two now,
+  and 700 MB, because only 100 MB of old versions are kept and the panel counts the lines less often.
+- Three more reviews found mistakes in this work itself, all fixed: in very large commits, blame went on in the
+  wrong file, or ended at whoever imported a thousand others along with it (Azure DevOps). One new file among
+  several of the same name had no authors. A trace named the wrong beginning when there were two. "Newer" lost
+  quick key presses, showed an error page at a rename, could lead to another file that once had the same name,
+  and ended in the middle of what a merged branch had done. Blame on an older GitLab server took over what it
+  had read from a folder with the same project.
+
 **Upkeep of December 2026**
 
 - **M16** The Age analysis no longer contains the half that only served hosts, about 530 lines with their tests.
@@ -359,7 +415,7 @@ No need to look at these again:
 
 ## Suggested order
 
-1. Wrong authors: M33 after a rename, M35 after two distant changes, M32 on Azure DevOps
+1. The last wrong results: M36, then M38
 2. The message of M37, before Git 3 is out
 3. Your decision on C7
 4. Structure: C2 step by step, then C3, M1 and C1

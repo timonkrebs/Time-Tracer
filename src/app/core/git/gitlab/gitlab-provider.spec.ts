@@ -107,13 +107,14 @@ describe('GitlabProvider', () => {
     await expect(provider.getTree(slug, 'master')).rejects.toMatchObject({ kind: 'empty-repo' });
   });
 
-  it('fetches historical file content with an encoded path', async () => {
-    fetchMock.mockResolvedValue(
+  it('fetches file content with an encoded path, and learns who made that version', async () => {
+    fetchMock.mockImplementation(async () =>
       jsonResponse({
         blob_id: 'b1',
         size: 6,
         encoding: 'base64',
         content: btoa('hello\n'),
+        last_commit_id: 'c1',
       }),
     );
 
@@ -122,7 +123,13 @@ describe('GitlabProvider', () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       'https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab/repository/files/docs%2Fmy%20file.md?ref=abc',
     );
-    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'b1' });
+    expect(file).toMatchObject({ kind: 'text', text: 'hello\n', sha: 'b1', maker: 'c1' });
+    expect(provider.namesMaker).toBe(true);
+
+    // The same for a file of the tree: its blob would not say that.
+    const entry = { path: 'docs/my file.md', name: 'my file.md', kind: 'file', sha: 'b1' } as const;
+    expect(await provider.getFile(slug, entry, 'abc')).toEqual(file);
+    expect(fetchMock.mock.calls[1][0]).toBe(fetchMock.mock.calls[0][0]);
   });
 
   it('lists commits with ref and path filters', async () => {
@@ -146,35 +153,113 @@ describe('GitlabProvider', () => {
     const url = new URL(fetchMock.mock.calls[0][0] as string);
     expect(url.searchParams.get('ref_name')).toBe('master');
     expect(url.searchParams.get('path')).toBe('README.md');
+    expect(url.searchParams.get('follow')).toBe('false');
     expect(commits[0]).toMatchObject({ sha: 'c1', summary: 'feat: x', parentShas: ['p1'] });
   });
 
-  it('maps commit diffs including rename detection', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse([
-        {
-          old_path: 'src/old.ts',
-          new_path: 'src/new.ts',
-          new_file: false,
-          renamed_file: true,
-          deleted_file: false,
-        },
-        {
-          old_path: 'README.md',
-          new_path: 'README.md',
-          new_file: false,
-          renamed_file: false,
-          deleted_file: false,
-        },
-      ]),
-    );
-
-    const files = await provider.getCommitFiles(slug, 'c1');
-
-    expect(files).toEqual([
+  describe('getCommitFiles', () => {
+    const items = [
+      {
+        old_path: 'src/old.ts',
+        new_path: 'src/new.ts',
+        new_file: false,
+        renamed_file: true,
+        deleted_file: false,
+      },
+      {
+        old_path: 'README.md',
+        new_path: 'README.md',
+        new_file: false,
+        renamed_file: false,
+        deleted_file: false,
+      },
+    ];
+    const changes = [
       { path: 'src/new.ts', status: 'renamed', previousPath: 'src/old.ts' },
       { path: 'README.md', status: 'modified' },
-    ]);
+    ];
+
+    it('maps commit diffs including rename detection', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(items));
+
+      expect(await provider.getCommitFiles(slug, 'c1')).toEqual(changes);
+    });
+
+    it('compares with the parent it is given', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ commits: [], diffs: items }));
+
+      expect(await provider.getCommitFiles(slug, 'c1', 'p2')).toEqual(changes);
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toContain('/repository/compare?from=p2&to=c1&straight=true');
+    });
+
+    describe('of a large commit', () => {
+      const page = Array.from({ length: 100 }, (_, i) => ({ ...items[1], new_path: `${i}.md` }));
+      const requests = (): string[] =>
+        fetchMock.mock.calls.map(([url]) => String(url).split('/repository/')[1]);
+
+      it('has all of them from a comparison, for the pages may end too early', async () => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ commits: [], diffs: [...items, ...page] }));
+
+        const files = await provider.getCommitFiles(slug, 'c1');
+        expect(files).toHaveLength(102);
+        expect(files.slice(0, 2)).toEqual(changes);
+        expect(requests()).toEqual([
+          'commits/c1/diff?per_page=100&page=1',
+          'compare?from=c1%5E&to=c1&straight=true',
+        ]);
+      });
+
+      it.each([
+        ['has no parent', 404],
+        ['takes the host too long to compare', 503],
+      ])('reads page after page of one that %s', async (_, status) => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ message: 'no' }, { status }))
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(items));
+
+        const files = await provider.getCommitFiles(slug, 'c1');
+        expect(files).toHaveLength(202);
+        expect(files.slice(-2)).toEqual(changes);
+        expect(requests().slice(2)).toEqual([
+          'commits/c1/diff?per_page=100&page=2',
+          'commits/c1/diff?per_page=100&page=3',
+        ]);
+      });
+
+      it('does not give up what it has for a comparison that ended even earlier', async () => {
+        const cut = { commits: [], diffs: items, compare_timeout: true };
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(cut))
+          .mockResolvedValueOnce(jsonResponse(items));
+
+        expect(await provider.getCommitFiles(slug, 'c1')).toHaveLength(102);
+      });
+
+      it('has up to 3,000 of them from a comparison, which are more than the pages have', async () => {
+        const most = Array.from({ length: 30 }, () => page).flat();
+        const cut = { commits: [], diffs: most, compare_timeout: true };
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(cut));
+
+        expect(await provider.getCommitFiles(slug, 'c1')).toHaveLength(3000);
+      });
+
+      it('does not do with the pages when the host limits requests', async () => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ message: 'slow down' }, { status: 429 }));
+        const files = provider.getCommitFiles(slug, 'c1');
+        await expect(files).rejects.toMatchObject({ kind: 'rate-limited' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   it('builds GitLab web links', () => {

@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   CommitFileChange,
   CommitInfo,
+  FullCommit,
   ParsedRepoUrl,
   RepoBranchList,
   RepoFile,
@@ -20,6 +21,9 @@ import { GitProvider, RepoWebLinks } from '../git-provider';
 import { parseAzdUrl } from './azd-url';
 
 const API_VERSION = 'api-version=7.1';
+
+/** More changes than a commit has: without a number, Azure DevOps lists 100 of them or none. */
+const MAX_CHANGES = 100_000;
 
 /** Files above this size are not fetched into the viewer. */
 const MAX_FILE_SIZE_BYTES = 2_000_000;
@@ -42,6 +46,8 @@ interface AzdItem {
   gitObjectType: 'tree' | 'blob' | 'commit' | string;
   isFolder?: boolean;
   size?: number;
+  /** Only when asked for: the same as the first commit of `git log <version> -- <path>`. */
+  latestProcessedChange?: { commitId: string };
 }
 
 interface AzdCommit {
@@ -72,6 +78,7 @@ interface AzdChange {
 export class AzdProvider implements GitProvider {
   readonly id = 'azd';
   readonly label = 'Azure DevOps';
+  readonly namesMaker = true;
 
   private readonly tokens = inject(AccessTokens);
 
@@ -161,20 +168,21 @@ export class AzdProvider implements GitProvider {
     // JSON endpoint only inlines text content, so bytes go through blobs.
     const notFound = `"${path}" does not exist at ${ref.slice(0, 7)} — it may have been added later or deleted by this commit.`;
     const meta = await this.requestJson<AzdItem>(
-      `${repoApi(slug)}/items?path=${encodeURIComponent(`/${path}`)}&${versionParams(ref)}&${API_VERSION}`,
+      `${repoApi(slug)}/items?path=${encodeURIComponent(`/${path}`)}&${versionParams(ref)}&latestProcessedChange=true&${API_VERSION}`,
       { notFound },
     );
     if (kindOf(meta) !== 'file') {
       throw new RepoProviderError(`"${path}" is not a file at this commit.`, 'not-found');
     }
+    const maker = meta.latestProcessedChange?.commitId;
     if ((meta.size ?? 0) > MAX_FILE_SIZE_BYTES) {
-      return { kind: 'too-large', path, sha: meta.objectId, size: meta.size ?? 0 };
+      return { kind: 'too-large', path, sha: meta.objectId, size: meta.size ?? 0, maker };
     }
     const bytes = await this.requestBytes(
       `${repoApi(slug)}/blobs/${encodeURIComponent(meta.objectId)}?$format=octetStream&${API_VERSION}`,
       { notFound: `File "${path}" was not found.` },
     );
-    return this.toRepoFile(path, meta.objectId, bytes);
+    return { ...this.toRepoFile(path, meta.objectId, bytes), maker };
   }
 
   private toRepoFile(path: string, sha: string, bytes: Uint8Array): RepoFile {
@@ -206,14 +214,23 @@ export class AzdProvider implements GitProvider {
     params.set('searchCriteria.$top', String(perPage));
     params.set('searchCriteria.$skip', String(((options.page ?? 1) - 1) * perPage));
 
-    const data = await this.requestJson<{ value: AzdCommit[] }>(
-      `${repoApi(slug)}/commits?${params}&${API_VERSION}`,
-      { notFound: 'No commit history found for this ref or path.' },
-    );
-    return data.value.map((item) => mapCommit(item, slug));
+    const url = `${repoApi(slug)}/commits?${params}&${API_VERSION}`;
+    const notFound = 'No commit history found for this ref or path.';
+    const list = async (address: string, notFoundStatus?: number): Promise<CommitInfo[]> => {
+      const messages = { notFound, notFoundStatus };
+      const { value } = await this.requestJson<{ value: AzdCommit[] }>(address, messages);
+      return value.map((item) => mapCommit(item, slug));
+    };
+    try {
+      return await list(url);
+    } catch (error) {
+      if (!options.path || (error as RepoProviderError).kind !== 'not-found') throw error;
+      // The history of a file that is gone from the ref goes back from its last change there.
+      return list(`${url}&searchCriteria.itemVersion.versionOptions=previousChange`, 400);
+    }
   }
 
-  async getCommit(slug: RepoSlug, sha: string): Promise<CommitInfo> {
+  async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
     if (!SHA_PATTERN.test(sha)) {
       const message = 'Azure DevOps finds a commit only by its full id.';
       throw new RepoProviderError(message, 'invalid-ref');
@@ -222,16 +239,22 @@ export class AzdProvider implements GitProvider {
       `${repoApi(slug)}/commits/${encodeURIComponent(sha)}?${API_VERSION}`,
       { notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.` },
     );
-    return mapCommit(data, slug);
+    return { ...mapCommit(data, slug), parentShas: data.parents ?? [] };
   }
 
-  async getCommitFiles(slug: RepoSlug, sha: string): Promise<CommitFileChange[]> {
-    const data = await this.requestJson<{ changes: AzdChange[] }>(
-      `${repoApi(slug)}/commits/${encodeURIComponent(sha)}/changes?${API_VERSION}`,
+  /** The list at `commits/<sha>/changes` takes a sign-in even in public projects; these do not. */
+  async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
+    const commit = encodeURIComponent(sha);
+    const url = parent
+      ? `/diffs/commits?baseVersion=${encodeURIComponent(parent)}&baseVersionType=commit` +
+        `&targetVersion=${commit}&targetVersionType=commit&$top=${MAX_CHANGES}`
+      : `/commits/${commit}?changeCount=${MAX_CHANGES}`;
+    const data = await this.requestJson<{ changes?: AzdChange[] }>(
+      `${repoApi(slug)}${url}&${API_VERSION}`,
       { notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.` },
     );
     const files: CommitFileChange[] = [];
-    for (const change of data.changes) {
+    for (const change of data.changes ?? []) {
       const path = change.item.path?.replace(/^\//, '');
       if (!path || kindOf(change.item) === 'dir') continue;
       const type = change.changeType;
@@ -263,26 +286,17 @@ export class AzdProvider implements GitProvider {
     };
   }
 
-  private async requestJson<T>(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<T> {
+  private async requestJson<T>(url: string, messages: NotFound): Promise<T> {
     const response = await this.fetchChecked(url, messages);
     return (await response.json()) as T;
   }
 
-  private async requestBytes(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<Uint8Array> {
+  private async requestBytes(url: string, messages: NotFound): Promise<Uint8Array> {
     const response = await this.fetchChecked(url, messages);
     return new Uint8Array(await response.arrayBuffer());
   }
 
-  private async fetchChecked(
-    url: string,
-    messages: { notFound: string; notFoundKind?: 'not-found' | 'invalid-ref' },
-  ): Promise<Response> {
+  private async fetchChecked(url: string, messages: NotFound): Promise<Response> {
     // A personal access token authenticates as Basic auth with an empty
     // user name — the scheme Azure DevOps documents for PATs.
     const token = this.tokens.tokenFor('azd');
@@ -318,7 +332,7 @@ export class AzdProvider implements GitProvider {
         'unauthorized',
       );
     }
-    if (response.status === 404) {
+    if (response.status === 404 || response.status === messages.notFoundStatus) {
       throw new RepoProviderError(messages.notFound, messages.notFoundKind ?? 'not-found');
     }
     if (response.status === 429) {
@@ -332,6 +346,14 @@ export class AzdProvider implements GitProvider {
       'unknown',
     );
   }
+}
+
+/** What it means when Azure DevOps does not find what a request asks for. */
+interface NotFound {
+  readonly notFound: string;
+  readonly notFoundKind?: 'not-found' | 'invalid-ref';
+  /** The status it says so with, if not always 404. */
+  readonly notFoundStatus?: number;
 }
 
 /** `https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}` */
@@ -362,6 +384,6 @@ function mapCommit(item: AzdCommit, slug: RepoSlug): CommitInfo {
     htmlUrl:
       item.remoteUrl ??
       `https://dev.azure.com/${slug.owner}/_git/${encodeURIComponent(slug.repo)}/commit/${item.commitId}`,
-    parentShas: item.parents ?? [],
+    parentShas: item.parents ?? null,
   };
 }

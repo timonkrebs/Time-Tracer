@@ -25,6 +25,7 @@ import {
   CollapsedNode,
   CommitCompare,
   CommitNode,
+  GraphCommit,
   compareCommits,
   layoutBranchGraph,
 } from '../../core/util/branch-graph';
@@ -688,7 +689,7 @@ interface SizeScale {
                               path: file.path,
                               sha: commit.sha,
                               previousPath: file.previousPath,
-                              merge: commit.parentShas.length > 1,
+                              merge: commit.parentShas === null || commit.parentShas.length > 1,
                             })
                           "
                           [title]="'Open the diff of ' + file.path + ' at this commit'"
@@ -755,9 +756,9 @@ interface SizeScale {
                 {{ size.files }} {{ size.files === 1 ? 'file' : 'files' }}
               </span>
             }
-            @if (commit.parentShas.length > 0) {
+            @if (commit.parentShas?.length) {
               <span class="flex shrink-0 items-center gap-1 text-zinc-500">
-                {{ commit.parentShas.length === 1 ? 'parent' : 'parents' }}
+                {{ commit.parentShas?.length === 1 ? 'parent' : 'parents' }}
                 @for (parent of commit.parentShas; track parent) {
                   @if (isLoaded(parent)) {
                     <button
@@ -861,9 +862,9 @@ export class BranchExplorer {
   /**
    * A changed file was picked — open that commit's diff of it. For renames
    * and copies, `previousPath` names the old side so the diff shows the
-   * rename delta instead of a full-file add. `merge` flags a merge commit,
-   * whose sha lives outside the file's own history (`git log -- path`
-   * simplifies merges away) — the viewer re-anchors those.
+   * rename delta instead of a full-file add. `merge` flags what is or may be a
+   * merge commit: the file's own history passes over most of them (`git log -- path`),
+   * so the viewer looks for the commit that has changed the file.
    */
   readonly openFile = output<{
     path: string;
@@ -909,7 +910,10 @@ export class BranchExplorer {
   protected readonly loadingMore = computed(() => this.state()?.status === 'loading-more');
   protected readonly hasMore = computed(() => this.readyState()?.hasMore ?? false);
   protected readonly message = computed(() => this.readyState()?.message ?? null);
-  protected readonly parentsMissing = computed(() => this.readyState()?.parentsMissing === true);
+  /** Whether the host has not named the parents of every commit (Azure DevOps). */
+  protected readonly parentsMissing = computed(
+    () => this.readyState()?.commits.some(({ parentShas }) => parentShas === null) ?? false,
+  );
   protected readonly hasExpanded = computed(() => this.expanded().size > 0);
 
   protected readonly sizing = computed(() => this.sizes()?.status === 'sizing');
@@ -944,7 +948,7 @@ export class BranchExplorer {
     let maxMerge = 0;
     for (const [sha, size] of sizes) {
       const value = useLines ? size.additions + size.deletions : size.files;
-      if ((commits.get(sha)?.parentShas.length ?? 0) > 1) {
+      if ((commits.get(sha)?.parentShas?.length ?? 0) > 1) {
         if (value > maxMerge) maxMerge = value;
       } else if (value > maxPlain) {
         maxPlain = value;
@@ -1000,10 +1004,18 @@ export class BranchExplorer {
     return map;
   });
 
+  /** The commits as the layout takes them: one whose parents are not known stands alone. */
+  private readonly graphCommits = computed<readonly GraphCommit[]>(() =>
+    (this.readyState()?.commits ?? []).map((commit) => ({
+      ...commit,
+      parentShas: commit.parentShas ?? [],
+    })),
+  );
+
   private readonly graph = computed<BranchGraph | null>(() => {
     const state = this.readyState();
     if (!state) return null;
-    return layoutBranchGraph(state.commits, state.heads, {
+    return layoutBranchGraph(this.graphCommits(), state.heads, {
       expanded: this.expanded(),
       // Tagged commits keep their chips visible instead of folding into pills.
       pinned: new Set(this.tagsBySha().keys()),
@@ -1147,12 +1159,12 @@ export class BranchExplorer {
     if (!from || !to || from === to || !state) return null;
     // Unresolved parent links (Azure DevOps before "Connect commits") would
     // make every dot look like a root and the counts meaningless.
-    if (state.parentsMissing) return null;
+    if (this.parentsMissing()) return null;
     // Both shas must live in the current graph — a sha left over from a
     // previous repository/ref must not produce a bogus empty comparison.
     const commits = this.commitsBySha();
     if (!commits.has(from) || !commits.has(to)) return null;
-    return compareCommits(state.commits, from, to);
+    return compareCommits(this.graphCommits(), from, to);
   });
 
   /** Summary for the comparison bar; null while no comparison is complete. */

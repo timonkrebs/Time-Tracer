@@ -15,11 +15,11 @@ import {
   HunkOriginCandidate,
   HunkOriginScope,
   HunkOriginState,
-  LineTraceHit,
   LineTraceState,
   RenameCandidate,
   RenameState,
 } from '../../core/store/repo-store';
+import { LineTraceHit } from '../../core/store/trace-walk';
 import { RelatedFile } from '../../core/util/co-change';
 import { LineRange, formatRangeLabel } from '../../core/util/line-range';
 import { basename } from '../../core/util/path-label';
@@ -138,7 +138,7 @@ import { CopyButton } from './copy-button';
                   @ {{ abbrev(t.anchorSha) }}</span
                 >
               </span>
-              @if (t.commits.length > 0) {
+              @if (t.hits.length > 0) {
                 <app-copy-button
                   [value]="traceMarkdown(t)"
                   label="Copy"
@@ -192,11 +192,18 @@ import { CopyButton } from './copy-button';
                 <span class="font-mono">{{ abbrev(hit.commit.sha) }}</span>
                 <span class="truncate">{{ hit.commit.authorName }}</span>
                 <span class="shrink-0 text-indigo-300/80">{{ rangeLabel(hit.range) }}</span>
-                @if (hit.path !== path()) {
-                  <span class="truncate font-mono text-zinc-600">{{ hit.path }}</span>
-                }
                 <span class="ml-auto shrink-0">{{ when(hit.commit.authoredAt) }}</span>
               </span>
+              @if (hit.path !== path()) {
+                <span
+                  class="block truncate font-mono text-[11px] text-zinc-500"
+                  [title]="hit.path"
+                  >{{ hit.path }}</span
+                >
+              }
+              @if (hit.isOrigin) {
+                <span class="block text-[11px] text-zinc-500">Introduced these lines.</span>
+              }
             </button>
           }
           @if (t.status === 'computing') {
@@ -212,14 +219,16 @@ import { CopyButton } from './copy-button';
                 class="mx-3 my-2 rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
                 (click)="traceOlder.emit()"
               >
-                Search older commits
+                {{ t.message ? 'Try again' : 'Search older commits' }}
               </button>
-            } @else if (t.commits.length > 0) {
+            } @else {
               <div class="border-t border-zinc-800/50 px-3 py-2">
-                <p class="text-[11px] leading-4 text-zinc-600">
-                  The oldest commit above introduced these lines.
-                </p>
-                @if (t.origin) {
+                @if (t.origin; as origin) {
+                  @if (beginnings() > 1) {
+                    <p class="mb-1.5 text-[11px] leading-4 text-zinc-500">
+                      For {{ rangeLabel(origin.range) }} at {{ abbrev(origin.sha) }}:
+                    </p>
+                  }
                   @if (origins(); as o) {
                     @switch (o.status) {
                       @case ('searching') {
@@ -314,7 +323,7 @@ import { CopyButton } from './copy-button';
                   } @else {
                     <button
                       type="button"
-                      class="mt-1.5 rounded border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200 transition hover:bg-indigo-500/20"
+                      class="rounded border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200 transition hover:bg-indigo-500/20"
                       title="Search the commit's other files for where this block may have moved from"
                       (click)="searchOrigins.emit('commit')"
                     >
@@ -323,8 +332,6 @@ import { CopyButton } from './copy-button';
                   }
                 }
               </div>
-            } @else {
-              <p class="px-3 py-2 text-xs text-zinc-600">No commits changed these lines.</p>
             }
           }
         } @else {
@@ -504,6 +511,11 @@ export class FileHistory {
   readonly origins = input<HunkOriginState | null>(null);
   /** Files coupled to this one (from the co-change analysis); empty until run. */
   readonly related = input<readonly RelatedFile[]>([]);
+
+  /** With how many commits the traced lines begin. Only those of one are looked for elsewhere. */
+  protected readonly beginnings = computed(
+    () => this.trace()?.hits.filter(({ isOrigin }) => isOrigin).length ?? 0,
+  );
 
   /** The viewed commit (null: the current version), or undefined while it is not listed. */
   private readonly listedSha = computed(() => {

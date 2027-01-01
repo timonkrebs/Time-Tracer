@@ -56,7 +56,7 @@ describe('OwnershipPanel', () => {
   });
 
   it('surfaces the reason when blame is unavailable rather than annotating forever', async () => {
-    const blame = { status: 'unavailable', lines: [], truncated: false, place: -1, processed: 0 };
+    const blame = { status: 'unavailable', lines: [], truncated: false, reach: 30 };
     const message = 'Blame is only available for text files.';
     fixture.componentRef.setInput('blame', { ...blame, message });
     await fixture.whenStable();
@@ -83,7 +83,7 @@ describe('OwnershipPanel', () => {
   it('goes further back for lines without an author, one click at a time', async () => {
     let clicks = 0;
     fixture.componentInstance.blameOlder.subscribe(() => clicks++);
-    const blame = { status: 'ready', lines: [], truncated: true, place: 0, processed: 30 };
+    const blame = { status: 'ready', lines: [], truncated: true, reach: 30 };
     fixture.componentRef.setInput('blame', blame);
     fixture.componentRef.setInput('fileSummary', summarize(['older', 'older']));
     await fixture.whenStable();
@@ -112,7 +112,7 @@ describe('OwnershipPanel', () => {
     'expects no more when %s of the lines have got an author in the end',
     async (_, lines, all) => {
       const message = 'An older version of this file is too large to be read here.';
-      const blame = { status: 'ready', lines, truncated: false, place: 0, processed: 5, message };
+      const blame = { status: 'ready', lines, truncated: false, reach: 30, message };
       fixture.componentRef.setInput('blame', blame);
       fixture.componentRef.setInput('fileSummary', summarize(lines));
       const scan = {
@@ -207,7 +207,7 @@ describe('OwnershipPanel', () => {
       .mockImplementation(() => undefined);
     try {
       const lines = [line('Ada'), 'older' as const, 'older' as const, null];
-      const blame = { lines, truncated: true, place: 0, processed: 30 };
+      const blame = { lines, truncated: true, reach: 30 };
       fixture.componentRef.setInput('blame', { ...blame, status: 'computing' });
       fixture.componentRef.setInput('fileSummary', summarize(lines));
       await fixture.whenStable();
@@ -222,8 +222,8 @@ describe('OwnershipPanel', () => {
       // Author shares cover only attributed lines; the remainder must be visible
       // in the export, not silently dropped.
       expect(csv).toContain('(unattributed: from commits further back),2');
-      expect(csv).toContain('(unattributed: an older version is too large to be read),1');
-      expect(JSON.parse(json)).toMatchObject({ olderLines: 2, unreadableLines: 1 });
+      expect(csv).toContain('(unattributed: their commit is not known),1');
+      expect(JSON.parse(json)).toMatchObject({ olderLines: 2, unknownLines: 1 });
 
       fixture.componentRef.setInput('fileSummary', FILE_SUMMARY); // every line has an author
       await fixture.whenStable();

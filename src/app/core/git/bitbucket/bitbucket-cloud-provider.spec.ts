@@ -254,6 +254,20 @@ describe('BitbucketCloudProvider', () => {
     expect(file).toMatchObject({ kind: 'text', text: 'hello world\n', sha: 'c1' });
   });
 
+  it('tells the list of a folder from a JSON file', async () => {
+    const sha = 'c1'.padEnd(40, '0');
+    const answer = (type: string): Response =>
+      new Response('{"values": []}', { headers: { 'content-type': type } });
+    fetchMock.mockResolvedValueOnce(answer('application/json; charset=utf-8'));
+    await expect(provider.getFileAtRef(slug, 'docs', sha)).rejects.toMatchObject({
+      kind: 'not-found',
+    });
+    fetchMock.mockResolvedValueOnce(answer('application/json'));
+    expect(await provider.getFileAtRef(slug, 'values.json', sha)).toMatchObject({
+      text: '{"values": []}',
+    });
+  });
+
   it('uses the filehistory endpoint when a path is given', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -292,6 +306,22 @@ describe('BitbucketCloudProvider', () => {
       authorEmail: 'ada@example.com',
       parentShas: ['p1'],
     });
+  });
+
+  it('lists the commits of a file that the branch does not have any more', async () => {
+    fetchMock.mockImplementation(async (address: string) => {
+      const { pathname, searchParams } = new URL(address);
+      if (!pathname.endsWith('/commits/main')) return jsonResponse({}, { status: 404 });
+      expect(searchParams.get('path')).toBe('src/old.ts');
+      const hash = searchParams.get('page') === '2' ? 'c1' : 'c2';
+      return jsonResponse({ values: [{ hash, message: hash, date: '2026-01-01T00:00:00Z' }] });
+    });
+
+    const options = { ref: 'main', path: 'src/old.ts' };
+    expect(await provider.listCommits(slug, options)).toMatchObject([{ sha: 'c2' }]);
+    expect(await provider.listCommits(slug, { ...options, page: 2 })).toMatchObject([
+      { sha: 'c1' },
+    ]);
   });
 
   it('pages file history through the opaque next cursors', async () => {
@@ -341,6 +371,17 @@ describe('BitbucketCloudProvider', () => {
 
     expect(page3.map((commit) => commit.sha)).toEqual(['c3']);
     expect(String(fetchMock.mock.calls[2][0])).toBe('https://api.bitbucket.org/next-2');
+  });
+
+  it('compares a commit with the parent it is given, which Bitbucket wants last', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ values: [{ status: 'added', old: null, new: { path: 'new.ts' } }] }),
+    );
+
+    const files = await provider.getCommitFiles(slug, 'c1', 'p2');
+
+    expect(files).toEqual([{ path: 'new.ts', status: 'added' }]);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/diffstat/c1..p2?');
   });
 
   it('maps a commit diffstat including renames', async () => {
