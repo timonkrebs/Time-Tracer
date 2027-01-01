@@ -61,6 +61,7 @@ describe('GithubProvider', () => {
   it('maps tree entries including submodules', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
+        sha: 'c9',
         truncated: true,
         tree: [
           { path: 'src', type: 'tree', sha: 't1' },
@@ -73,14 +74,44 @@ describe('GithubProvider', () => {
     const tree = await provider.getTree(slug, 'main');
 
     expect(fetchMock.mock.calls[0][0]).toBe(
-      'https://api.github.com/repos/acme/rocket/git/trees/main?recursive=1',
+      'https://api.github.com/repos/acme/rocket/git/trees/heads%2Fmain?recursive=1',
     );
     expect(tree.truncated).toBe(true);
+    expect(tree.commit).toBe('c9');
     expect(tree.entries).toEqual([
       { path: 'src', name: 'src', kind: 'dir', sha: 't1' },
       { path: 'src/main.ts', name: 'main.ts', kind: 'file', sha: 'b1', size: 42 },
       { path: 'vendored', name: 'vendored', kind: 'submodule', sha: 'c1' },
     ]);
+  });
+
+  it('does not take what GitHub says about a tag for a commit', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('{}', { status: 404 }))
+      .mockResolvedValueOnce(jsonResponse({ sha: 'tag9', truncated: false, tree: [] }));
+
+    const tree = await provider.getTree(slug, 'v1.0');
+
+    expect(fetchMock.mock.calls[1][0]).toContain('/git/trees/v1.0?recursive=1');
+    expect(tree.commit).toBeUndefined();
+  });
+
+  it('lists the files of a commit by its id alone', async () => {
+    const id = 'a'.repeat(40);
+    fetchMock.mockResolvedValue(jsonResponse({ sha: id, truncated: false, tree: [] }));
+
+    await provider.getTree(slug, id);
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `https://api.github.com/repos/acme/rocket/git/trees/${id}?recursive=1`,
+    ]);
+  });
+
+  it('does not ask for a tag when it could not ask for the branch', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 401 }));
+
+    await expect(provider.getTree(slug, 'main')).rejects.toMatchObject({ kind: 'unauthorized' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('decodes text blobs from base64 with embedded newlines', async () => {

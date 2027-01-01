@@ -12,7 +12,7 @@ import { AccessTokens } from '../../core/git/access-tokens';
 import { GitProvider, ProviderRegistry } from '../../core/git/git-provider';
 import { normalizeInstanceHost } from '../../core/git/host-url';
 import { LocalRepos, supportsLocalRepos } from '../../core/git/local/local-repos';
-import { ParsedRepoUrl, toRepoProviderError } from '../../core/models';
+import { ParsedRepoUrl, isCommitId, toRepoProviderError } from '../../core/models';
 import { RecentRepos, RecentRepo } from '../../core/store/recent-repos';
 import { ThemeToggle } from '../shared/theme-toggle';
 
@@ -26,9 +26,6 @@ const EXAMPLES = [
   'roc-lang/roc',
   'torvalds/linux',
 ];
-
-/** Full commit shas need no ref/path disambiguation — they never contain `/`. */
-const COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 /** Self-hostable provider flavors offered in the custom-instance form. */
 const CUSTOM_FLAVORS = [
@@ -739,7 +736,7 @@ export class LoaderPage {
     // wrong for refs containing `/` (e.g. `feature/foo`). Let the provider
     // re-split against the repo's actual refs.
     let { ref, path } = parsed;
-    if (ref && path && provider.resolveRefPath && !COMMIT_SHA_PATTERN.test(ref)) {
+    if (ref && path && provider.resolveRefPath && !isCommitId(ref)) {
       this.busyAction.set(action);
       try {
         const resolved = await provider.resolveRefPath(

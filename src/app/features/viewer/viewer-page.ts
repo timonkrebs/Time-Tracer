@@ -1626,7 +1626,7 @@ export class ViewerPage {
     const lookUp = async (): Promise<string | undefined> => {
       if (at) return at;
       await this.store.loadHistory(path);
-      return (await this.store.lastTouch(path, this.store.ref() ?? 'HEAD'))?.sha;
+      return (await this.store.lastTouch(path, null))?.sha;
     };
     void this.step(lookUp, (anchor) => {
       if (!anchor) return;

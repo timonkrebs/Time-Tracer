@@ -567,13 +567,18 @@ export class RepoStore {
   private readonly notes = new Map<string, LaterVersion>();
   /** For each path, how many versions blame may read on a host, if more than at first. */
   private readonly blameReach = new Map<string, number>();
+  /**
+   * The commit that the files on screen belong to, or the branch if the host does not name it.
+   * What belongs to them is asked for by this: others may push to the branch meanwhile.
+   */
+  private tip?: string;
   /** The commits that touched a path, for every path whose history was needed. */
   private readonly histories = new HistoryLoader(
     HISTORY_PAGE_SIZE,
     (path, page, from) => {
       const slug = this._slug()!;
       const options = {
-        ref: from ?? this.ref() ?? undefined,
+        ref: from ?? this.tip,
         path,
         perPage: HISTORY_PAGE_SIZE,
         ...(page > 1 ? { page } : {}),
@@ -592,10 +597,10 @@ export class RepoStore {
       const slug = this._slug()!;
       return { slug, provider: this.registry.byId(slug.provider) };
     },
-    ref: () => this.ref(),
+    tip: () => this.tip,
     commit: (sha) => this.resolveCommit(this._slug()!, sha),
     known: (commit) => this._commitsBySha().get(commit.sha) ?? commit,
-    file: (path, sha) => this.fileAt(path, sha === this.ref() ? null : sha),
+    file: (path, sha) => this.fileAt(path, sha === this.tip ? null : sha),
     changes: (sha, parent) => this.changedFiles(this._slug()!, sha, parent),
     tree: async (sha) => {
       const { entries, truncated } = await this.treeAt(this._slug()!, sha);
@@ -989,8 +994,10 @@ export class RepoStore {
       this._metadata.set(metadata);
       this._phase.set('tree');
 
-      const tree = await provider.getTree(slug, ref ?? metadata.defaultBranch);
+      const name = ref ?? metadata.defaultBranch;
+      const tree = await provider.getTree(slug, name);
       if (seq !== this.loadSeq) return;
+      this.tip = tree.commit ?? name;
       this._entries.set(tree.entries);
       this._truncated.set(tree.truncated);
       this.lastLoadedRef = ref;
@@ -1505,7 +1512,7 @@ export class RepoStore {
     at: string | null,
   ): Promise<CommitInfo | null> {
     const listed = commits.find(({ sha }) => sha === at);
-    return listed ?? this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
+    return listed ?? this.lastTouch(path, at);
   }
 
   /** How many commits a version on screen is looked for in, unless the reader asks for more. */
@@ -1513,9 +1520,12 @@ export class RepoStore {
     return this.hasLocalData() ? Infinity : SEARCHED_COMMITS;
   }
 
-  /** The commit that made the version `path` has at `ref`; see {@link FilePast.maker}. */
-  lastTouch(path: string, ref: string): Promise<CommitInfo | null> {
-    return this._slug() ? this.past.maker(path, ref) : Promise.resolve(null);
+  /**
+   * The commit that made the version `path` has at `ref` (null: the current one); see
+   * {@link FilePast.maker}.
+   */
+  lastTouch(path: string, ref: string | null): Promise<CommitInfo | null> {
+    return this._slug() ? this.past.maker(path, ref ?? this.tip ?? 'HEAD') : Promise.resolve(null);
   }
 
   /**
@@ -1531,7 +1541,7 @@ export class RepoStore {
     // A host may have no list for a path that the branch does not have any more.
     const isGone = at !== null && error?.kind === 'not-found';
     if (pages === 0 && error && !isGone) throw error;
-    const maker = wanted() ? await this.lastTouch(path, at ?? this.ref() ?? 'HEAD') : null;
+    const maker = wanted() ? await this.lastTouch(path, at) : null;
     if (maker) return maker;
     throw new RepoProviderError('No commit history found for this file.', 'not-found');
   }
@@ -1702,7 +1712,7 @@ export class RepoStore {
     this.graphCommitSource.clear();
     this._branchGraph.set({ status: 'loading' });
     try {
-      const options = { ref, perPage: GRAPH_PAGE_SIZE };
+      const options = { ref: this.tip ?? ref, perPage: GRAPH_PAGE_SIZE };
       const commits = await this.ask(slug, (provider) => provider.listCommits(slug, options));
       if (run !== this.graphRun) return;
       this.mergeGraphPage(ref, commits, 1);
@@ -1759,7 +1769,8 @@ export class RepoStore {
     let failure: string | undefined;
     for (const [branch, paging] of pending) {
       try {
-        const options = { ref: branch, perPage: GRAPH_PAGE_SIZE, page: paging.page + 1 };
+        const ref = this.graphHeads.get(branch) ?? branch;
+        const options = { ref, perPage: GRAPH_PAGE_SIZE, page: paging.page + 1 };
         const commits = await this.ask(slug, (provider) => provider.listCommits(slug, options));
         if (run !== this.graphRun) return;
         this.mergeGraphPage(branch, commits, paging.page + 1);
@@ -2226,7 +2237,7 @@ export class RepoStore {
       const provider = this.registry.byId(slug.provider);
       if (provider.primeHistories) {
         try {
-          await provider.primeHistories(slug, this.ref() ?? 'HEAD');
+          await provider.primeHistories(slug, this.tip ?? 'HEAD');
         } catch {
           // Ignore — blame will load each file's history the slower way.
         }
@@ -2449,7 +2460,7 @@ export class RepoStore {
 
       // A single file's history goes on under its previous name, from the commit
       // before the rename, like `git log --follow`.
-      let ref = this.ref() ?? undefined;
+      let ref = this.tip;
       let path = focus;
       for (let page = 1; !complete && commits.length < cap;) {
         const options = { ref, path, perPage: WALK_PAGE_SIZE, page };
@@ -2534,7 +2545,7 @@ export class RepoStore {
     live: () => boolean,
   ): Promise<void> {
     const provider = this.registry.byId(slug.provider);
-    const ref = this.ref() ?? undefined;
+    const ref = this.tip;
     const lookedUp = new Set<string>();
     try {
       for (let requests = 0; requests < MISSING_FILE_REQUESTS; requests++) {
@@ -2597,7 +2608,7 @@ export class RepoStore {
     const slug = this._slug();
     if (!slug || this._phase() !== 'ready') return;
     const provider = this.registry.byId(slug.provider);
-    const ref = this.ref() ?? undefined;
+    const ref = this.tip;
 
     const run = ++this.survivalRun;
     const seq = this.loadSeq;
@@ -3348,7 +3359,7 @@ export class RepoStore {
 
     // A file missing from a truncated listing may well be there.
     const entry = this.entriesByPath().get(path);
-    const ref = at ?? (!entry && this._truncated() ? this.ref() : null);
+    const ref = at ?? (!entry && this._truncated() ? this.tip : null);
     let fetcher: () => Promise<RepoFile>;
     if (ref) {
       fetcher = () => provider.getFileAtRef(slug, path, ref);
@@ -3357,7 +3368,7 @@ export class RepoStore {
         const message = 'This file does not exist at the current ref.';
         return { status: 'error', path, message, kind: 'not-found' };
       }
-      fetcher = () => provider.getFile(slug, entry, this.ref()!);
+      fetcher = () => provider.getFile(slug, entry, this.tip!);
     }
 
     try {
@@ -3464,7 +3475,7 @@ export class RepoStore {
     const seq = this.loadSeq;
     try {
       const commits = await this.registry.byId(slug.provider).listCommits(slug, {
-        ref: this.ref() ?? undefined,
+        ref: this.tip,
         perPage: LOCAL_AUTHOR_COMMITS,
       });
       if (seq === this.loadSeq) this.cacheCommits(commits);

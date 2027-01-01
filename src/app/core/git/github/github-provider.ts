@@ -15,6 +15,7 @@ import {
   RepoTagList,
   RepoTree,
   TreeEntry,
+  isCommitId,
 } from '../../models';
 import { base64ToBytes, bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { AccessTokens } from '../access-tokens';
@@ -53,6 +54,8 @@ interface GithubRepoResponse {
 }
 
 interface GithubTreeResponse {
+  /** What was asked for: the commit that a branch has come to, or the tree itself. */
+  sha: string;
   truncated: boolean;
   tree: {
     path: string;
@@ -236,11 +239,21 @@ export class GithubProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
-    const data = await this.request<GithubTreeResponse>(
-      slug,
-      `/repos/${enc(slug.owner)}/${enc(slug.repo)}/git/trees/${enc(ref)}?recursive=1`,
-      { notFound: `Ref "${ref}" was not found in this repository.`, notFoundKind: 'invalid-ref' },
-    );
+    const list = (name: string): Promise<GithubTreeResponse> =>
+      this.request(
+        slug,
+        `/repos/${enc(slug.owner)}/${enc(slug.repo)}/git/trees/${enc(name)}?recursive=1`,
+        { notFound: `Ref "${ref}" was not found in this repository.`, notFoundKind: 'invalid-ref' },
+      );
+    // For a branch, GitHub answers with the id of the commit it has come to. What it says for a
+    // tag need not be a commit, but that one stays where it is.
+    const branch = isCommitId(ref)
+      ? null
+      : await list(`heads/${ref}`).catch((error: RepoProviderError) => {
+          if (error.kind === 'invalid-ref') return null;
+          throw error;
+        });
+    const data = branch ?? (await list(ref));
     const entries: TreeEntry[] = data.tree.map((item) => ({
       path: item.path,
       name: item.path.slice(item.path.lastIndexOf('/') + 1),
@@ -248,7 +261,7 @@ export class GithubProvider implements GitProvider {
       sha: item.sha,
       ...(item.size !== undefined ? { size: item.size } : {}),
     }));
-    return { entries, truncated: data.truncated };
+    return { entries, truncated: data.truncated, commit: branch?.sha };
   }
 
   async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {

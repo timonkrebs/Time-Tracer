@@ -106,6 +106,7 @@ describe('BitbucketCloudProvider', () => {
     );
     expect(String(fetchMock.mock.calls[1][0])).toContain('/src/cafebabe/');
     expect(tree.entries[0]).toMatchObject({ path: 'README.md', sha: 'cafebabe' });
+    expect(tree.commit).toBe('cafebabe');
   });
 
   it('falls back to tags when a slash-containing ref is not a branch', async () => {

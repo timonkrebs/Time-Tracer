@@ -54,7 +54,7 @@ describe('FilePast', () => {
     past = new FilePast({
       histories,
       repo: () => ({ slug, provider: provider as unknown as GitProvider }),
-      ref: () => 'main',
+      tip: () => 'main',
       commit: async (sha) => {
         const known = commits.get(sha);
         if (known) return known;

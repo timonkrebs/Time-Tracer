@@ -49,8 +49,8 @@ const TOO_LARGE: UnknownVersion = {
 export interface PastSource {
   readonly histories: HistoryLoader;
   readonly repo: () => { slug: RepoSlug; provider: GitProvider };
-  /** The name of the snapshot on screen. */
-  readonly ref: () => string | null;
+  /** What the current versions are asked for by: their commit, or the name of the branch. */
+  readonly tip: () => string | undefined;
   readonly commit: (sha: string) => Promise<FullCommit>;
   /** The same commit with its parents, if those are known by now. */
   readonly known: (commit: CommitInfo) => CommitInfo;
@@ -106,7 +106,7 @@ export class FilePast {
     }
     const listed = this.listed(path, ref);
     if (listed) return listed;
-    const { commits } = await this.listing(path, ref === this.source.ref() ? null : ref);
+    const { commits } = await this.listing(path, ref === this.source.tip() ? null : ref);
     return commits[0] ?? null;
   }
 

@@ -65,7 +65,7 @@ class FakeProvider implements GitProvider {
   metadataResult: () => Promise<RepoMetadata> = () => Promise.resolve(metadata);
   treeResult: (ref: string) => Promise<RepoTree> = () =>
     Promise.resolve({ entries, truncated: false });
-  fileResult: (entry: TreeEntry) => Promise<RepoFile> = (entry) =>
+  fileResult: (entry: TreeEntry, ref: string) => Promise<RepoFile> = (entry) =>
     Promise.resolve({
       kind: 'text',
       path: entry.path,
@@ -124,9 +124,9 @@ class FakeProvider implements GitProvider {
     this.treeRefs.push(ref);
     return this.treeResult(ref);
   }
-  getFile(_slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {
+  getFile(_slug: RepoSlug, entry: TreeEntry, ref: string): Promise<RepoFile> {
     this.fileCalls.push(entry.path);
-    return this.fileResult(entry);
+    return this.fileResult(entry, ref);
   }
   getFileAtRef(_slug: RepoSlug, path: string, ref: string): Promise<RepoFile> {
     this.fileAtRefCalls.push({ path, ref });
@@ -603,12 +603,12 @@ describe('RepoStore', () => {
   });
 
   it('asks for a file that is missing from a truncated listing', async () => {
-    provider.treeResult = () => Promise.resolve({ entries, truncated: true });
+    provider.treeResult = () => Promise.resolve({ entries, truncated: true, commit: 'c9' });
     await store.loadRepo(slug);
 
     await store.openFile('z/last.ts');
 
-    expect(provider.fileAtRefCalls).toEqual([{ path: 'z/last.ts', ref: 'main' }]);
+    expect(provider.fileAtRefCalls).toEqual([{ path: 'z/last.ts', ref: 'c9' }]);
     expect(store.selectedFile()?.status).toBe('ready');
   });
 
@@ -1597,7 +1597,7 @@ describe('RepoStore', () => {
         clockAhead.serve(provider, 'm', 'local');
         const elsewhere = [commit('z')]; // what the branch on screen has
         provider.listCommitsResult = ({ ref }) =>
-          Promise.resolve(ref === 'main' ? elsewhere : [commit('b0'), commit('c1', ['g'])]);
+          Promise.resolve(ref === 'm' ? elsewhere : [commit('b0'), commit('c1', ['g'])]);
         await store.loadRepo({ provider: 'local', owner: 'local', repo: 'rocket' });
 
         expect(await older('c1')).toBe('b0');
@@ -4548,10 +4548,10 @@ describe('RepoStore', () => {
     it('passes over a listed file that is not there, such as a submodule', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
       const { fileResult } = provider;
-      provider.fileResult = (entry) =>
+      provider.fileResult = (entry, ref) =>
         entry.path === 'README.md'
           ? Promise.reject(new RepoProviderError('File was not found.', 'not-found'))
-          : fileResult(entry);
+          : fileResult(entry, ref);
 
       await store.computeFolderOwnership('');
 
@@ -4734,7 +4734,7 @@ describe('RepoStore', () => {
       const first = Array.from({ length: 100 }, (_, i) =>
         commit(`m${100 - i}`, 100 - i > 1 ? [`m${100 - i - 1}`] : []),
       );
-      answer({ main: [first, [commit('m0')]] });
+      answer({ main: [first], m100: [first, [commit('m0')]] });
 
       await store.loadBranchGraph();
       let graph = store.branchGraph();
@@ -4746,7 +4746,8 @@ describe('RepoStore', () => {
       if (graph?.status !== 'ready') return;
       expect(graph.commits.length).toBe(101);
       expect(graph.hasMore).toBe(false);
-      expect(provider.listCommitsCalls.at(-1)).toEqual({ ref: 'main', perPage: 100, page: 2 });
+      // From the same commit as before, whatever was pushed meanwhile.
+      expect(provider.listCommitsCalls.at(-1)).toEqual({ ref: 'm100', perPage: 100, page: 2 });
     });
 
     it('merges an added branch into one deduped DAG', async () => {
@@ -5745,7 +5746,7 @@ describe('RepoStore', () => {
         await store.computeCoChange();
         expect(names()).toHaveLength(2);
 
-        provider.fileResult = async (entry) => ({ ...(await answer(entry)), text }) as RepoFile;
+        provider.fileResult = async (...of) => ({ ...(await answer(...of)), text }) as RepoFile;
         await store.computeCoChange();
         expect(names()).toEqual(['Timon Krebs']);
       });
@@ -6498,6 +6499,110 @@ describe('RepoStore', () => {
       expect(report.trackedLines).toBe(2);
       expect(report.curve.deaths).toBe(0);
       expect(report.aliveLines).toBe(0);
+    });
+  });
+
+  describe('what others push while the page is open', () => {
+    /** When x is on screen, c3 rewrites the line that c2 has added, and c4 follows. */
+    const past = new FakePast([
+      [commit('c4', ['c3']), 'A\nC\nD\n'],
+      [commit('c3', ['x']), 'A\nC\n'],
+      [commit('x', ['c2']), 'A\nB\n'],
+      [commit('c2', ['c1']), 'A\nB\n'],
+      [commit('c1'), 'A\n'],
+    ]);
+
+    describe.each<Served>(['host', 'azure', 'gitlab', 'local'])('(%s)', (as) => {
+      beforeEach(async () => {
+        past.serve(provider, 'x', as);
+        await store.loadRepo({ ...slug, provider: provider.id });
+      });
+
+      it('is no part of the past of a file', async () => {
+        await store.openFile('README.md');
+        past.serve(provider, 'c4', as);
+
+        await store.loadHistory('README.md');
+        await store.loadBlame('README.md');
+
+        expect(store.history().map(({ sha }) => sha)).toEqual(['c2', 'c1']);
+        const lines = store.selectedBlame()!.lines;
+        expect(lines).toMatchObject([{ commit: { sha: 'c1' } }, { commit: { sha: 'c2' } }]);
+        expect(await store.olderCommit('README.md', null)).toMatchObject({ sha: 'c2' });
+        // Nothing was asked for twice. A folder also knows who is who.
+        const people = as === 'local' ? [expect.objectContaining({ ref: 'x' })] : [];
+        const listed = expect.objectContaining({ ref: 'x', path: 'README.md' });
+        expect(provider.listCommitsCalls).toEqual([listed, ...people]);
+        expect(provider.fileAtRefCalls).toEqual([{ path: 'README.md', ref: 'c1' }]);
+      });
+
+      it('is not in a file that is opened later', async () => {
+        past.serve(provider, 'c4', as);
+        await store.openFile('README.md');
+
+        expect(store.selectedFile()).toMatchObject({ file: { text: 'A\nB\n' } });
+      });
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['the owners of a folder', () => store.computeFolderOwnership('')],
+      ['Insights, which looks for a file that is gone', () => store.computeCoChange()],
+      ['the Age analysis', () => store.computeSurvival()],
+      ['the Branch Explorer', () => store.loadBranchGraph()],
+    ])('is no part of %s', async (_, open) => {
+      provider.treeResult = () => Promise.resolve({ entries, truncated: false, commit: 'x' });
+      provider.listCommitsResult = () => Promise.resolve([commit('x')]);
+      provider.commitFilesResult = () => Promise.resolve([{ path: 'gone.ts', status: 'modified' }]);
+      await store.loadRepo(slug);
+
+      await open();
+
+      const asked = [...provider.listCommitsCalls, ...provider.fileAtRefCalls];
+      const refs = [...asked.map(({ ref }) => ref), ...provider.primeHistoriesCalls];
+      expect(new Set(refs)).toEqual(new Set(['x']));
+    });
+
+    it('is no reason to ask for the commit of another branch', async () => {
+      const late = deferred<RepoTree>();
+      const tree = (sha: string): RepoTree => ({ entries, truncated: false, commit: sha });
+      provider.treeResult = (ref) => (ref === 'dev' ? late.promise : Promise.resolve(tree('x')));
+      const first = store.loadRepo(slug, 'dev');
+      await vi.waitFor(() => expect(provider.treeRefs).toEqual(['dev']));
+      await store.loadRepo(slug);
+      late.resolve(tree('d1'));
+      await first;
+
+      await store.loadHistory('README.md');
+
+      expect(provider.listCommitsCalls).toMatchObject([{ ref: 'x' }]);
+    });
+
+    it('is there once the branch is loaded again', async () => {
+      past.serve(provider, 'x');
+      await store.loadRepo(slug);
+      past.serve(provider, 'c4');
+
+      await store.loadRepo(slug, undefined, { force: true });
+      await store.openFile('README.md');
+      await store.loadHistory('README.md');
+
+      expect(store.selectedFile()).toMatchObject({ file: { text: 'A\nC\nD\n' } });
+      expect(store.history().map(({ sha }) => sha)).toEqual(['c4', 'c3', 'c2', 'c1']);
+    });
+
+    it('stays away when it could not be loaded', async () => {
+      past.serve(provider, 'x');
+      await store.loadRepo(slug);
+      past.serve(provider, 'c4');
+      provider.treeResult = () => Promise.reject(new RepoProviderError('Down', 'network'));
+
+      await store.loadRepo(slug, undefined, { force: true });
+      store.exploreAnyway();
+      await store.openFile('README.md');
+      await store.loadHistory('README.md');
+
+      expect(store.selectedFile()).toMatchObject({ file: { text: 'A\nB\n' } });
+      expect(store.history().map(({ sha }) => sha)).toEqual(['c2', 'c1']);
     });
   });
 });

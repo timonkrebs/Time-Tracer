@@ -50,7 +50,7 @@ export type Served = 'host' | 'azure' | 'gitlab' | 'local';
 interface FakeProvider extends Pick<GitProvider, 'lastChange' | 'previousPath' | 'primeHistories'> {
   id: string;
   namesMaker?: boolean;
-  fileResult: (entry: TreeEntry) => Promise<RepoFile>;
+  fileResult: (entry: TreeEntry, ref: string) => Promise<RepoFile>;
   fileAtRefResult: (path: string, ref: string) => Promise<RepoFile>;
   listCommitsResult: (options: {
     ref?: string;
@@ -175,8 +175,8 @@ export class FakePast {
       const found = await file(path, ref);
       return provider.namesMaker ? { ...found, maker: this.maker(path, shaOf(ref)).sha } : found;
     };
-    provider.fileResult = ({ path }) =>
-      as === 'gitlab' ? provider.fileAtRefResult(path, tip) : file(path, tip);
+    provider.fileResult = ({ path }, ref) =>
+      as === 'gitlab' ? provider.fileAtRefResult(path, ref) : file(path, ref);
     provider.commitResult = async (sha) => this.commits.find((entry) => entry.sha === sha)!;
     provider.commitFilesResult = async (sha, parent) =>
       this.changes(sha, parent ?? this.commits.find((entry) => entry.sha === sha)!.parentShas[0]);
@@ -189,7 +189,7 @@ export class FakePast {
           sha: `blob of ${text}`,
         }),
       );
-      return { entries, truncated: false };
+      return { entries, truncated: false, commit: shaOf(ref) };
     };
     provider.listCommitsResult = async ({ ref, path = 'README.md', page = 1, perPage = 30 }) => {
       const list =

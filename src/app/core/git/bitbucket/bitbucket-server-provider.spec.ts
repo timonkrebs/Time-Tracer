@@ -123,7 +123,8 @@ describe('BitbucketServerProvider', () => {
     const tree = await provider.getTree(slug, 'main');
 
     expect(fetchMock.mock.calls[0][0]).toContain('/commits?until=main&limit=1');
-    expect(fetchMock.mock.calls[1][0]).toContain('/files?at=main&limit=1000&start=0');
+    expect(fetchMock.mock.calls[1][0]).toContain('/files?at=c1&limit=1000&start=0');
+    expect(tree.commit).toBe('c1');
     expect(tree.entries).toEqual([
       { path: 'README.md', name: 'README.md', kind: 'file', sha: 'c1' },
       { path: 'src/app.ts', name: 'app.ts', kind: 'file', sha: 'c1' },

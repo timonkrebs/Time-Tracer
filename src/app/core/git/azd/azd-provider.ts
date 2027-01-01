@@ -14,6 +14,7 @@ import {
   RepoTree,
   TreeEntry,
   TreeEntryKind,
+  isCommitId,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { AccessTokens } from '../access-tokens';
@@ -31,8 +32,6 @@ const MAX_FILE_SIZE_BYTES = 2_000_000;
 /** Branches fetched in one request; a full response marks the list truncated. */
 const MAX_BRANCHES = 1000;
 
-const SHA_PATTERN = /^[0-9a-f]{40}$/i;
-
 interface AzdRepoResponse {
   name: string;
   defaultBranch?: string;
@@ -43,6 +42,8 @@ interface AzdRepoResponse {
 interface AzdItem {
   path: string;
   objectId: string;
+  /** The commit that was asked for, also by the name of a branch. */
+  commitId?: string;
   gitObjectType: 'tree' | 'blob' | 'commit' | string;
   isFolder?: boolean;
   size?: number;
@@ -149,7 +150,7 @@ export class AzdProvider implements GitProvider {
     if (entries.length === 0) {
       throw new RepoProviderError('This repository is empty.', 'empty-repo');
     }
-    return { entries, truncated: false };
+    return { entries, truncated: false, commit: data.value[0].commitId };
   }
 
   async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {
@@ -208,7 +209,7 @@ export class AzdProvider implements GitProvider {
       params.set('searchCriteria.itemVersion.version', options.ref);
       params.set(
         'searchCriteria.itemVersion.versionType',
-        SHA_PATTERN.test(options.ref) ? 'commit' : 'branch',
+        isCommitId(options.ref) ? 'commit' : 'branch',
       );
     }
     params.set('searchCriteria.$top', String(perPage));
@@ -231,7 +232,7 @@ export class AzdProvider implements GitProvider {
   }
 
   async getCommit(slug: RepoSlug, sha: string): Promise<FullCommit> {
-    if (!SHA_PATTERN.test(sha)) {
+    if (!isCommitId(sha)) {
       const message = 'Azure DevOps finds a commit only by its full id.';
       throw new RepoProviderError(message, 'invalid-ref');
     }
@@ -279,7 +280,7 @@ export class AzdProvider implements GitProvider {
   webLinks(slug: RepoSlug, ref: string, path?: string): RepoWebLinks {
     const repoUrl = `https://dev.azure.com/${slug.owner}/_git/${encodeURIComponent(slug.repo)}`;
     if (!path) return { repoUrl };
-    const version = SHA_PATTERN.test(ref) ? `GC${ref}` : `GB${ref}`;
+    const version = isCommitId(ref) ? `GC${ref}` : `GB${ref}`;
     return {
       repoUrl,
       fileUrl: `${repoUrl}?path=${encodeURIComponent(`/${path}`)}&version=${encodeURIComponent(version)}`,
@@ -369,7 +370,7 @@ function kindOf(item: Partial<Pick<AzdItem, 'isFolder' | 'gitObjectType'>>): Tre
 }
 
 function versionParams(ref: string): string {
-  const type = SHA_PATTERN.test(ref) ? 'commit' : 'branch';
+  const type = isCommitId(ref) ? 'commit' : 'branch';
   return `versionDescriptor.version=${encodeURIComponent(ref)}&versionDescriptor.versionType=${type}`;
 }
 

@@ -548,7 +548,7 @@ export class LocalGitProvider implements GitProvider {
     const gate = new Semaphore(TREE_WALK_CONCURRENCY);
     const entries = await this.withSizes(fs, await this.walkTree(fs, at.commit.tree, '', gate));
     await this.checkFolder(fs); // a size that could not be read looks like a deleted file
-    return { entries, truncated: false };
+    return { entries, truncated: false, commit: at.oid };
   }
 
   /**

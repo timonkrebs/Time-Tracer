@@ -14,6 +14,7 @@ import {
   RepoTagList,
   RepoTree,
   TreeEntry,
+  isCommitId,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { AccessTokens } from '../access-tokens';
@@ -32,8 +33,6 @@ const MAX_BRANCH_PAGES = 10;
 
 /** Tag pages are 100 entries; ordered by modification (newest first). */
 const MAX_TAG_PAGES = 3;
-
-const SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 interface BbsPaged<T> {
   values?: T[];
@@ -164,14 +163,14 @@ export class BitbucketServerProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
-    const resolvedCommit = SHA_PATTERN.test(ref) ? ref : await this.firstCommitId(slug, ref);
+    const commit = isCommitId(ref) ? ref : await this.firstCommitId(slug, ref);
     const entries: TreeEntry[] = [];
     let start = 0;
     let truncated = false;
     for (let page = 1; ; page++) {
       const data = await this.getJson<BbsPaged<string>>(
         slug,
-        `${repoApi(slug)}/files?at=${encodeURIComponent(ref)}&limit=1000&start=${start}`,
+        `${repoApi(slug)}/files?at=${encodeURIComponent(commit ?? ref)}&limit=1000&start=${start}`,
         { notFound: `Ref "${ref}" was not found in this repository.`, notFoundKind: 'invalid-ref' },
       );
       for (const path of data.values ?? []) {
@@ -179,7 +178,7 @@ export class BitbucketServerProvider implements GitProvider {
           path,
           name: path.slice(path.lastIndexOf('/') + 1),
           kind: 'file',
-          sha: resolvedCommit || ref,
+          sha: commit ?? ref,
         });
       }
       if (data.isLastPage !== false || data.nextPageStart == null) break;
@@ -192,7 +191,7 @@ export class BitbucketServerProvider implements GitProvider {
     if (entries.length === 0) {
       throw new RepoProviderError('This repository is empty.', 'empty-repo');
     }
-    return { entries, truncated };
+    return { entries, truncated, commit };
   }
 
   async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {
@@ -319,14 +318,14 @@ export class BitbucketServerProvider implements GitProvider {
     };
   }
 
-  /** Latest commit id reachable from `ref`, or '' when there are none. */
-  private async firstCommitId(slug: RepoSlug, ref: string): Promise<string> {
+  /** Latest commit id reachable from `ref`, if there is one. */
+  private async firstCommitId(slug: RepoSlug, ref: string): Promise<string | undefined> {
     const data = await this.getJson<BbsPaged<BbsCommit>>(
       slug,
       `${repoApi(slug)}/commits?until=${encodeURIComponent(ref)}&limit=1`,
       { notFound: `Ref "${ref}" was not found in this repository.`, notFoundKind: 'invalid-ref' },
     );
-    return data.values?.[0]?.id ?? '';
+    return data.values?.[0]?.id;
   }
 
   private async getJson<T>(

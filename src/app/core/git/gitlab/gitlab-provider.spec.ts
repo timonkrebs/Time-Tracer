@@ -84,17 +84,25 @@ describe('GitlabProvider', () => {
       type: 'blob' as const,
       path: `src/f${i}.ts`,
     }));
-    fetchMock.mockResolvedValueOnce(jsonResponse(fullPage)).mockResolvedValueOnce(
-      jsonResponse([
-        { id: 'dir1', name: 'src', type: 'tree', path: 'src' },
-        { id: 'sub1', name: 'vendored', type: 'commit', path: 'vendored' },
-      ]),
-    );
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ id: 'c9', message: 'Newest', parent_ids: [] }))
+      .mockResolvedValueOnce(jsonResponse(fullPage))
+      .mockResolvedValueOnce(
+        jsonResponse([
+          { id: 'dir1', name: 'src', type: 'tree', path: 'src' },
+          { id: 'sub1', name: 'vendored', type: 'commit', path: 'vendored' },
+        ]),
+      );
 
-    const tree = await provider.getTree(slug, 'master');
+    const tree = await provider.getTree(slug, 'feature/a');
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toContain('per_page=100&page=1&ref=master');
+    // All pages are those of one commit, whatever is pushed meanwhile.
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls[0]).toMatch(/\/repository\/commits\/feature%2Fa$/);
+    expect(urls[1]).toContain('per_page=100&page=1&ref=c9');
+    expect(urls[2]).toContain('per_page=100&page=2&ref=c9');
+    expect(urls).toHaveLength(3);
+    expect(tree.commit).toBe('c9');
     expect(tree.entries).toHaveLength(102);
     expect(tree.entries.at(-2)).toMatchObject({ kind: 'dir', path: 'src' });
     expect(tree.entries.at(-1)).toMatchObject({ kind: 'submodule', path: 'vendored' });
@@ -102,9 +110,28 @@ describe('GitlabProvider', () => {
   });
 
   it('maps an empty tree to an empty-repo error', async () => {
-    fetchMock.mockResolvedValue(jsonResponse([]));
+    fetchMock
+      .mockResolvedValueOnce(new Response('{}', { status: 404 })) // it has no commit
+      .mockResolvedValueOnce(jsonResponse([]));
 
     await expect(provider.getTree(slug, 'master')).rejects.toMatchObject({ kind: 'empty-repo' });
+  });
+
+  it('looks for the commit of a branch only', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse([{ id: 'b1', name: 'a.ts', type: 'blob', path: 'a.ts' }]),
+    );
+    const id = 'a'.repeat(40);
+
+    expect((await provider.getTree(slug, id)).commit).toBe(id);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not list a branch when it could not look for its commit', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 429 }));
+
+    await expect(provider.getTree(slug, 'master')).rejects.toMatchObject({ kind: 'rate-limited' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('fetches file content with an encoded path, and learns who made that version', async () => {

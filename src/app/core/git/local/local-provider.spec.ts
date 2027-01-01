@@ -132,6 +132,7 @@ describe('LocalGitProvider', () => {
     expect(tree.entries[0]).toMatchObject({ path: 'greeting.txt', kind: 'file' });
     // Size is read from the working tree ('one\ntwo\n' is 8 bytes).
     expect(tree.entries[0].size).toBe(8);
+    expect(tree.commit).toBe(await git.resolveRef({ fs, dir: '/', ref: 'main' }));
   });
 
   it('populates a size for every working-tree file, across nested folders', async () => {

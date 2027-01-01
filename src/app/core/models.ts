@@ -100,6 +100,8 @@ export interface RepoTree {
   readonly entries: readonly TreeEntry[];
   /** True when the provider could not return the complete tree. */
   readonly truncated: boolean;
+  /** The commit that it belongs to, if the host names it. */
+  readonly commit?: string;
 }
 
 /** Decoded content of a single file. */
@@ -141,6 +143,11 @@ export interface FullCommit extends CommitInfo {
 
 export function isFull(commit: CommitInfo): commit is FullCommit {
   return commit.parentShas !== null;
+}
+
+/** Whether a ref is the whole id of a commit, and no branch or tag. */
+export function isCommitId(ref: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref);
 }
 
 /** One file touched by a commit, as reported by the provider. */

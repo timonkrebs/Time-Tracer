@@ -325,6 +325,9 @@ Design decisions that matter for what's next:
   sha) and cached per `<sha, path>`, so walking back through time is cheap and revisits are free.
 - The `RepoStore` guards every async flow with a load sequence number — stale responses from
   abandoned navigations are dropped instead of clobbering state.
+- The file tree names its commit (`RepoTree.commit`), and whatever belongs to the files on screen
+  is asked for by that commit, not by the branch. So a push while the page is open cannot mix new
+  commits with old files; they appear together once the page is loaded again.
 
 ## Development
 

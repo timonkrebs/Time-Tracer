@@ -97,7 +97,7 @@ describe('AzdProvider', () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         value: [
-          { path: '/', objectId: 'root', gitObjectType: 'tree', isFolder: true },
+          { path: '/', objectId: 'root', gitObjectType: 'tree', commitId: 'c9', isFolder: true },
           { path: '/src', objectId: 't1', gitObjectType: 'tree', isFolder: true },
           { path: '/src/main.ts', objectId: 'b1', gitObjectType: 'blob', size: 42 },
         ],
@@ -113,6 +113,7 @@ describe('AzdProvider', () => {
       { path: 'src', name: 'src', kind: 'dir', sha: 't1' },
       { path: 'src/main.ts', name: 'main.ts', kind: 'file', sha: 'b1', size: 42 },
     ]);
+    expect(tree.commit).toBe('c9');
   });
 
   it('tells a submodule from a file', async () => {

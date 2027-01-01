@@ -27,7 +27,8 @@ export async function serveAsGitHub(page: Page, repository: Repository): Promise
     default_branch: 'main',
     html_url: 'https://github.com/acme/recipes',
   }));
-  await answer(`${API}/git/trees/main?recursive=1`, () => ({
+  await answer(`${API}/git/trees/heads%2Fmain?recursive=1`, () => ({
+    sha: repository.git('rev-parse', 'main').trim(),
     truncated: false,
     tree: repository
       .git('ls-tree', '-r', '-t', 'main')

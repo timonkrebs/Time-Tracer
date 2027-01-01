@@ -224,11 +224,11 @@ export class BitbucketCloudProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
-    // Loading a branch again shows where the branches are now; the histories then follow.
+    // Loading a branch again shows where the branches are now.
     if (!SHA_PATTERN.test(ref)) this.slashRefCache.clear();
     const target = await this.resolveSlashRef(slug, ref);
     const entries: TreeEntry[] = [];
-    let resolvedCommit = SHA_PATTERN.test(target) ? target : '';
+    let commit = SHA_PATTERN.test(target) ? target : undefined;
     let url =
       `${repoApi(slug)}/src/${encodeURIComponent(target)}/` + `?max_depth=${MAX_PAGES}&pagelen=100`;
     let truncated = false;
@@ -239,9 +239,7 @@ export class BitbucketCloudProvider implements GitProvider {
         notFoundKind: 'invalid-ref',
       });
       const values = data.values ?? [];
-      if (!resolvedCommit) {
-        resolvedCommit = values.find((v) => v.commit?.hash)?.commit?.hash ?? target;
-      }
+      commit ??= values.find((v) => v.commit?.hash)?.commit?.hash;
       for (const item of values) {
         const path = item.path.replace(/^\//, '');
         if (!path) continue;
@@ -256,7 +254,7 @@ export class BitbucketCloudProvider implements GitProvider {
                 : 'submodule',
           // Bitbucket exposes no blob sha; carry the tree commit so getFile can
           // fetch `<commit>/<path>` (see the class note).
-          sha: resolvedCommit,
+          sha: commit ?? target,
           ...(item.size !== undefined ? { size: item.size } : {}),
         });
       }
@@ -271,7 +269,7 @@ export class BitbucketCloudProvider implements GitProvider {
     if (entries.length === 0) {
       throw new RepoProviderError('This repository is empty.', 'empty-repo');
     }
-    return { entries, truncated };
+    return { entries, truncated, commit };
   }
 
   async getFile(slug: RepoSlug, entry: TreeEntry): Promise<RepoFile> {

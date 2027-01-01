@@ -14,6 +14,7 @@ import {
   RepoTagList,
   RepoTree,
   TreeEntry,
+  isCommitId,
 } from '../../models';
 import { base64ToBytes, bytesToUtf8, isProbablyBinary } from '../../util/decode';
 import { AccessTokens } from '../access-tokens';
@@ -155,12 +156,13 @@ export class GitlabProvider implements GitProvider {
   }
 
   async getTree(slug: RepoSlug, ref: string): Promise<RepoTree> {
+    const commit = isCommitId(ref) ? ref : await this.commitOf(slug, ref);
     const entries: TreeEntry[] = [];
     let truncated = false;
     for (let page = 1; ; page++) {
       const items = await this.request<GitlabTreeItem[]>(
         slug,
-        `/projects/${projectId(slug)}/repository/tree?recursive=true&per_page=100&page=${page}&ref=${encodeURIComponent(ref)}`,
+        `/projects/${projectId(slug)}/repository/tree?recursive=true&per_page=100&page=${page}&ref=${encodeURIComponent(commit ?? ref)}`,
         { notFound: `Ref "${ref}" was not found in this project.`, notFoundKind: 'invalid-ref' },
       );
       for (const item of items) {
@@ -181,7 +183,17 @@ export class GitlabProvider implements GitProvider {
       // GitLab answers an empty repository with an empty tree, not an error.
       throw new RepoProviderError('This repository is empty.', 'empty-repo');
     }
-    return { entries, truncated };
+    return { entries, truncated, commit };
+  }
+
+  /** The commit that a branch has come to. If there is none, the list of its files says why. */
+  private async commitOf(slug: RepoSlug, ref: string): Promise<string | undefined> {
+    try {
+      return (await this.getCommit(slug, ref)).sha;
+    } catch (error) {
+      if ((error as RepoProviderError).kind === 'not-found') return undefined;
+      throw error;
+    }
   }
 
   getFile(slug: RepoSlug, { path }: TreeEntry, ref: string): Promise<RepoFile> {
