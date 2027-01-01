@@ -17,9 +17,9 @@ The complexity sits in three files:
 
 |                    |  2026-07-09 |  2026-12-23 |         now |
 | ------------------ | ----------: | ----------: | ----------: |
-| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,745 lines |
+| `repo-store.ts`    | 3,549 lines | 4,064 lines | 3,757 lines |
 | `insights-view.ts` | 4,040 lines | 4,202 lines | 4,209 lines |
-| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,039 lines |
+| `viewer-page.ts`   | 1,824 lines | 1,913 lines | 2,049 lines |
 
 Together they hold 35 % of the production code, and two thirds of all commits to `src` change at least
 one of them. Most findings below come from four causes:
@@ -28,7 +28,7 @@ one of them. Most findings below come from four causes:
    request failed". Most of the wrong results came from there. What is left of it is small (M22).
 2. **Nobody owns an asynchronous load.** Eleven hand-kept counters decide which answer is still
    wanted (C2).
-3. **The view state has no model.** 21 navigation calls each decide on their own which URL parameters
+3. **The view state has no model.** 20 navigation calls each decide on their own which URL parameters
    to clear (M1).
 4. **One idea, several implementations.** Three bus factors, four ways to detect a rename (M23).
 
@@ -53,7 +53,7 @@ one of them. Most findings below come from four causes:
 ### C2 — Break up `RepoStore` ⚠️
 
 - [ ] open
-- **Where:** `repo-store.ts`: one class with 212 members, 11 cancellation counters and 31 signals.
+- **Where:** `repo-store.ts`: one class with 213 members, 11 cancellation counters and 31 signals.
   `loadRepo` resets 38 things by hand; `computeSurvival` alone is 410 lines.
 - **Why:** every feature adds a counter and more resets, and a forgotten one shows data of the previous
   repository. The good news: `ViewerPage` is its only user, so moving things out affects one file.
@@ -116,7 +116,7 @@ one of them. Most findings below come from four causes:
 
 ### Complexity
 
-- [ ] **M1 — Give the viewer a URL model** ⚠️ `viewer-page.ts` has 21 navigation calls that each choose
+- [ ] **M1 — Give the viewer a URL model** ⚠️ `viewer-page.ts` has 20 navigation calls that each choose
       which of 11 parameters to clear, and 13 effects that react to them. The Branch Explorer's selection is
       not part of the URL at all, so it is gone after "Back" (reproduced; `branch-explorer.ts:888`). **Do:**
       one typed state (`file`, `diff`, `graph`, `insights`) with one function to and from the URL.
@@ -206,7 +206,7 @@ one of them. Most findings below come from four causes:
       of one that was moved (reproduced). When the first request of an analysis fails, Insights names the
       reason, but only "Reset" leads on (read).
 - [ ] **N19 — The rename search compares only the first eight deleted files** ✅ and does not say so
-      (`repo-store.ts:3274`, reproduced). **Do:** sort them by likeness first, or say it.
+      (`repo-store.ts:3302`, reproduced). **Do:** sort them by likeness first, or say it.
 - [ ] **N20 — Unusual local repositories** ⚠️ Clones made with `--shared` and linked worktrees do not open.
       In a shallow clone, older lines are credited to its oldest commit as in `git blame`, but not marked as
       there. In a clone without large files (`--filter=blob:limit`), the ownership of a folder stops at the
@@ -237,9 +237,11 @@ one of them. Most findings below come from four causes:
 - [ ] **N28 — Rough edges of steps and blame** ✅ Going further back at one version makes blame go as far at
       every other version of the file. In a local folder, "Newer" can lead to an edit that a merge has
       discarded, which "Older" passes over. Where a merge has kept a file under its old and its new name, it
-      also shows what was done to the other one. Without blame, it passes over the versions of a file that was
-      moved away and back (all reproduced). It crosses a rename, and "Older" stops there. After a link to a
-      version with a former name, a key press counts only once the version on screen has loaded.
+      also shows what was done to the other one. Until blame has come across them, so also after a reload, it
+      passes over the versions of a file that was moved away and back. Without blame, a host does not say what
+      comes after a version whose name only a merged branch had (all reproduced). It crosses a rename, and
+      "Older" stops there. After a link to a version with a former name, or if the host has cut the list of
+      files, a key press counts only once the version on screen has loaded.
 - [ ] **N30 — Two rare gaps in the Age analysis** ✅ In a shallow clone of several branches, a branch that starts
       at the tip of another one only counts what it has changed (112 of 312 lines). If a commit moves a file
       and adds an identical copy in an ignored folder such as `dist/`, the lines of the moved file count as new
@@ -255,9 +257,8 @@ one of them. Most findings below come from four causes:
       commit (`as`). Those that were copied from GitHub or saved before do not, nor do those from the Branch
       Explorer and from "Where did these lines come from?". "Newer" leads from them to the file of today, unless
       another one has the old name by now, but "Back to main" ends at "This file does not exist at the current
-      ref". The other way round, "Browse this commit" and a branch on which the file still has its old name end
-      there, too (all reproduced). **Do:** follow the file forwards as `newerCommit` does. For the second part, 18
-      lines were right in 7 of 10 cases (tried).
+      ref". So does the way back from a branch on which the file still has its old name (all reproduced).
+      **Do:** follow the file forwards as `newerCommit` does.
 - [ ] **N34 — Rare texts in which blame names the wrong commit** ⚠️ Whoever removes a stray zero byte from a text,
       or on GitHub replaces a symbolic link by a file, gets all of its lines. In a text that is not UTF-8, a
       letter that became another special one is no change (all reproduced). In the 170,000 changes of seven
@@ -387,8 +388,9 @@ No need to look at these again:
 - Three more reviews found mistakes in this work itself, all fixed: in very large commits, blame went on in the
   wrong file, or ended at whoever imported a thousand others along with it (Azure DevOps). One new file among
   several of the same name had no authors. A trace named the wrong beginning when there were two. "Newer" lost
-  quick key presses, showed an error page at a rename, and could lead to another file that once had the same
-  name. Blame on an older GitLab server took over what it had read from a folder with the same project.
+  quick key presses, showed an error page at a rename, could lead to another file that once had the same name,
+  and ended in the middle of what a merged branch had done. Blame on an older GitLab server took over what it
+  had read from a folder with the same project.
 
 **Upkeep of December 2026**
 
