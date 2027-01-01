@@ -62,6 +62,7 @@ import {
   EarlierVersion,
   FilePast,
   FileVersion,
+  LaterVersion,
   NO_MAKER,
   Way,
   isOnWay,
@@ -950,6 +951,7 @@ export class RepoStore {
     this._fileMetrics.set(new Map());
     this.blameRuns.clear();
     this.histories.clear();
+    this.past.clear();
     this.blameReach.clear();
     this.commitFilesCache.clear();
     this.commitLookups.clear();
@@ -1449,7 +1451,7 @@ export class RepoStore {
       history.error ?? new RepoProviderError('The file history could not be loaded.', 'unknown');
     if (history.pages === 0 || !live()) throw failure();
 
-    const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
+    const maker = await this.makerIn(history, path, at);
     if (!live()) throw failure();
     if (maker === null) throw notInHistory();
     history = this.histories.of(path); // others may have loaded pages meanwhile
@@ -1464,6 +1466,16 @@ export class RepoStore {
     const place = placeIn(history.commits);
     if (place === -1 && !history.hasMore) throw notInHistory();
     return { history, place };
+  }
+
+  /** Who made the version at `at`. For a step, that is `at` itself if the history lists it. */
+  private async makerIn(
+    { commits }: PathHistory,
+    path: string,
+    at: string | null,
+  ): Promise<CommitInfo | null> {
+    const listed = commits.find(({ sha }) => sha === at);
+    return listed ?? this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
   }
 
   /** How many commits a version on screen is looked for in, unless the reader asks for more. */
@@ -1535,7 +1547,7 @@ export class RepoStore {
     const seq = this.loadSeq;
     const history = await this.histories.load(path);
     if (seq !== this.loadSeq) return null; // nobody waits for it any more
-    const maker = await this.lastTouch(path, at ?? this.ref() ?? 'HEAD');
+    const maker = await this.makerIn(history, path, at);
     if (seq !== this.loadSeq) return null;
     if (maker === null) throw notInHistory();
     if (maker.sha !== at) return maker; // of the current version, or `at` left the file alone
@@ -1555,21 +1567,48 @@ export class RepoStore {
   }
 
   /**
-   * The commit after that version, null when only the current one is newer, and the name under
-   * which to go there. From a commit that has renamed the file, that is the new one. The pages
-   * up to there are loaded, as long as they are `wanted`.
+   * The next version after that one, also across a rename. The pages up to there are loaded, as
+   * long as they are `wanted`.
    */
-  async newerCommit(
+  async newerCommit(path: string, at: string, wanted: () => boolean): Promise<LaterVersion> {
+    const { commits } = await this.histories.load(path);
+    // Where the list goes on, hardly any commit has taken the name away. So nobody has to wait
+    // there for a version that is still on its way.
+    const goesOn = commits.findIndex(({ sha }) => sha === at) > 0;
+    const shown = goesOn ? this._files().get(fileKey(path, at)) : await this.pastFile(path, at);
+    const isMissing = shown?.status === 'error';
+    if (!goesOn || (isMissing && shown.kind === 'not-found')) {
+      const renamed = await this.renamedAfter(path, at, isMissing);
+      if (renamed) return renamed;
+    }
+    const { history, place } = await this.historyTo(path, at, wanted);
+    if (place === 0) return { sha: null, path };
+    const { sha } = history.commits[place - 1];
+    const isLast = place === 1 && !this.entriesByPath().has(path);
+    const renamed = await this.renamedAfter(path, sha, isLast);
+    return renamed?.sha === sha ? renamed : { sha, path };
+  }
+
+  /**
+   * How the file at `path` goes on under a new name after `sha`, as far as blame has come across
+   * that. If `mayAsk`, the changes of that commit tell as well whether it has renamed the file.
+   */
+  private async renamedAfter(
     path: string,
-    at: string,
-    wanted: () => boolean,
-  ): Promise<{ sha: string | null; path: string }> {
-    const shown = await this.pastFile(path, at);
-    const isGone = shown.status === 'error' && shown.kind === 'not-found';
-    const changes = isGone ? await this.changedFiles(this._slug()!, at) : [];
-    const name = changes.find((change) => renamedFrom(change) === path)?.path ?? path;
-    const { history, place } = await this.historyTo(name, at, wanted);
-    return { sha: history.commits[place - 1]?.sha ?? null, path: name };
+    sha: string,
+    mayAsk: boolean,
+  ): Promise<LaterVersion | undefined> {
+    const known = this.past.renamedTo(path, sha);
+    const changes = mayAsk && !known ? await this.changedFiles(this._slug()!, sha) : [];
+    // Where a file was split, only one part counts as renamed. That need not be the open one.
+    const heir =
+      changes.find((change) => change.status === 'added' && change.path === this.openedFile) ??
+      changes.find((change) => renamedFrom(change) === path);
+    const renamed = known ?? (heir && { sha, path: heir.path, base: path });
+    // The open file goes on as itself if it is there today, beside what was made from it.
+    const today = this.entriesByPath();
+    const isItself = path === this.openedFile && today.has(path);
+    return renamed && isItself && today.has(renamed.path) ? undefined : renamed;
   }
 
   /**

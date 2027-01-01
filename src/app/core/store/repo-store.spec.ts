@@ -17,7 +17,7 @@ import {
 } from '../models';
 import { relatedFiles } from '../util/co-change';
 import { AnalysisRunner } from './analysis-runner';
-import { FakePast, commit, inLine, listed } from './fake-past';
+import { FakePast, Served, commit, inLine, listed } from './fake-past';
 import { RepoStore, SurvivalState } from './repo-store';
 
 const slug: RepoSlug = { provider: 'github', owner: 'acme', repo: 'rocket' };
@@ -53,6 +53,7 @@ function deferred<T>() {
 class FakeProvider implements GitProvider {
   id = 'github';
   readonly label = 'Fake';
+  namesMaker?: boolean;
 
   metadataCalls = 0;
   treeCalls = 0;
@@ -1047,64 +1048,186 @@ describe('RepoStore', () => {
       expect(provider.listCommitsCalls).toHaveLength(2);
     });
 
-    describe.each(['host', 'local'] as const)('the way forwards across a rename (%s)', (as) => {
-      async function load(past: FakePast, tip: string): Promise<void> {
+    describe('the way forwards across a rename', () => {
+      const everywhere: readonly Served[] = ['host', 'azure', 'gitlab', 'local'];
+
+      async function load(past: FakePast, tip: string, as: Served): Promise<void> {
         past.serve(provider, tip, as);
         await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
       }
 
-      /** Steps on up to the current version. */
-      async function walk(path: string, at: string): Promise<string[]> {
+      /** Steps on up to the current version, as the page does where the file is `today` now. */
+      async function walk(path: string, at: string, today?: string): Promise<string[]> {
         const steps: string[] = [];
         for (let sha: string | null = at; sha !== null;) {
-          ({ sha, path } = await store.newerCommit(path, sha, () => true));
-          steps.push(`${sha ?? 'now'} ${path}`);
+          if (today) await store.openFile(path, sha, today);
+          const next = await store.newerCommit(path, sha, () => true);
+          ({ sha, path } = next);
+          steps.push(`${sha ?? 'now'} ${path}${next.base ? ` was ${next.base}` : ''}`);
         }
         return steps;
       }
 
-      it('goes on under the new name, each time', async () => {
-        const [c5, c4, c3, c2, c1, c0] = inLine('c5', 'c4', 'c3', 'c2', 'c1', 'c0');
-        const twice = new FakePast([
-          [c5, { 'c.md': 'A\nB\nC\nD\n' }],
-          [c4, { 'c.md': 'A\nB\nC\n' }],
-          [c3, { 'b.md': 'A\nB\nC\n' }],
-          [c2, { 'b.md': 'A\nB\n' }],
-          [c1, { 'a.md': 'A\nB\n' }],
-          [c0, { 'a.md': 'A\n' }],
-        ]);
-        await load(twice, 'c5');
-        expect(await walk('a.md', 'c0')).toEqual([
-          'c1 a.md',
-          'c2 a.md', // the one that renames it: it has the changes of both names
-          'c3 b.md',
-          'c4 b.md',
-          'c5 c.md',
-          'now c.md',
-        ]);
+      const [c5, c4, c3, c2, c1, c0] = inLine('c5', 'c4', 'c3', 'c2', 'c1', 'c0');
+      const twice = new FakePast([
+        [c5, { 'c.md': 'A\nB\nC\nD\n' }],
+        [c4, { 'c.md': 'A\nB\nC\n' }],
+        [c3, { 'b.md': 'A\nB\nC\n' }],
+        [c2, { 'b.md': 'A\nB\n' }],
+        [c1, { 'a.md': 'A\nB\n' }],
+        [c0, { 'a.md': 'A\n' }],
+      ]);
+
+      it.each(everywhere)('goes on under the new name, each time (%s)', async (as) => {
+        await load(twice, 'c5', as);
+        const way = ['c1 a.md', 'c2 b.md was a.md', 'c3 b.md', 'c4 c.md was b.md', 'c5 c.md'];
+        expect(await walk('a.md', 'c0', 'c.md')).toEqual([...way, 'now c.md']);
+        // Only the commits that a name ends with were asked what they have changed.
+        expect(provider.commitFilesCalls.filter((sha) => sha !== 'c2' && sha !== 'c4')).toEqual([]);
+        // Also for somebody who does not know the present name, or is at the rename already.
+        expect(await walk('a.md', 'c0')).toEqual([...way, 'now c.md']);
+        expect(await walk('a.md', 'c2')).toEqual([...way.slice(1), 'now c.md']);
       });
 
-      it('does not go to another file that was given the old name later', async () => {
-        const [c5, c4, c3, c2, c1] = inLine('c5', 'c4', 'c3', 'c2', 'c1');
-        const reused = new FakePast([
-          [c5, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\nC\n' }],
-          [c4, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\n' }],
-          [c3, { 'a.md': 'X\n', 'b.md': 'A\nB\n' }],
-          [c2, { 'b.md': 'A\nB\n' }],
-          [c1, { 'a.md': 'A\nB\n' }],
+      it.each(everywhere)('goes on under a name that only blame has found out (%s)', async (as) => {
+        const moved = new FakePast([
+          [c2, { 'lib/a.md': 'A\nB\nC\nD\nE\n' }],
+          [c1, { 'lib/a.md': 'A\nB\nC\nD\n' }],
+          [c0, { 'a.md': 'A\nB\nC\n' }],
         ]);
-        await load(reused, 'c5');
-        expect(await walk('a.md', 'c1')).toEqual(['c2 a.md', 'c5 b.md', 'now b.md']);
+        await load(moved, 'c2', as);
+        // Of a very large commit, hosts list renamed files as added and removed.
+        provider.commitFilesResult = async () => [
+          { path: 'lib/a.md', status: 'added' },
+          { path: 'a.md', status: 'removed' },
+          ...Array.from({ length: 411 }, (_, i) => ({ path: `other/${i}`, status: 'added' })),
+        ];
+        await store.openFile('lib/a.md', 'c2');
+        await store.loadBlame('lib/a.md', 'c2');
+        provider.commitFilesResult = () => Promise.reject(new Error('Nobody has to ask again.'));
+        const way = ['c1 lib/a.md was a.md', 'c2 lib/a.md', 'now lib/a.md'];
+        expect(await walk('a.md', 'c0')).toEqual(way);
+        expect(await walk('a.md', 'c1')).toEqual(way);
       });
 
-      it('ends where the file was deleted', async () => {
-        const [c2, c1] = inLine('c2', 'c1');
+      it.each(everywhere)(
+        'goes on with the open one of the two that a file was split into (%s)',
+        async (as) => {
+          const split = new FakePast([
+            [c3, { 'first.md': 'A\nB\nC\n', 'rest.md': 'X\nY\n' }],
+            [c2, { 'first.md': 'A\nB\nC\n', 'rest.md': 'X\n' }],
+            [c1, { 'all.md': 'A\nB\nC\nX\n' }],
+            [c0, { 'all.md': 'A\nB\n' }],
+          ]);
+          await load(split, 'c3', as);
+          const rest = ['c2 rest.md was all.md', 'c3 rest.md', 'now rest.md'];
+          expect(await walk('all.md', 'c0', 'rest.md')).toEqual(['c1 all.md', ...rest]);
+          const first = ['c2 first.md was all.md', 'now first.md'];
+          expect(await walk('all.md', 'c0', 'first.md')).toEqual(['c1 all.md', ...first]);
+        },
+      );
+
+      it.each(everywhere)(
+        'goes on with the open file where a merge has kept both (%s)',
+        async (as) => {
+          const kept = new FakePast([
+            [commit('m', ['c0', 'c1']), { 'a.md': 'A\nB\nC\n', 'b.md': 'A\nB\nC\nD\n' }],
+            [commit('c1', ['c0']), { 'b.md': 'A\nB\nC\nD\n' }],
+            [c0, { 'a.md': 'A\nB\nC\n' }],
+          ]);
+          await load(kept, 'm', as);
+          await store.openFile('b.md', 'm');
+          await store.loadBlame('b.md', 'm');
+          expect(await walk('a.md', 'c0', 'b.md')).toEqual(['c1 b.md was a.md', 'now b.md']);
+          // These two list the commit under the old name as well.
+          const extra = as === 'local' || as === 'gitlab' ? ['c1 a.md'] : [];
+          expect(await walk('a.md', 'c0', 'a.md')).toEqual([...extra, 'now a.md']);
+
+          // Another branch does not have that commit.
+          await load(kept, 'c0', as);
+          expect(await walk('a.md', 'c0', 'b.md')).toEqual(['now a.md']);
+        },
+      );
+
+      // Older GitLab servers list no merges, so there nothing comes after one.
+      it.each(everywhere.filter((as) => as !== 'gitlab'))(
+        'goes on with the merge that has it under the new name (%s)',
+        async (as) => {
+          const merged = new FakePast([
+            [commit('m', ['c2', 'c1']), { 'lib/a.md': 'A\nB\nC\nD\nE\n' }],
+            [commit('c2', ['c0']), { 'lib/a.md': 'A\nB\nC\n' }],
+            [commit('c1', ['c0']), { 'a.md': 'A\nB\nC\nD\n' }], // on a branch of its own
+            [c0, { 'a.md': 'A\nB\nC\n' }],
+          ]);
+          await load(merged, 'm', as);
+          await store.openFile('lib/a.md', 'm');
+          await store.loadBlame('lib/a.md', 'm');
+          const way = ['c2 lib/a.md was a.md', 'm lib/a.md', 'now lib/a.md'];
+          // Only a folder lists what was done on that branch. Then nothing is passed over.
+          const [own, rest] = as === 'local' ? [['c1 a.md'], way] : [[], way.slice(1)];
+          expect(await walk('a.md', 'c0')).toEqual([...own, ...way]);
+          expect(await walk('a.md', 'c1')).toEqual(rest);
+          expect(await walk('a.md', 'c1', 'a.md')).toEqual(rest); // by a link with that name
+        },
+      );
+
+      // The others say who made a version only along with its content.
+      it.each(['host', 'local'] as const)(
+        'goes by what the commit has changed where its version cannot be read (%s)',
+        async (as) => {
+          await load(twice, 'c5', as);
+          const { fileAtRefResult } = provider;
+          const fails = () => Promise.reject(new RepoProviderError('Not now', 'rate-limited'));
+          provider.fileAtRefResult = (path, ref) =>
+            ref === 'c4' ? fails() : fileAtRefResult(path, ref);
+          expect(await walk('b.md', 'c4')).toEqual(['c4 c.md was b.md', 'c5 c.md', 'now c.md']);
+
+          provider.commitFilesResult = fails; // now nobody knows whether it goes on
+          await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+          await expect(walk('b.md', 'c4')).rejects.toMatchObject({ kind: 'rate-limited' });
+        },
+      );
+
+      it.each(everywhere)(
+        'does not go to another file that was given the old name later (%s)',
+        async (as) => {
+          const reused = new FakePast([
+            [c4, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\nC\n' }],
+            [c3, { 'a.md': 'X\nY\n', 'b.md': 'A\nB\n' }],
+            [c2, { 'a.md': 'X\n', 'b.md': 'A\nB\n' }],
+            [c1, { 'b.md': 'A\nB\n' }],
+            [c0, { 'a.md': 'A\nB\n' }],
+          ]);
+          await load(reused, 'c4', as);
+          const way = ['c1 a.md', 'c1 b.md was a.md', 'c4 b.md', 'now b.md'];
+          expect(await walk('a.md', 'c0', 'b.md')).toEqual(way);
+          // From the other file, "Older" leads there as well, and this is the way back.
+          const back = ['c1 a.md', 'c2 a.md', 'c3 a.md', 'now a.md'];
+          expect(await walk('a.md', 'c0', 'a.md')).toEqual(back);
+        },
+      );
+
+      it.each(everywhere)('goes with a file that has moved away and back (%s)', async (as) => {
+        const back = new FakePast([
+          [c3, { 'a.md': 'A\nB\nC\n' }],
+          [c2, { 'b.md': 'A\nB\nC\n' }],
+          [c1, { 'b.md': 'A\nB\n' }],
+          [c0, { 'a.md': 'A\nB\n' }],
+        ]);
+        await load(back, 'c3', as);
+        const way = ['c1 b.md was a.md', 'c2 b.md', 'c3 a.md was b.md', 'now a.md'];
+        expect(await walk('a.md', 'c0', 'a.md')).toEqual(['c1 a.md', ...way]);
+        await store.loadBlame('a.md'); // after that, it is known beforehand
+        expect(await walk('a.md', 'c0', 'a.md')).toEqual(way);
+      });
+
+      it.each(everywhere)('ends where the file was deleted (%s)', async (as) => {
         const deleted = new FakePast([
-          [c2, { 'other.md': 'X\n' }],
-          [c1, { 'a.md': 'A\n', 'other.md': 'X\n' }],
+          [c1, { 'other.md': 'X\n' }],
+          [c0, { 'a.md': 'A\n', 'other.md': 'X\n' }],
         ]);
-        await load(deleted, 'c2');
-        expect(await walk('a.md', 'c1')).toEqual(['c2 a.md', 'now a.md']);
+        await load(deleted, 'c1', as);
+        expect(await walk('a.md', 'c0')).toEqual(['c1 a.md', 'now a.md']);
       });
     });
 
@@ -1123,16 +1246,29 @@ describe('RepoStore', () => {
       it('are its neighbours in the history', async () => {
         expect(await older('c3')).toBe('c4');
         expect(await newer('c3')).toBe('c2');
+        expect(await newer('c1')).toBe('c0');
         expect(provider.listCommitsCalls).toHaveLength(1);
+        expect(provider.commitFilesCalls).toEqual([]); // the name goes on
       });
 
       it('are found although the version itself cannot be read', async () => {
         const down = () => Promise.reject(new RepoProviderError('GitHub is down', 'network'));
         provider.fileAtRefResult = down;
         provider.commitFilesResult = down;
+        await store.openFile('README.md', 'c3');
         expect(await older('c3')).toBe('c4');
         expect(await newer('c3')).toBe('c2');
       });
+
+      it.each([false, true])(
+        'are at hand while the version itself is still on its way (who made it is said there: %s)',
+        async (namesMaker) => {
+          provider.namesMaker = namesMaker;
+          provider.fileAtRefResult = () => new Promise(() => {});
+          expect(await older('c3')).toBe('c4');
+          expect(await newer('c3')).toBe('c2');
+        },
+      );
 
       it('begin with the newest one before the current version', async () => {
         expect(await older(null)).toBe('c0');

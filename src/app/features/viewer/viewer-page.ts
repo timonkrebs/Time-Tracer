@@ -1842,11 +1842,19 @@ export class ViewerPage {
     const isListed = (name: string | undefined): boolean =>
       this.store.files().some((file) => file.path === name);
     void this.step(
-      (wanted) => this.store.newerCommit(path, at, wanted),
-      ({ sha, path: name }) => {
-        // The address may have named a file that is gone: now it is known what became of it.
-        if (sha === null && !isListed(this.path()) && isListed(name)) this.onFileSelect(name);
-        else this.goToCommit(sha, { path: name });
+      async (wanted) => {
+        const newer = await this.store.newerCommit(path, at, wanted);
+        if (newer.sha === null && !isListed(newer.path) && isListed(this.path())) {
+          // Lost under a former name: to go to the current version would leave others out.
+          const message = `No later version is known under the name "${newer.path}".`;
+          throw new RepoProviderError(message, 'not-found');
+        }
+        return newer;
+      },
+      ({ sha, path: name, base }) => {
+        // The address may name another file, or one that is gone: this is what became of it.
+        if (sha === null) this.onFileSelect(name);
+        else this.goToCommit(sha, { path: name, base });
       },
     );
   }

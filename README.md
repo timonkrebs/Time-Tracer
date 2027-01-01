@@ -179,8 +179,8 @@ renames — see the feature list and roadmap below for what's done and what's ne
   in time you are and a one-click way back to the tip. The ← Older / Newer → steppers are always
   visible (only the dead direction is disabled) and work straight from the current version or from
   any commit in a link (`at=`, in full or shortened), auto-loading more history when you walk past
-  the loaded pages. Like `git log -- <path>`, the list of commits stops at renames; the **rename
-  candidates** below lead on from there.
+  the loaded pages. Like `git log -- <path>`, the list of commits stops at renames; **Newer →** goes
+  on under the next name, and into the past the **rename candidates** below lead on.
 - **Changes view (default)**: picking a commit opens what that commit changed in the file — a
   unified diff against its first parent, computed client-side with a Myers diff that is minimal
   unless thousands of lines have changed (dual line-number gutter, hunk headers, +added/−removed

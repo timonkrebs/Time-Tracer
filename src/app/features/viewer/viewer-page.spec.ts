@@ -2207,24 +2207,59 @@ describe('ViewerPage (integration)', () => {
       await harness.navigateByUrl(old);
       await shown('export const thrust = 0;');
       clickButton('Newer');
-      await isAt({ ...there, at: RENAME_SHA });
+      const base = 'src/thruster.ts';
+      await isAt({ path: 'src/engine.ts', at: RENAME_SHA, view: 'diff', base });
       await shown('export const thrust = 1;'); // what it has changed along with the name
       const next = vi.spyOn(TestBed.inject(RepoStore), 'newerCommit');
       next.mockResolvedValueOnce({ sha: NEW_SHA, path: 'src/engine.ts' });
       clickButton('Newer');
       await isAt({ path: 'src/engine.ts', at: NEW_SHA, view: 'diff' });
 
-      // From the rename to the tip, when nothing has changed the file since.
+      // The commit that has taken the old name away is shown under the new one, too. From there
+      // it goes to the tip when nothing has changed the file since.
       await harness.navigateByUrl(old.replace(OLD_SHA, RENAME_SHA));
+      await shown('Back to main');
+      clickButton('Newer');
+      await isAt({ path: 'src/engine.ts', at: RENAME_SHA, view: 'diff', base });
       await shown('export const thrust = 1;');
       clickButton('Newer');
       await isAt({ path: 'src/engine.ts' });
 
-      // A link that does not know the present name ends there as well.
-      await harness.navigateByUrl(`/r/acme/rocket?path=src%2Fthruster.ts&at=${RENAME_SHA}`);
-      await shown('export const thrust = 1;');
+      // A link that does not know the present name ends there as well, even when that name
+      // belongs to another file today.
+      for (const name of ['src/thruster.ts', 'README.md']) {
+        next.mockResolvedValueOnce({ sha: null, path: 'src/engine.ts' });
+        await harness.navigateByUrl(`/r/acme/rocket?path=${name}&at=${RENAME_SHA}`);
+        await shown('Back to main');
+        clickButton('Newer');
+        await isAt({ path: 'src/engine.ts' });
+      }
+
+      // The old name goes on for a while, or for good beside the present one.
+      for (const as of ['src/thruster.ts', 'README.md']) {
+        next.mockResolvedValueOnce({ sha: NEW_SHA, path: as });
+        await harness.navigateByUrl(`${tip}&as=${as}&at=${OLD_SHA}&view=diff`);
+        await shown('Back to main');
+        clickButton('Newer');
+        await isAt({ path: 'src/engine.ts', as, at: NEW_SHA, view: 'diff' });
+      }
+    });
+
+    it('stays when "Newer" does not know how the file came to its present name', async () => {
+      await harness.navigateByUrl(old);
+      await shown('export const thrust = 0;');
+      const next = vi.spyOn(TestBed.inject(RepoStore), 'newerCommit');
+      next.mockResolvedValueOnce({ sha: null, path: 'src/thruster.ts' });
       clickButton('Newer');
-      await isAt({ path: 'src/engine.ts' });
+      await shown('No later version is known under the name "src/thruster.ts".');
+      await isAt(there);
+
+      // The file is gone: where its name ends is the end.
+      next.mockResolvedValueOnce({ sha: null, path: 'src/thruster.ts' });
+      await harness.navigateByUrl(old.replace('engine.ts', 'motor.ts'));
+      await shown('Back to main');
+      clickButton('Newer');
+      await isAt({ path: 'src/thruster.ts' });
     });
 
     it.each([
@@ -2263,6 +2298,17 @@ describe('ViewerPage (integration)', () => {
       clickButton('Diff');
       const base = 'src/thruster.ts';
       await isAt({ path: 'src/engine.ts', at: RENAME_SHA, view: 'diff', base });
+    });
+
+    it('stays when that version is compared with the name before', async () => {
+      const link = `path=README.md&as=src%2Fengine.ts&at=${RENAME_SHA}&view=file`;
+      await harness.navigateByUrl(`/r/acme/rocket?${link}`);
+      await shown('Continue past the rename?');
+      clickButton('Continue past the rename?');
+      await shown('src/thruster.ts');
+      clickButton('Diff');
+      const names = { path: 'README.md', as: 'src/engine.ts', base: 'src/thruster.ts' };
+      await isAt({ ...names, at: RENAME_SHA, view: 'diff' });
     });
   });
 
