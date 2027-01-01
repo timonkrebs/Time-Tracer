@@ -61,10 +61,21 @@ export interface PastSource {
 }
 
 /** Files that are compared at most to find out which of them has moved. */
-const MAX_COMPARED = 3;
+const MAX_COMPARED = 20;
 
-/** Where a host cuts a list of changes, mostly tacitly, that leaves a round number, at least this. */
+/**
+ * Hosts cut long lists of changes at a round number, mostly without saying so: GitHub's
+ * comparisons at 300, Bitbucket Server at 1,000. From this length on, one that ends at a
+ * round number may not be complete.
+ */
 const SHORTEST_CUT = 300;
+
+/**
+ * To find renames, a host compares each file that a commit has added with each that it has
+ * removed, unless there are too many pairs: more than 160,000 for Git (a million since 2021),
+ * some 200,000 for Azure DevOps. Up to this number it surely has.
+ */
+const SURELY_COMPARED = 40_000;
 
 /** Whether somebody still waits for the answer. */
 type Wanted = () => boolean;
@@ -210,12 +221,17 @@ export class FilePast {
       if (change.status === 'modified') return path;
       const known = renamedFrom(change);
       if (known !== null) return known;
-      // Of a very large commit, a host may say so of each file that was edited as well.
       const gone = changes.filter((entry) => isRemoval(entry) && stemOf(entry.path) === name);
+      if (isCompared(changes)) {
+        // So it is new. Only where several were made from one that is gone, Azure names the
+        // source of one of them, and lists it as gone as well.
+        const sources = new Set(changes.map(renamedFrom));
+        const shared = gone.filter((entry) => sources.has(entry.path));
+        return (await this.likest(path, sha, shared, parent)) ?? null;
+      }
       const source = await this.likest(path, sha, gone, parent);
-      const mayBeCut = changes.length >= SHORTEST_CUT && changes.length % 100 === 0;
-      if (source !== null || !mayBeCut) return source;
-      isNew = true; // unless the list leaves out the one that is gone
+      if (source || !mayBeCut(changes)) return source;
+      isNew = source === null; // unless the list leaves out the one that is gone
       break;
     }
     const [before, after] = await Promise.all([parent, sha].map(this.source.tree));
@@ -254,6 +270,7 @@ export class FilePast {
       const file = await this.source.file(id || path, id ? parent : sha);
       return file?.kind === 'text' ? file.text : null;
     };
+    await Promise.all(old.map(({ oid }) => read(oid))); // else they are read one after another
     const source = (await findRenames(old, [{ path, oid: '' }], read)).get(path);
     return source ?? (gone.length > MAX_COMPARED ? undefined : null);
   }
@@ -279,8 +296,21 @@ export class FilePast {
   }
 }
 
+/** Whether the host may have left out some of what a commit has changed. */
+function mayBeCut({ length }: readonly CommitFileChange[]): boolean {
+  return length >= SHORTEST_CUT && length % 100 === 0;
+}
+
+/** Whether the host has surely found the renames among what a commit has changed. */
+function isCompared(changes: readonly CommitFileChange[]): boolean {
+  const gone = changes.filter(isRemoval).length;
+  const added = changes.filter(({ status }) => status === 'added').length;
+  return !mayBeCut(changes) && gone * added < SURELY_COMPARED;
+}
+
 /** How much two paths are alike: by the names they share, then by the length of the same end. */
-function likeness(a: string, b: string): number {
+function likeness(from: string, to: string): number {
+  const [a, b] = [from.toLowerCase(), to.toLowerCase()];
   const names = new Set(a.split('/'));
   const shared = b.split('/').filter((name) => names.has(name)).length;
   let end = 0;

@@ -22,6 +22,8 @@ const MIN_SIMILARITY_SAME_NAME = 0.75;
 const MAX_FILES = 100;
 /** The same where there is not much to compare each of them with. */
 const MAX_FILES_FEW_PAIRS = 1000;
+/** The same for a single file that was added. */
+const MAX_FILES_ONE_ADDED = 2000;
 
 /** The lines of a text with how often each occurs, and its overall length. */
 export interface LineBag {
@@ -100,7 +102,7 @@ export async function findRenames(
       });
   };
   await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS, { onlyPairs: true });
-  await pairSimilar(() => '', MIN_SIMILARITY, added.length > 1 ? MAX_FILES : MAX_FILES_FEW_PAIRS);
+  await pairSimilar(() => '', MIN_SIMILARITY, added.length > 1 ? MAX_FILES : MAX_FILES_ONE_ADDED);
   // Where that was too much, the files of a name are at least compared with each other.
   await pairSimilar(nameOf, MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);
   await pairSimilar(({ path }) => stemOf(path), MIN_SIMILARITY_SAME_NAME, MAX_FILES_FEW_PAIRS);

@@ -159,7 +159,7 @@ describe('findRenames', () => {
   });
 
   it('compares a single file with many more', async () => {
-    const removed = Array.from({ length: 500 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
+    const removed = Array.from({ length: 1900 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
     const renames = await findRenames(removed, files({ 'b.ts': 'after' }), (oid) =>
       Promise.resolve(oid === 'old321' ? text(10) : oid === 'after' ? text(10, 2) : oid),
     );
@@ -167,7 +167,7 @@ describe('findRenames', () => {
   });
 
   it('finds a file that has only got another ending, like very many at once', async () => {
-    const removed = Array.from({ length: 1500 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
+    const removed = Array.from({ length: 2000 }, (_, i) => ({ path: `a${i}.js`, oid: `old${i}` }));
     const read = vi.fn(from({ old7: text(10), after: text(10, 2) }));
     const renames = await findRenames(removed, files({ 'lib/a7.ts': 'after' }), read);
     expect([...renames]).toEqual([['lib/a7.ts', 'a7.js']]);

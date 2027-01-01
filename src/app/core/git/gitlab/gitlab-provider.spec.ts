@@ -230,6 +230,15 @@ describe('GitlabProvider', () => {
           'commits/c1/diff?per_page=100&page=3',
         ]);
       });
+
+      it('does not do with the pages when the host limits requests', async () => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ message: 'slow down' }, { status: 429 }));
+        const files = provider.getCommitFiles(slug, 'c1');
+        await expect(files).rejects.toMatchObject({ kind: 'rate-limited' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
     });
   });
 
