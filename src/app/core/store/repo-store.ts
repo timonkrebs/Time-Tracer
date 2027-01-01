@@ -112,6 +112,8 @@ const ORIGIN_SNAPSHOT_CAP = 30;
 const ORIGIN_RESULT_CAP = 8;
 /** Files blamed for a per-folder ownership summary (it is request-heavy). */
 export const FOLDER_OWNERSHIP_CAP = 30;
+/** Minimum gap between two steps that scan shows. */
+const FOLDER_OWNERSHIP_PUBLISH_MS = 500;
 /** Files blamed concurrently for the folder ownership scan (each blame is independent). */
 const FOLDER_OWNERSHIP_CONCURRENCY = 6;
 
@@ -1348,6 +1350,7 @@ export class RepoStore {
     publish: (status: 'computing') => void,
   ): Promise<{ truncated: boolean; message?: string }> {
     let message: string | undefined;
+    const examined = new Set<string>();
     const waiting = new Map<string, OpenVersion>();
     const start = versionKey(version);
     waiting.set(start, {
@@ -1367,6 +1370,7 @@ export class RepoStore {
       const next = newestOf([...waiting.values()]);
       const { version: at, way } = next;
       waiting.delete(way.key);
+      examined.add(way.key);
       const text = splitLines(at.text);
       const open = new Map(next.lines);
       let handed: { earlier: EarlierVersion; lines: ReadonlyMap<number, number> }[] = [];
@@ -1409,7 +1413,7 @@ export class RepoStore {
         if (!live()) break;
         const version = maker && { path: earlier.path, text: earlier.text, maker };
         const key = version && versionKey(version);
-        if (!key || isOnWay(way, key)) {
+        if (!key || (examined.has(key) && isOnWay(way, key))) {
           message = NO_MAKER.unknown;
           continue;
         }
@@ -2143,6 +2147,7 @@ export class RepoStore {
     // the published result is identical regardless of which file finishes first.
     // A failure (a request limit, a lost folder) would meet the other files, too.
     let next = 0;
+    let nextPublish = 0;
     let failure: string | undefined;
     const worker = async (): Promise<void> => {
       while (live() && failure === undefined && next < files.length) {
@@ -2162,7 +2167,10 @@ export class RepoStore {
         }
         if (blame?.status === 'ready') blames.push({ path: entry.path, lines: blame.lines });
         scanned++;
+        const time = Date.now();
+        if (time < nextPublish) continue; // each time, the panel adds up all lines so far
         publish('computing');
+        nextPublish = time + FOLDER_OWNERSHIP_PUBLISH_MS;
       }
     };
     await Promise.all(
@@ -3343,14 +3351,31 @@ export class RepoStore {
     return promise;
   }
 
-  /** {@link ensureFile} for a walk through the past: what a commit has not got, it never will. */
-  private pastFile(path: string, sha: string | null): Promise<SettledFile> {
+  /**
+   * {@link ensureFile} for a walk through the past: what a commit has not got, it never will.
+   * An older version of a local file is not kept. It is quick to read again, and blame goes
+   * through all of them, which would fill the memory.
+   */
+  private async pastFile(path: string, sha: string | null): Promise<SettledFile> {
     const known = this._files().get(fileKey(path, sha));
-    const isAbsent = known?.status === 'error' && known.kind === 'not-found';
-    return isAbsent ? Promise.resolve(known) : this.ensureFile(path, sha);
+    if (known?.status === 'ready') return known;
+    if (known?.status === 'error' && known.kind === 'not-found') return known;
+    return sha && this.hasLocalData() ? this.readFile(path, sha) : this.ensureFile(path, sha);
   }
 
   private async fetchFile(path: string, at: string | null, key: string): Promise<SettledFile> {
+    const seq = this.loadSeq;
+    this.setFileState(key, { status: 'loading', path });
+    const state = await this.readFile(path, at);
+    if (seq !== this.loadSeq) return state;
+    this.setFileState(key, state);
+    // The history knows this version by the commit that made it.
+    const maker = state.status === 'ready' && state.file.maker;
+    if (maker) this.setFileState(fileKey(path, maker), state);
+    return state;
+  }
+
+  private async readFile(path: string, at: string | null): Promise<SettledFile> {
     const slug = this._slug();
     if (!slug) {
       return { status: 'error', path, message: 'No repository is loaded.', kind: 'unknown' };
@@ -3365,34 +3390,17 @@ export class RepoStore {
       fetcher = () => provider.getFileAtRef(slug, path, ref);
     } else {
       if (!entry || entry.kind !== 'file') {
-        const state: SettledFile = {
-          status: 'error',
-          path,
-          message: 'This file does not exist at the current ref.',
-          kind: 'not-found',
-        };
-        this.setFileState(key, state);
-        return state;
+        const message = 'This file does not exist at the current ref.';
+        return { status: 'error', path, message, kind: 'not-found' };
       }
       fetcher = () => provider.getFile(slug, entry, this.ref()!);
     }
 
-    const seq = this.loadSeq;
-    this.setFileState(key, { status: 'loading', path });
     try {
-      const file = await this.ask(slug, fetcher);
-      const state: SettledFile = { status: 'ready', path, file };
-      if (seq === this.loadSeq) {
-        this.setFileState(key, state);
-        // The history knows this version by the commit that made it.
-        if (file.maker) this.setFileState(fileKey(path, file.maker), state);
-      }
-      return state;
+      return { status: 'ready', path, file: await this.ask(slug, fetcher) };
     } catch (error) {
-      const err = toRepoProviderError(error);
-      const state: SettledFile = { status: 'error', path, message: err.message, kind: err.kind };
-      if (seq === this.loadSeq) this.setFileState(key, state);
-      return state;
+      const { message, kind } = toRepoProviderError(error);
+      return { status: 'error', path, message, kind };
     }
   }
 

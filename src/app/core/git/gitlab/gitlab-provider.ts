@@ -240,32 +240,26 @@ export class GitlabProvider implements GitProvider {
 
   async getCommitFiles(slug: RepoSlug, sha: string, parent?: string): Promise<CommitFileChange[]> {
     const repository = `/projects/${projectId(slug)}/repository`;
-    const notFound = `Commit ${sha.slice(0, 7)} was not found in this project.`;
-    const items: GitlabDiffItem[] = [];
-    if (parent) {
-      // All files in one answer, also of commits of which the list below leaves some out.
-      const between = `from=${encodeURIComponent(parent)}&to=${encodeURIComponent(sha)}`;
-      const { diffs } = await this.request<{ diffs: GitlabDiffItem[] }>(
-        slug,
-        `${repository}/compare?${between}&straight=true`,
-        { notFound },
-      );
-      items.push(...diffs);
-    } else {
-      // The diff endpoint is paginated (default page size 20) — without paging,
-      // any commit touching more than one page of files is silently truncated,
-      // quietly skewing every analysis built on changed-file lists (co-change,
-      // hotspots).
+    const commit = encodeURIComponent(sha);
+    const messages = { notFound: `Commit ${sha.slice(0, 7)} was not found in this project.` };
+    const compared = async (from: string): Promise<GitlabDiffItem[]> => {
+      const url = `${repository}/compare?from=${encodeURIComponent(from)}&to=${commit}&straight=true`;
+      return (await this.request<{ diffs: GitlabDiffItem[] }>(slug, url, messages)).diffs;
+    };
+    const listed = async (): Promise<GitlabDiffItem[]> => {
+      const items: GitlabDiffItem[] = [];
       for (let page = 1; ; page++) {
-        const batch = await this.request<GitlabDiffItem[]>(
-          slug,
-          `${repository}/commits/${encodeURIComponent(sha)}/diff?per_page=100&page=${page}`,
-          { notFound },
-        );
+        const url = `${repository}/commits/${commit}/diff?per_page=100&page=${page}`;
+        const batch = await this.request<GitlabDiffItem[]>(slug, url, messages);
         items.push(...batch);
-        if (batch.length < 100) break;
+        if (batch.length < 100) return items;
+        // Of a large commit there are many pages, and still they leave files out. A comparison
+        // has all in one answer, but there is none for the first commit of all.
+        const all = page === 1 && (await compared(`${sha}^`).catch(() => null));
+        if (all) return all;
       }
-    }
+    };
+    const items = await (parent ? compared(parent) : listed());
     return items.map((item) => ({
       path: item.new_path,
       status: item.new_file

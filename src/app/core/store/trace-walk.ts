@@ -106,7 +106,7 @@ export class TraceWalk {
       if (!wanted()) return null;
       const next = maker && { path: earlier.path, text: earlier.text, maker };
       const key = next && versionKey(next);
-      if (!key || isOnWay(way, key)) return NO_MAKER;
+      if (!key || (this.examined.has(key) && isOnWay(way, key))) return NO_MAKER;
       // Another side may have led there before, and with wrong dates it has been examined since.
       const known = open.get(key)?.range ?? this.examined.get(key);
       if (known && !open.has(key) && isSame(union(known, mapped), known)) continue;

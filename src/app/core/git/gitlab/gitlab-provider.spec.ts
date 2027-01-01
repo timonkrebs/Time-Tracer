@@ -192,6 +192,45 @@ describe('GitlabProvider', () => {
       const [url] = fetchMock.mock.calls[0];
       expect(url).toContain('/repository/compare?from=p2&to=c1&straight=true');
     });
+
+    describe('of a large commit', () => {
+      const page = Array.from({ length: 100 }, (_, i) => ({ ...items[1], new_path: `${i}.md` }));
+      const requests = (): string[] =>
+        fetchMock.mock.calls.map(([url]) => String(url).split('/repository/')[1]);
+
+      it('has all of them from a comparison, for the pages may end too early', async () => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ commits: [], diffs: [...items, ...page] }));
+
+        const files = await provider.getCommitFiles(slug, 'c1');
+        expect(files).toHaveLength(102);
+        expect(files.slice(0, 2)).toEqual(changes);
+        expect(requests()).toEqual([
+          'commits/c1/diff?per_page=100&page=1',
+          'compare?from=c1%5E&to=c1&straight=true',
+        ]);
+      });
+
+      it.each([
+        ['has no parent', 404],
+        ['takes the host too long to compare', 503],
+      ])('reads page after page of one that %s', async (_, status) => {
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse({ message: 'no' }, { status }))
+          .mockResolvedValueOnce(jsonResponse(page))
+          .mockResolvedValueOnce(jsonResponse(items));
+
+        const files = await provider.getCommitFiles(slug, 'c1');
+        expect(files).toHaveLength(202);
+        expect(files.slice(-2)).toEqual(changes);
+        expect(requests().slice(2)).toEqual([
+          'commits/c1/diff?per_page=100&page=2',
+          'commits/c1/diff?per_page=100&page=3',
+        ]);
+      });
+    });
   });
 
   it('builds GitLab web links', () => {

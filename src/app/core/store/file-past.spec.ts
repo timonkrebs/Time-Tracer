@@ -488,13 +488,14 @@ describe('FilePast', () => {
       expect(await before('src/a.ts', 'c2')).toEqual([expect.stringContaining('so many files')]);
     });
 
+    // Those that a host has cut have a round number of entries.
     it.each<[string, number, { content?: string; isCut?: boolean }, string[][]]>([
       ['is told by the files that are gone', 300, {}, [['lib/a.ts', 'A\nB\nX\n', 'c1']]],
+      ['is told by them, too', 3000, {}, [['lib/a.ts', 'A\nB\nX\n', 'c1']]],
       ['is new after all where none is alike', 300, { content: 'X\nY\nZ\n' }, []],
       ['is new after all where not all are listed', 300, { isCut: true }, []],
-      ['is new: a shorter list is complete', 299, {}, []],
     ])(
-      'in a list that may not be complete %s',
+      'in a list that may not be complete %s (%d)',
       async (_, length, { content = 'A\nB\nX\n', isCut = false }, expected) => {
         const repository = new FakePast([
           [c2, { 'src/a.ts': 'A\nB\nC\n' }],
@@ -508,9 +509,21 @@ describe('FilePast', () => {
         open(repository, 'c2', 'host', { list, isCut });
         expect(await before('src/a.ts', 'c2')).toEqual(expected);
         expect(requests).not.toContain('changes of c2 since c1');
-        expect(requests.includes('tree of c1')).toBe(length === 300);
+        expect(requests).toContain('tree of c1');
       },
     );
+
+    it.each([200, 1234])('is new in a list that has not been cut (%d)', async (length) => {
+      const repository = new FakePast([
+        [c2, { 'src/a.ts': 'A\nB\nC\n' }],
+        [c1, { 'lib/a.ts': 'A\nB\nX\n' }],
+      ]);
+      const list = () =>
+        Array.from({ length }, (_, i) => ({ path: i ? `src/${i}` : 'src/a.ts', status: 'added' }));
+      open(repository, 'c2', 'host', { list });
+      expect(await before('src/a.ts', 'c2')).toEqual([]);
+      expect(requests).not.toContain('tree of c1');
+    });
 
     it.each([
       ['in the same folder', 'lib/%/index.ts', 'src/%/index.ts'],

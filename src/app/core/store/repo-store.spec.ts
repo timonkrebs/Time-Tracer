@@ -675,6 +675,14 @@ describe('RepoStore', () => {
   });
 
   describe('time travel (openFile at a commit)', () => {
+    const text = async (path: string, content: string): Promise<RepoFile> => ({
+      kind: 'text',
+      path,
+      sha: 'blob',
+      size: content.length,
+      text: content,
+    });
+
     beforeEach(async () => {
       await store.loadRepo(slug);
     });
@@ -690,6 +698,28 @@ describe('RepoStore', () => {
       expect(state?.status === 'ready' && state.file.kind === 'text' && state.file.text).toBe(
         'content of README.md at oldsha',
       );
+    });
+
+    it('knows the current version by the commit that made it, too, if the host names that', async () => {
+      provider.fileResult = async ({ path }) => ({ ...(await text(path, 'A\n')), maker: 'c1' });
+      await store.openFile('README.md');
+      await store.openFile('README.md', 'c1');
+
+      expect(provider.fileAtRefCalls).toEqual([]);
+      expect(store.selectedFile()).toMatchObject({ status: 'ready', file: { text: 'A\n' } });
+    });
+
+    it('does not take a file for one of the branch that was loaded meanwhile', async () => {
+      const late = deferred<RepoFile>();
+      provider.fileResult = () => late.promise;
+      const opening = store.openFile('README.md');
+      await store.loadRepo(slug, 'v2');
+      late.resolve(await text('README.md', 'main\n'));
+      await opening;
+
+      provider.fileResult = ({ path }) => text(path, 'v2\n');
+      await store.openFile('README.md');
+      expect(store.selectedFile()).toMatchObject({ status: 'ready', file: { text: 'v2\n' } });
     });
 
     it('returns to the cached tip version without refetching', async () => {
@@ -1991,6 +2021,26 @@ describe('RepoStore', () => {
       });
     });
 
+    it.each<['host' | 'local', string]>([
+      ['host', 'keeps the older versions of a host'],
+      ['local', 'reads those of a local folder again, for all of them would fill the memory'],
+    ])('%s: %s', async (as) => {
+      new FakePast([
+        [commit('c2', ['c1']), 'A\nB2\n'],
+        [commit('c1', ['c0']), 'A\nB1\n'],
+        [commit('c0'), 'A\n'],
+      ]).serve(provider, 'c2', as);
+      await store.loadRepo({ ...slug, provider: provider.id }, undefined, { force: true });
+      await store.openFile('README.md');
+      await store.loadBlame('README.md');
+      expect(ownerShas()).toEqual(['c0', 'c2']);
+
+      provider.fileAtRefCalls.length = 0;
+      await store.startLineTrace('README.md', 'c2', { start: 2, end: 2 });
+      expect(store.lineTrace()?.hits.map(({ commit }) => commit.sha)).toEqual(['c2', 'c1']);
+      expect(provider.fileAtRefCalls.some(({ ref }) => ref === 'c1')).toBe(as === 'local');
+    });
+
     it('is unavailable for binary files', async () => {
       provider.listCommitsResult = () => Promise.resolve([commit('c1')]);
       provider.fileResult = (entry) =>
@@ -2045,6 +2095,7 @@ describe('RepoStore', () => {
     it('attributes a deleted-then-re-added file to the re-add, not a not-found error', async () => {
       // README.md was deleted at c2 and re-added at c3, so its history lists all
       // three commits — but the file is absent from c2's tree.
+      onHost(provider);
       provider.listCommitsResult = () => Promise.resolve(inLine('c3', 'c2', 'c1'));
       provider.fileResult = (entry) => text(entry.path, entry.sha, 'A\nB\n');
       provider.fileAtRefResult = (path, ref) => {
@@ -4069,6 +4120,30 @@ describe('RepoStore', () => {
       // One bulk precompute for the active ref, instead of a per-file walk storm.
       expect(provider.primeHistoriesCalls).toEqual(['main']);
       expect(store.folderOwnership()?.status).toBe('ready');
+    });
+
+    it.each([
+      ['after every file that takes a while', 1000, [1, 2, 3, 4, 5, 6]],
+      ['only now and then else, for that takes adding up all lines', 10, [1, 1, 1, 1, 1, 1]],
+    ])('shows how far it is %s', async (_, duration, shown) => {
+      provider.treeResult = async () => ({
+        entries: Array.from({ length: 12 }, (_, i) => ({ ...entries[3], path: `${i}.md` })),
+        truncated: false,
+      });
+      let clock = 1_000_000;
+      const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const seen: (number | undefined)[] = [];
+      provider.fileResult = async ({ path }) => {
+        seen.push(store.folderOwnership()?.filesScanned);
+        clock += duration;
+        return { kind: 'text', path, sha: 'same', size: 5, text: 'same\n' };
+      };
+      await store.loadRepo(slug, undefined, { force: true });
+      await store.computeFolderOwnership('');
+
+      expect(seen.slice(6)).toEqual(shown); // six at a time
+      expect(store.folderOwnership()).toMatchObject({ status: 'ready', filesScanned: 12 });
+      now.mockRestore();
     });
 
     it('cancels an in-flight scan when cleared', async () => {

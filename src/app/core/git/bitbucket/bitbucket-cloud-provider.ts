@@ -414,7 +414,7 @@ export class BitbucketCloudProvider implements GitProvider {
     const files: CommitFileChange[] = [];
     // The other way round than in git: the changes that the first one has.
     const spec = [sha, ...(parent ? [parent] : [])].map(encodeURIComponent).join('..');
-    let url = `${repoApi(slug)}/diffstat/${spec}?pagelen=500`;
+    let url = `${repoApi(slug)}/diffstat/${spec}?pagelen=5000`;
     for (let page = 1; ; page++) {
       const data = await this.getJson<BbPaged<BbDiffStat>>(slug, url, {
         notFound: `Commit ${sha.slice(0, 7)} was not found in this repository.`,

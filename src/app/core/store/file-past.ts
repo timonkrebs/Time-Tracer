@@ -63,8 +63,8 @@ export interface PastSource {
 /** Files that are compared at most to find out which of them has moved. */
 const MAX_COMPARED = 3;
 
-/** Lists of changes may be cut from this length on (GitHub's comparisons), mostly tacitly. */
-const MAY_BE_CUT = 300;
+/** Where a host cuts a list of changes, mostly tacitly, that leaves a round number, at least this. */
+const SHORTEST_CUT = 300;
 
 /** Whether somebody still waits for the answer. */
 type Wanted = () => boolean;
@@ -213,7 +213,8 @@ export class FilePast {
       // Of a very large commit, a host may say so of each file that was edited as well.
       const gone = changes.filter((entry) => isRemoval(entry) && stemOf(entry.path) === name);
       const source = await this.likest(path, sha, gone, parent);
-      if (source !== null || changes.length < MAY_BE_CUT) return source;
+      const mayBeCut = changes.length >= SHORTEST_CUT && changes.length % 100 === 0;
+      if (source !== null || !mayBeCut) return source;
       isNew = true; // unless the list leaves out the one that is gone
       break;
     }

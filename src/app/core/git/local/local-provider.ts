@@ -16,7 +16,7 @@ import {
   TreeEntry,
 } from '../../models';
 import { bytesToUtf8, isProbablyBinary } from '../../util/decode';
-import { FileContent, findRenames } from '../../util/renames';
+import { FileContent, LineBag, findRenames } from '../../util/renames';
 import { GitProvider, RepoWebLinks } from '../git-provider';
 import { FsLike } from './fsa-fs';
 import { TreeChild, parseTree } from './git-tree';
@@ -24,6 +24,8 @@ import { LocalRepos } from './local-repos';
 
 /** Files above this size are not decoded into the viewer. */
 const MAX_FILE_SIZE_BYTES = 2_000_000;
+/** How much of the files that are gone is kept to find renamed ones, in characters. */
+const MAX_COMPARED_LENGTH = 50_000_000;
 /** Parallel `stat` calls when sizing a tree — overlaps the FS metadata reads. */
 const SIZE_STAT_CONCURRENCY = 48;
 /** Tags returned per listing, newest-tagged commits first. */
@@ -228,6 +230,12 @@ export class LocalGitProvider implements GitProvider {
    * disconnected.
    */
   private readonly gitCaches = new WeakMap<FsLike, object>();
+
+  /**
+   * What was read to find renamed files, by blob. When a commit has moved many files, each of
+   * them is compared with all that are gone, and most of the time goes into reading those.
+   */
+  private compared = new Map<string, LineBag | null>();
 
   /** See {@link leftOut}, per fs. */
   private readonly leftOutParents = new WeakMap<FsLike, ReadonlySet<string>>();
@@ -971,13 +979,19 @@ export class LocalGitProvider implements GitProvider {
     await this.diffTrees(fs, before.commit.tree, commit.tree, '', changes);
     const isOfInterest = (change: TreeChange): boolean =>
       change.status === 'removed' || change.path === path;
-    return (await this.renamesIn(fs, changes.filter(isOfInterest))).get(path) ?? null;
+    const renames = await this.renamesIn(fs, changes.filter(isOfInterest), this.compared);
+    let length = 0;
+    for (const bag of this.compared.values()) length += bag?.size ?? 0;
+    // Another one, for others may still be at work with this one.
+    if (length > MAX_COMPARED_LENGTH) this.compared = new Map();
+    return renames.get(path) ?? null;
   }
 
   /** The files that are there under a new path, each with its old one. */
   private renamesIn(
     fs: FsLike,
     changes: readonly TreeChange[],
+    compared?: Map<string, LineBag | null>,
   ): Promise<ReadonlyMap<string, string>> {
     // In the order of git, which takes the first of those that are equally alike.
     const inOrder = [...changes].sort((a, b) => (a.path < b.path ? -1 : 1));
@@ -989,6 +1003,7 @@ export class LocalGitProvider implements GitProvider {
         const comparable = blob.length <= MAX_FILE_SIZE_BYTES && !isProbablyBinary(blob);
         return comparable ? bytesToUtf8(blob) : null;
       },
+      compared,
     );
   }
 

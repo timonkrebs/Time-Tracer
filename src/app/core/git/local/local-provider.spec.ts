@@ -745,6 +745,23 @@ describe('LocalGitProvider', () => {
 
       expect(await provider.previousPath(slug, 'src/shop.ts', after, before)).toBe('src/shop.js');
     });
+
+    it('reads each file that is gone only once for all that have moved', async () => {
+      const files = (name: string, last: string): Record<string, string> =>
+        Object.fromEntries(
+          Array.from({ length: 10 }, (_, i) => [`${name}${i}.ts`, `${i}\n`.repeat(20) + last]),
+        );
+      const before = await commit(files('old', ''));
+      const after = await commit(files('new', 'more\n'));
+
+      const reads = vi.spyOn(git, 'readBlob');
+      for (let i = 0; i < 10; i++) {
+        const previous = await provider.previousPath(slug, `new${i}.ts`, after, before);
+        expect(previous).toBe(`old${i}.ts`);
+      }
+      expect(reads).toHaveBeenCalledTimes(20);
+      reads.mockRestore();
+    });
   });
 
   it('reports modified files and recurses into nested subtrees', async () => {

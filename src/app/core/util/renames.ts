@@ -24,7 +24,7 @@ const MAX_FILES = 100;
 const MAX_FILES_FEW_PAIRS = 1000;
 
 /** The lines of a text with how often each occurs, and its overall length. */
-interface LineBag {
+export interface LineBag {
   readonly lines: ReadonlyMap<string, number>;
   readonly size: number;
 }
@@ -33,12 +33,14 @@ interface LineBag {
  * Finds the added files that are removed files under a new path; maps the new
  * path to the old one. Each file is part of one rename at most. Identical
  * content decides first, then the most similar one. `read` supplies a content
- * as text, or null when it is not comparable (binary, too large).
+ * as text, or null when it is not comparable (binary, too large). What was read
+ * is put into `bags`, by oid, for whoever looks for more renames among the same files.
  */
 export async function findRenames(
   removed: readonly FileContent[],
   added: readonly FileContent[],
   read: (oid: string) => Promise<string | null>,
+  bags = new Map<string, LineBag | null>(),
 ): Promise<ReadonlyMap<string, string>> {
   const renames = new Map<string, string>();
   const moved = new Set<string>();
@@ -60,7 +62,6 @@ export async function findRenames(
   // Two empty files have nothing in common but being empty.
   pairIdentical(({ oid }) => (oid === EMPTY_BLOB ? null : oid));
 
-  const bags = new Map<string, LineBag | null>();
   const pairSimilar = async (
     key: (file: FileContent) => string,
     minimum: number,
